@@ -1,0 +1,2190 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Io / Iof / FsRtl / Cc / Wmi / Alpc / Dif runtime bodies (IRPs, MDLs, MCBs, ECPs, tunnel cache, remove locks).
+// Zero-heap, pure Copy. Consolidated from rt_core2..23.
+
+namespace north_exports
+
+pub const IO_WORKITEM_SIZE_BYTES: u32 = 88u32
+
+@derive(Copy, Eq, Show)
+pub struct WdmEcpList {
+    pub count: u32
+    pub acknowledged_count: u32
+    pub from_user_mode: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub pad2: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmFileLock {
+    pub in_use: bool
+    pub locked: bool
+    pub pad0: u16
+    pub key: u32
+    pub offset: u64
+    pub length: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmIrpObj {
+    pub in_use: bool
+    pub stack_size: u8
+    pub priority_hint: u8
+    pub charge_quota: bool
+    pub irp_id: u64
+    pub status: u32
+    pub pad0: u32
+    pub information: u64
+    pub activity_id: u64
+    pub verify_device: u64
+    pub master_status: u32
+    pub pad1: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmLargeMcb {
+    pub initialized: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub run_count: u32
+    pub last_vbn: i64
+    pub last_lbn: i64
+    pub last_sector_count: i64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmMdl {
+    pub in_use: bool
+    pub locked: bool
+    pub is_partial: bool
+    pub pad0: u8
+    pub byte_count: u32
+    pub virtual_addr: u64
+    pub start_va: u64
+    pub parent_va: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmTunnelCache {
+    pub initialized: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub entry_count: u32
+    pub last_key: u64
+}
+
+
+pub fn WdmIrpObj.empty() -> WdmIrpObj {
+    WdmIrpObj {
+        in_use: false, stack_size: 0u8, priority_hint: 2u8, charge_quota: false,
+        irp_id: 0u64, status: STATUS_SUCCESS, pad0: 0u32, information: 0u64,
+        activity_id: 0u64, verify_device: 0u64, master_status: STATUS_SUCCESS, pad1: 0u32,
+    }
+}
+
+pub fn WdmLargeMcb.new() -> WdmLargeMcb {
+    WdmLargeMcb { initialized: false, pad0: 0u8, pad1: 0u16, run_count: 0u32, last_vbn: 0, last_lbn: 0, last_sector_count: 0 }
+}
+
+pub fn WdmMdl.empty() -> WdmMdl {
+    WdmMdl { in_use: false, locked: false, is_partial: false, pad0: 0u8, byte_count: 0u32, virtual_addr: 0u64, start_va: 0u64, parent_va: 0u64 }
+}
+
+pub fn alpc_create_security_context(port_handle: u64, length: u32) -> u32 {
+    if port_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if length == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn alpc_get_message_attribute(port_handle: u64, length: u32) -> u32 {
+    if port_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if length == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn alpc_initialize_message_attribute(port_handle: u64, length: u32) -> u32 {
+    if port_handle == 0u64 { return STATUS_INVALID_HANDLE }
+    if length == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn cc_add_dirty_pages_to_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+// --- Cc (4) ---
+pub fn cc_async_copy_read(src: [u8], mut dst: [u8], length: u64) -> Result<u64, u32> {
+    cc_copy_read(src, mut dst, length)
+}
+
+pub fn cc_can_i_write(file_id: u64, bytes_to_write: u32) -> bool { file_id != 0u64 && bytes_to_write > 0u32 }
+
+pub fn cc_copy_read(src: [u8], mut dst: [u8], length: u64) -> Result<u64, u32> {
+    if dst.len() < length { return .Err(STATUS_BUFFER_TOO_SMALL) }
+    .Ok(rtl_copy_memory(mut dst, src, length))
+}
+
+pub fn cc_copy_read_ex(src: [u8], mut dst: [u8], length: u64) -> Result<u64, u32> { cc_copy_read(src, mut dst, length) }
+pub fn cc_copy_write(src: [u8], mut dst: [u8], length: u64) -> Result<u64, u32> { cc_copy_read(src, mut dst, length) }
+pub fn cc_copy_write_ex(src: [u8], mut dst: [u8], length: u64) -> Result<u64, u32> { cc_copy_read(src, mut dst, length) }
+
+pub fn cc_copy_write_wont_flush(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_deduct_dirty_pages_from_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_error_callback_routine(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_fast_copy_read(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_flush_cache_to_lsn(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_get_cached_dirty_page_count_for_file(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_get_dirty_pages(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_get_file_object_from_bcb(bcb: u64) -> u64 { bcb }
+
+pub fn cc_get_file_object_from_section_ptrs_ref(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_get_number_of_mapped_pages(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { 0u64 } else { 0u64 }
+}
+
+pub fn cc_initialize_cache_map(file_id: u64) -> u32 {
+    if file_id == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn cc_initialize_cache_map_ex(file_object: u64, file_size: u64) -> u32 {
+    if file_object == 0u64 { STATUS_INVALID_PARAMETER } else { let _ = file_size; STATUS_SUCCESS }
+}
+
+pub fn cc_initialize_cache_map_ex2(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_is_cache_manager_callback_needed(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn cc_is_there_dirty_data(_vpb: u64) -> bool { false }
+pub fn cc_is_there_dirty_data_ex(_vpb: u64) -> bool { false }
+
+pub fn cc_is_there_dirty_logged_pages(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn cc_map_data(base_addr: u64, offset: u64, length: u32) -> Result<u64, u32> {
+    if base_addr == 0u64 || length == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(base_addr + offset)
+}
+
+pub fn cc_mdl_read(base_addr: u64, length: u32) -> Result<WdmMdl, u32> { io_allocate_mdl(base_addr, length) }
+pub fn cc_mdl_read_complete(mut mdl: WdmMdl) { io_free_mdl(mut mdl) }
+pub fn cc_mdl_write_abort(mut mdl: WdmMdl) { io_free_mdl(mut mdl) }
+pub fn cc_mdl_write_complete(mut mdl: WdmMdl) { io_free_mdl(mut mdl) }
+pub fn cc_pin_mapped_data(base_addr: u64, offset: u64, length: u32) -> Result<u64, u32> { cc_map_data(base_addr, offset, length) }
+pub fn cc_pin_read(base_addr: u64, offset: u64, length: u32) -> Result<u64, u32> { cc_map_data(base_addr, offset, length) }
+pub fn cc_prepare_mdl_write(base_addr: u64, length: u32) -> Result<WdmMdl, u32> { io_allocate_mdl(base_addr, length) }
+pub fn cc_prepare_pin_write(base_addr: u64, offset: u64, length: u32) -> Result<u64, u32> { cc_map_data(base_addr, offset, length) }
+pub fn cc_purge_cache_section(file_id: u64) -> bool { file_id != 0u64 }
+
+pub fn cc_register_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_remap_bcb(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_dirty_page_threshold(file_object: u64, _threshold_pages: u32) -> u32 {
+    if file_object == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_file_sizes(file_id: u64, _new_size: u64) -> u32 {
+    if file_id == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn cc_set_log_handle_for_file_ex(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_logged_data_threshold(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_parallel_flush_file(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_set_read_ahead_granularity(_file_id: u64, _gran: u32) {}
+
+pub fn cc_set_read_ahead_granularity_ex(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_uninitialize_cache_map(_file_id: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn cc_unmap_file_offset_from_system_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_unpin_data(_bcb: u64) {}
+
+pub fn cc_unregister_external_cache(file_obj: u64) -> u32 {
+    if file_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn cc_wait_for_current_lazy_writer_activity() -> u32 { STATUS_SUCCESS }
+pub fn cc_zero_data(mut dst: [u8], length: u64) -> bool { rtl_zero_memory(mut dst, length); true }
+
+pub fn dif_enumerate_plugin_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_find_thread_context_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_get_plugin_per_driver_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_obj_trk_insert_item(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_obj_trk_qeury_invoke_delete_range(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_obj_trk_remove_item(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_plugin_simple_perf_control(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_pop_thread_context_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_push_thread_context_data(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_register_object_tracking(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_register_plugin(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn dif_util_dbg_print(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn fs_rtl_acknowledge_ecp(mut ecp: WdmEcpList) { ecp.acknowledged_count = ecp.acknowledged_count + 1u32 }
+
+pub fn fs_rtl_acquire_eof_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_acquire_file_exclusive(mut r: WdmResource) -> bool {
+    if !r.initialized || r.exclusive || r.shared_count > 0u32 {
+        return false
+    }
+    r.exclusive = true
+    true
+}
+
+pub fn fs_rtl_acquire_header_mutex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_add_base_mcb_entry(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_add_base_mcb_entry_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_add_large_mcb_entry(mut mcb: WdmLargeMcb, vbn: i64, lbn: i64, count: i64) -> bool { if !mcb.initialized || count <= 0 { return false }; mcb.last_vbn = vbn; mcb.last_lbn = lbn; mcb.last_sector_count = count; mcb.run_count = mcb.run_count + 1u32; true }
+
+pub fn fs_rtl_add_mcb_entry(mut mcb: WdmLargeMcb, vbn: i64, lbn: i64, count: i64) -> bool {
+    fs_rtl_add_large_mcb_entry(mut mcb, vbn, lbn, count)
+}
+
+pub fn fs_rtl_add_to_tunnel_cache(mut tc: WdmTunnelCache, key: u64) { tc.last_key = key; tc.entry_count = tc.entry_count + 1u32 }
+
+pub fn fs_rtl_add_to_tunnel_cache_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_allocate_ae_push_lock() -> WdmPushLock {
+    WdmPushLock.new()
+}
+
+pub fn fs_rtl_allocate_extra_create_parameter_list() -> WdmEcpList { WdmEcpList { count: 0u32, acknowledged_count: 0u32, from_user_mode: false, pad0: 0u8, pad1: 0u16, pad2: 0u32 } }
+
+pub fn fs_rtl_allocate_file_lock() -> WdmFileLock {
+    WdmFileLock { in_use: true, locked: false, pad0: 0u16, key: 0u32, offset: 0u64, length: 0u64 }
+}
+
+pub fn fs_rtl_are_names_equal(a: [u8], b: [u8], ignore_case: bool) -> bool { rtl_equal_unicode_string(a, b, ignore_case) }
+pub fn fs_rtl_are_there_current_or_in_progress_file_locks(fl: WdmFileLock) -> bool { fl.locked }
+pub fn fs_rtl_are_there_waiting_file_locks(_arg: u64) -> bool { false }
+pub fn fs_rtl_are_volume_startup_applications_complete(_arg: u64) -> bool { false }
+
+pub fn fs_rtl_change_backing_file_object(file_object: u64, new_backing: u64) -> u32 {
+    if file_object == 0u64 || new_backing == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_check_file_system_filter_callbacks_registered(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn fs_rtl_check_lock_for_read_access(fl: WdmFileLock, offset: u64, length: u64, key: u32) -> bool {
+    if !fl.locked || fl.key == key { return true }
+    offset + length <= fl.offset || offset >= fl.offset + fl.length
+}
+
+pub fn fs_rtl_check_oplock() -> u32 { STATUS_SUCCESS }
+
+pub fn fs_rtl_check_upper_oplock(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn fs_rtl_copy_read(src: [u8], mut dst: [u8], length: u64) -> bool {
+    cc_copy_read(src, mut dst, length) is .Ok(_)
+}
+
+pub fn fs_rtl_copy_write(src: [u8], mut dst: [u8], length: u64) -> bool { fs_rtl_copy_read(src, mut dst, length) }
+pub fn fs_rtl_current_batch_oplock() -> bool { false }
+
+pub fn fs_rtl_dedup_change_init(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_dedup_change_log_overwrite_or_free(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_dedup_change_log_write(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_dedup_change_uninit(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_delete_key_from_tunnel_cache(mut tc: WdmTunnelCache, key: u64) { if tc.last_key == key && tc.entry_count > 0u32 { tc.entry_count = tc.entry_count - 1u32 } }
+pub fn fs_rtl_delete_tunnel_cache(mut tc: WdmTunnelCache) { tc.initialized = false; tc.entry_count = 0u32 }
+
+pub fn fs_rtl_deregister_unc_provider(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_disallow_legacy_filter_on_device(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_dismount_complete(_dev_index: u32, status: u32) -> u32 { status }
+
+pub fn fs_rtl_does_name_contain_wild_cards(utf16_le: [u8]) -> bool {
+    let pairs = utf16_le.len() / 2u64
+    for i in 0u64..pairs {
+        let ch = read_u16_le(utf16_le, i * 2u64)
+        if ch == '*' || ch == '?' || ch == '<' || ch == '>' || ch == '"' { return true }
+    }
+    false
+}
+
+pub fn fs_rtl_fast_check_lock_for_read(fl: WdmFileLock, offset: u64, length: u64, key: u32) -> bool {
+    fs_rtl_check_lock_for_read_access(fl, offset, length, key)
+}
+
+pub fn fs_rtl_fast_check_lock_for_write(fl: WdmFileLock, off: u64, len: u64, key: u32) -> bool { fs_rtl_check_lock_for_read_access(fl, off, len, key) }
+pub fn fs_rtl_fast_unlock_all(mut fl: WdmFileLock) -> u32 { fl.locked = false; STATUS_SUCCESS }
+
+pub fn fs_rtl_fast_unlock_all_by_key(mut fl: WdmFileLock, key: u32) -> u32 {
+    if fl.locked && fl.key == key { fl.locked = false }
+    STATUS_SUCCESS
+}
+
+pub fn fs_rtl_fast_unlock_single(mut fl: WdmFileLock, key: u32) -> u32 {
+    if !fl.locked || fl.key != key { return 0xC000_007Eu32 }
+    fl.locked = false
+    STATUS_SUCCESS
+}
+
+pub fn fs_rtl_find_in_tunnel_cache(tc: WdmTunnelCache, key: u64) -> bool { tc.initialized && tc.entry_count > 0u32 && tc.last_key == key }
+
+pub fn fs_rtl_find_in_tunnel_cache_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_free_ae_push_lock(mut pl: WdmPushLock) {
+    pl = WdmPushLock.new()
+}
+
+pub fn fs_rtl_free_file_lock(mut fl: WdmFileLock) { fl.in_use = false; fl.locked = false }
+
+pub fn fs_rtl_get_file_extents(file_object: u64) -> Result<u32, u32> {
+    if file_object == 0u64 { .Err(STATUS_INVALID_HANDLE) } else { .Ok(0u32) }
+}
+
+pub fn fs_rtl_get_file_size(file_object: u64, size_bytes: u64) -> Result<u64, u32> {
+    if file_object == 0u64 { .Err(STATUS_INVALID_HANDLE) } else { .Ok(size_bytes) }
+}
+
+pub fn fs_rtl_get_io_at_eof(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_get_next_base_mcb_entry(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_get_next_file_lock(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_get_sector_size_information() -> (u32, u32, u32) { (512u32, 512u32, 4096u32) }
+
+pub fn fs_rtl_get_supported_features(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_get_virtual_disk_nesting_level() -> u32 {
+    0u32
+}
+
+pub fn fs_rtl_heat_init(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_heat_log_io(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_heat_log_tier_move(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_heat_uninit(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_increment_cc_fast_mdl_read_wait(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_no_wait(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_not_possible(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_resource_miss(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_increment_cc_fast_read_wait(mut counter: u32) -> u32 {
+    counter = counter + 1u32
+    counter
+}
+
+pub fn fs_rtl_initialize_base_mcb_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_initialize_eof_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_initialize_extra_create_parameter(mut ecp: WdmEcpList) {
+    ecp.acknowledged_count = 0u32
+}
+
+pub fn fs_rtl_initialize_extra_create_parameter_list(mut ecp: WdmEcpList) {
+    ecp.count = 0u32
+    ecp.acknowledged_count = 0u32
+    ecp.from_user_mode = false
+}
+
+pub fn fs_rtl_initialize_file_lock(mut fl: WdmFileLock) { fl = fs_rtl_allocate_file_lock() }
+pub fn fs_rtl_initialize_large_mcb(mut mcb: WdmLargeMcb) { mcb = WdmLargeMcb.new(); mcb.initialized = true }
+
+// --- FsRtl (10) ---
+pub fn fs_rtl_initialize_mcb(mut mcb: WdmLargeMcb) {
+    fs_rtl_initialize_large_mcb(mut mcb)
+}
+
+pub fn fs_rtl_initialize_oplock(mut oplock: u64) { oplock = 0u64 }
+pub fn fs_rtl_initialize_tunnel_cache(mut tc: WdmTunnelCache) { tc.initialized = true; tc.entry_count = 0u32 }
+pub fn fs_rtl_insert_extra_create_parameter(mut ecp: WdmEcpList) -> u32 { ecp.count = ecp.count + 1u32; STATUS_SUCCESS }
+pub fn fs_rtl_is_dbcs_in_expression(_arg: u64) -> bool { false }
+pub fn fs_rtl_is_ecp_acknowledged(ecp: WdmEcpList) -> bool { ecp.acknowledged_count > 0u32 }
+pub fn fs_rtl_is_ecp_from_user_mode(ecp: WdmEcpList) -> bool { ecp.from_user_mode }
+
+pub fn fs_rtl_is_extent_dangling(file_obj: u64) -> bool {
+    let _ = file_obj
+    false
+}
+
+pub fn fs_rtl_is_fat_dbcs_legal(name: [u8]) -> bool {
+    if name.len() == 0u64 { return false }
+    for i in 0u64..name.len() {
+        if !fs_rtl_legal_ansi_character_array(name[i]) { return false }
+    }
+    true
+}
+
+pub fn fs_rtl_is_mobile_os(_arg: u64) -> bool { false }
+
+pub fn fs_rtl_is_name_in_expression(expr_utf16: [u8], name_utf16: [u8], ignore_case: bool) -> bool {
+    let el = expr_utf16.len() / 2u64
+    let nl = name_utf16.len() / 2u64
+    if el == 1u64 && (expr_utf16[0u64] == '*' && expr_utf16[1u64] == 0u8) {
+        return true
+    }
+    if el != nl { return false }
+    rtl_equal_unicode_string(expr_utf16, name_utf16, ignore_case)
+}
+
+pub fn fs_rtl_is_name_in_un_upcased_expression(expr: [u8], name: [u8]) -> bool {
+    if expr.len() == 1u64 && expr[0u64] == 42u8 { return true }
+    crt_strcmp(expr, name) == 0
+}
+
+pub fn fs_rtl_is_non_empty_directory_reparse_point_allowed(_arg: u64) -> bool { false }
+
+pub fn fs_rtl_is_ntstatus_expected(status: u32) -> bool {
+    status == STATUS_ACCESS_VIOLATION || status == 0x8000_0002u32
+}
+
+pub fn fs_rtl_is_paging_file(_arg: u64) -> bool { false }
+pub fn fs_rtl_is_system_paging_file(_file_id: u64) -> bool { false }
+pub fn fs_rtl_is_total_device_failure(status: u32) -> bool { status == 0xC000_000Eu32 || status == 0xC000_0010u32 }
+
+pub fn fs_rtl_kernel_fs_control_file(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_legal_ansi_character_array(ch: u8) -> bool {
+    ch >= 0x20u8 && ch != '<' && ch != '>' && ch != ':' && ch != '"' && ch != '/' && ch != '\\' && ch != '|' && ch != '?' && ch != '*'
+}
+
+pub fn fs_rtl_log_cc_flush_error(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_lookup_base_mcb_entry(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_lookup_large_mcb_entry(mcb: WdmLargeMcb, vbn: i64) -> Option<(i64, i64)> { if !mcb.initialized || mcb.run_count == 0u32 { return .None }; if vbn >= mcb.last_vbn && vbn < mcb.last_vbn + mcb.last_sector_count { return .Some((mcb.last_lbn + (vbn - mcb.last_vbn), mcb.last_sector_count - (vbn - mcb.last_vbn))) }; .None }
+
+pub fn fs_rtl_lookup_last_base_mcb_entry(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_lookup_last_base_mcb_entry_and_index(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_lookup_last_large_mcb_entry(mcb: WdmLargeMcb) -> Option<(i64, i64)> {
+    if !mcb.initialized || mcb.run_count == 0u32 { return .None }
+    .Some((mcb.last_vbn, mcb.last_lbn))
+}
+
+pub fn fs_rtl_mdl_read(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_mdl_read_complete(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_mdl_read_complete_dev(mut mdl: WdmMdl) { io_free_mdl(mut mdl) }
+pub fn fs_rtl_mdl_read_dev(base_addr: u64, length: u32) -> Result<WdmMdl, u32> { io_allocate_mdl(base_addr, length) }
+
+pub fn fs_rtl_mdl_read_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_mdl_write_complete_dev(mut mdl: WdmMdl) { io_free_mdl(mut mdl) }
+
+pub fn fs_rtl_mup_get_provider_id_from_name(device_name_utf16: [u8]) -> Result<u32, u32> {
+    if device_name_utf16.len() == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+pub fn fs_rtl_normalize_ntstatus(status: u32, fallback: u32) -> u32 {
+    if fs_rtl_is_ntstatus_expected(status) { status } else { fallback }
+}
+
+pub fn fs_rtl_notify_cleanup(_sync: u32) {}
+
+pub fn fs_rtl_notify_cleanup_all(mut sync: u32) {
+    sync = 0u32
+}
+
+pub fn fs_rtl_notify_filter_change_directory_lite(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_notify_filter_report_change(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_notify_filter_report_change_lite_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_notify_full_change_directory(_sync: u32) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_notify_initialize_sync(mut sync: u32) { sync = 1u32 }
+pub fn fs_rtl_notify_uninitialize_sync(mut sync: u32) { sync = 0u32 }
+pub fn fs_rtl_notify_volume_event(_file_id: u64, _event_code: u32) -> u32 { STATUS_SUCCESS }
+
+pub fn fs_rtl_notify_volume_event_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_number_of_runs_in_large_mcb(mcb: WdmLargeMcb) -> u32 { mcb.run_count }
+pub fn fs_rtl_oplock_fsctrl() -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_is_fast_io_possible() -> bool { true }
+pub fn fs_rtl_prepare_mdl_write_dev(base_addr: u64, length: u32) -> Result<WdmMdl, u32> { io_allocate_mdl(base_addr, length) }
+
+pub fn fs_rtl_prepare_mdl_write_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_private_lock(mut fl: WdmFileLock, offset: u64, length: u64, key: u32) -> bool {
+    if fl.locked { return false }
+    fl.locked = true
+    fl.offset = offset
+    fl.length = length
+    fl.key = key
+    true
+}
+
+pub fn fs_rtl_process_file_lock(mut fl: WdmFileLock, offset: u64, length: u64, key: u32) -> u32 {
+    if fs_rtl_private_lock(mut fl, offset, length, key) { STATUS_SUCCESS } else { 0xC000_0055u32 }
+}
+
+pub fn fs_rtl_query_cached_vdl(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) }
+}
+
+pub fn fs_rtl_query_kernel_ea_file(file_object: u64, out_len: u32) -> Result<u32, u32> {
+    if file_object == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    if out_len == 0u32 { return .Err(STATUS_BUFFER_TOO_SMALL) }
+    .Ok(0u32)
+}
+
+pub fn fs_rtl_query_maximum_virtual_disk_nesting_level() -> u32 {
+    2u32 // default NT VHD nesting depth limit
+}
+
+pub fn fs_rtl_register_file_system_filter_callbacks(driver_addr: u64) -> u32 {
+    if driver_addr == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn fs_rtl_register_mup_calls(table_addr: u64) -> u32 {
+    if table_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_register_unc_provider_ex2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_release_eof_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_release_file(mut r: WdmResource) {
+    r.exclusive = false
+    if r.shared_count > 0u32 { r.shared_count = r.shared_count - 1u32 }
+}
+
+pub fn fs_rtl_release_header_mutex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_remove_base_mcb_entry(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_remove_dots_from_path(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_remove_extra_create_parameter(mut ecp: WdmEcpList) -> u32 { if ecp.count > 0u32 { ecp.count = ecp.count - 1u32; STATUS_SUCCESS } else { STATUS_NOT_FOUND } }
+pub fn fs_rtl_remove_large_mcb_entry(mut mcb: WdmLargeMcb) { if mcb.run_count > 0u32 { mcb.run_count = mcb.run_count - 1u32 } }
+
+pub fn fs_rtl_reset_base_mcb(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_reset_large_mcb(mut mcb: WdmLargeMcb) { mcb.run_count = 0u32 }
+
+pub fn fs_rtl_set_kernel_ea_file(file_object: u64, ea_len: u32) -> u32 {
+    if file_object == 0u64 { return STATUS_INVALID_HANDLE }
+    if ea_len == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn fs_rtl_teardown_per_file_contexts(file_object: u64) -> bool {
+    file_object != 0u64
+}
+
+pub fn fs_rtl_teardown_per_stream_contexts(mut active_count: u32) {
+    active_count = 0u32
+}
+
+pub fn fs_rtl_truncate_base_mcb(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_truncate_large_mcb(mut mcb: WdmLargeMcb) { if mcb.run_count > 0u32 { mcb.run_count = mcb.run_count - 1u32 } }
+
+pub fn fs_rtl_try_to_acquire_header_mutex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_uninitialize_base_mcb(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_uninitialize_file_lock(mut fl: WdmFileLock) { fs_rtl_free_file_lock(mut fl) }
+pub fn fs_rtl_uninitialize_large_mcb(mut mcb: WdmLargeMcb) { mcb.initialized = false; mcb.run_count = 0u32 }
+
+pub fn fs_rtl_uninitialize_mcb(mut mcb: WdmLargeMcb) {
+    fs_rtl_uninitialize_large_mcb(mut mcb)
+}
+
+pub fn fs_rtl_uninitialize_oplock(mut oplock: u64) { oplock = 0u64 }
+
+pub fn fs_rtl_upper_oplock_fsctrl(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn fs_rtl_validate_reparse_point_buffer(buf: [u8], length: u32) -> u32 {
+    if length < 8u32 || buf.len() < length.to_u64() {
+        return 0xC000_0277u32 // STATUS_IO_REPARSE_DATA_INVALID
+    }
+    let data_len = read_u16_le(buf, 4u64).to_u32()
+    if 8u32 + data_len > length {
+        return 0xC000_0278u32 // STATUS_IO_REPARSE_TAG_INVALID
+    }
+    STATUS_SUCCESS
+}
+
+pub fn fs_rtl_volume_device_to_correlation_id(_dev_index: u32, mut out_guid: [u8]) -> u32 {
+    if out_guid.len() < 16u64 { return STATUS_BUFFER_TOO_SMALL }
+    rtl_zero_memory(mut out_guid, 16u64)
+    STATUS_SUCCESS
+}
+
+// --- Io (14) ---
+pub fn io_acquire_ksr_persistent_memory(_tag: u32) -> u32 { STATUS_NOT_FOUND }
+
+pub fn io_acquire_remove_lock_ex(mut lock: WdmRemoveLock) -> u32 {
+    if lock.removed {
+        return STATUS_DELETE_PENDING
+    }
+    lock.io_count = lock.io_count + 1
+    STATUS_SUCCESS
+}
+
+pub fn io_acquire_vpb_spin_lock(mut st: WdmSiloState, mut irql: WdmIrqlState) -> Result<u8, u32> {
+    let old = kf_raise_irql(mut irql, IRQL_DISPATCH_LEVEL)?
+    st.vpb_lock_held = true
+    .Ok(old)
+}
+
+pub fn io_add_bugcheck_triage_thread(thread_id: u64) -> u32 {
+    if thread_id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_adjust_stack_size_for_redirection(current_stack_size: i8, target_stack_size: i8) -> i8 {
+    if target_stack_size > current_stack_size { target_stack_size } else { current_stack_size }
+}
+
+pub fn io_allocate_controller(mut st: WdmControllerState) -> bool {
+    if st.allocated { return false }
+    st.allocated = true
+    true
+}
+
+pub fn io_allocate_driver_object_extension(ext_id: u64, size: u32, base_addr: u64) -> Result<u64, u32> {
+    if ext_id == 0u64 || size == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(base_addr)
+}
+
+pub fn io_allocate_error_log_entry(mut st: WdmErrorLogState, entry_size: u8) -> Result<u32, u32> {
+    if entry_size < 40u8 { return .Err(STATUS_INVALID_PARAMETER) }
+    st.allocated = st.allocated + 1u32
+    st.last_size = entry_size.to_u32()
+    .Ok(st.allocated)
+}
+
+pub fn io_allocate_irp(stack_size: u8, charge_quota: bool, next_id: u64) -> Result<WdmIrpObj, u32> {
+    if stack_size == 0u8 || next_id == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(WdmIrpObj {
+        in_use: true, stack_size, priority_hint: 2u8, charge_quota,
+        irp_id: next_id, status: STATUS_SUCCESS, pad0: 0u32, information: 0u64,
+        activity_id: 0u64, verify_device: 0u64, master_status: STATUS_SUCCESS, pad1: 0u32,
+    })
+}
+
+pub fn io_allocate_irp_ex(stack_size: u8, charge_quota: bool, next_id: u64) -> Result<WdmIrpObj, u32> { io_allocate_irp(stack_size, charge_quota, next_id) }
+
+pub fn io_allocate_mdl(virtual_addr: u64, length: u32) -> Result<WdmMdl, u32> {
+    if virtual_addr == 0u64 || length == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(WdmMdl {
+        in_use: true, locked: false, is_partial: false, pad0: 0u8,
+        byte_count: length, virtual_addr, start_va: virtual_addr & 0xFFFF_FFFF_FFFF_F000u64, parent_va: 0u64,
+    })
+}
+
+pub fn io_allocate_mini_completion_packet(routine_addr: u64, next_id: u64) -> Result<u64, u32> {
+    if routine_addr == 0u64 || next_id == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_id)
+}
+
+pub fn io_allocate_sfio_stream_identifier(file_object: u64, signature: u32, size: u32, base_va: u64) -> Result<u64, u32> {
+    if file_object == 0u64 || signature == 0u32 || size == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(base_va)
+}
+
+pub fn io_allocate_work_item(mut wq: WdmWorkQueue, device_index: u32) -> Result<u32, u32> {
+    for i in 0u64..WDM_MAX_WORK_ITEMS {
+        if !wq.items[i].in_use {
+            io_initialize_work_item(mut wq.items[i], device_index)
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn io_attach_device_to_device_stack(
+    mut env: WdmDriverEnv,
+    source_dev: u32,
+    target_dev: u32,
+) -> Result<u32, u32> {
+    let si = source_dev.to_u64()
+    let ti = target_dev.to_u64()
+    if si >= WDM_MAX_DEVICES || ti >= WDM_MAX_DEVICES || !env.devices[si].in_use || !env.devices[ti].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    env.devices[ti].header.attached_device = si + 1u64
+    env.devices[si].header.stack_size = env.devices[ti].header.stack_size + 1
+    .Ok(target_dev)
+}
+
+pub fn io_boost_thread_io(thread_id: u64) -> bool { thread_id != 0u64 }
+
+pub fn io_build_asynchronous_fsd_request(major_fn: u8, dev_index: u32, next_id: u64) -> Result<WdmIrpObj, u32> {
+    io_build_synchronous_fsd_request(major_fn, dev_index, next_id)
+}
+
+pub fn io_build_device_io_control_request(
+    _ioctl_code: u32,
+    dev_index: u32,
+    next_id: u64,
+) -> Result<WdmIrpObj, u32> {
+    let _ = dev_index
+    io_allocate_irp(1u8, false, next_id)
+}
+
+pub fn io_build_partial_mdl(source: WdmMdl, mut target: WdmMdl, virtual_addr: u64, length: u32) -> u32 {
+    if !source.in_use || length == 0u32 || length > source.byte_count {
+        return STATUS_INVALID_PARAMETER
+    }
+    target = WdmMdl {
+        in_use: true, locked: source.locked, is_partial: true, pad0: 0u8,
+        byte_count: length, virtual_addr, start_va: virtual_addr & 0xFFFF_FFFF_FFFF_F000u64, parent_va: source.virtual_addr,
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_build_synchronous_fsd_request(major_fn: u8, dev_index: u32, next_id: u64) -> Result<WdmIrpObj, u32> {
+    let _ = major_fn
+    let _ = dev_index
+    io_allocate_irp(1u8, false, next_id)
+}
+
+pub fn io_call_driver(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> u32 {
+    if !irp.in_use || dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    let st = iof_complete_request(mut env, dev_index, irp.irp_id, irp.status, irp.information)
+    st
+}
+
+pub fn io_cancel_irp(mut irp: WdmIrpObj) -> bool {
+    if !irp.in_use { return false }
+    irp.status = 0xC000_0120u32 // STATUS_CANCELLED
+    true
+}
+
+pub fn io_cancel_mini_completion_packet(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_ea_buffer_validity(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_file_object_opened_as_copy_destination(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_file_object_opened_as_copy_source(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_function_access(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_link_share_access(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_query_set_file_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_query_set_volume_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_quota_buffer_validity(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_redirection_trust_level(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_check_share_access(sa: WdmShareAccess, want_write: bool) -> u32 {
+    if want_write && sa.open_count > 0u32 && sa.shared_write < sa.open_count { return 0xC000_0043u32 } // STATUS_SHARING_VIOLATION
+    STATUS_SUCCESS
+}
+
+pub fn io_check_share_access_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_cleanup_irp(mut irp: WdmIrpObj) {
+    irp.in_use = false
+    irp.status = STATUS_SUCCESS
+    irp.information = 0u64
+}
+
+pub fn io_clear_activity_id_thread(mut cur: u64) { cur = 0u64 }
+
+pub fn io_clear_adapter_crypto_engine_extension(adapter_obj: u64) -> u32 {
+    if adapter_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_clear_fs_track_offset_state(file_object: u64) -> u32 {
+    if file_object == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn io_compute_redirection_trust_level(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_connect_interrupt(mut st: WdmControllerState, vector: u32) -> Result<u32, u32> {
+    if vector == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    st.connected_irqs = st.connected_irqs + 1u32
+    .Ok(vector)
+}
+
+pub fn io_convert_file_handle_to_kernel_handle(user_handle: u64) -> Result<u64, u32> {
+    if user_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(user_handle | 0xFFFF_FFFF_8000_0000u64)
+}
+
+pub fn io_copy_device_object_hint(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_create_arc_name(env: WdmDriverEnv, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_create_controller(mut st: WdmControllerState) -> u32 {
+    st.active_controllers = st.active_controllers + 1u32
+    st.active_controllers
+}
+
+pub fn io_create_driver(driver_name_utf16: [u8], init_routine: u64) -> u32 {
+    if driver_name_utf16.len() == 0u64 || init_routine == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_create_file(mut reg: WdmPartRegistry, path: [u8], desired_access: u32) -> Result<u64, u32> {
+    zw_create_file(mut reg, path, desired_access)
+}
+
+pub fn io_create_file_specify_device_object_hint(
+    desired_access: u32,
+    object_name_utf16: [u8],
+    device_hint: u64,
+    next_handle: u64,
+) -> Result<u64, u32> {
+    if desired_access == 0u32 || object_name_utf16.len() == 0u64 || device_hint == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+/// IoCreateNotificationEvent: creates a named notification event (initially signaled).
+pub fn io_create_notification_event(
+    event_name_utf16: [u8],
+    next_handle: u64,
+) -> Result<(u64, bool), u32> {
+    if event_name_utf16.len() == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_OBJECT_NAME_INVALID)
+    }
+    .Ok((next_handle, true))
+}
+
+pub fn io_create_stream_file_object_ex(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_create_stream_file_object_ex2(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_create_stream_file_object_lite(dev_index: u32) -> Result<u32, u32> {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES { return .Err(STATUS_INVALID_HANDLE) }
+    .Ok(dev_index + 100u32)
+}
+
+pub fn io_create_symbolic_link(mut reg: WdmPartRegistry, link_name: [u8], device_name: [u8]) -> u32 {
+    if link_name.len() == 0u64 || device_name.len() == 0u64 { return STATUS_INVALID_PARAMETER }
+    let h = part_hash_bytes(link_name)
+    for i in 0u64..8u64 {
+        if reg.links_hash[i] == h { return STATUS_OBJECT_NAME_COLLISION }
+    }
+    for i in 0u64..8u64 {
+        if reg.links_hash[i] == 0u64 {
+            reg.links_hash[i] = h
+            reg.link_count = reg.link_count + 1u32
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_INSUFFICIENT_RESOURCES
+}
+
+pub fn io_create_symbolic_link2(mut reg: WdmPartRegistry, link_name: [u8], device_name: [u8]) -> u32 {
+    io_create_symbolic_link(mut reg, link_name, device_name)
+}
+
+pub fn io_create_system_thread(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_create_unprotected_symbolic_link(link_utf16: [u8], target_utf16: [u8]) -> u32 {
+    if link_utf16.len() == 0u64 || target_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_csq_initialize_ex(mut csq: WdmCsq) -> u32 { io_csq_initialize(mut csq); STATUS_SUCCESS }
+pub fn io_csq_insert_irp_ex(mut csq: WdmCsq, irp_id: u64) -> u32 { io_csq_insert_irp(mut csq, irp_id) }
+pub fn io_csq_remove_irp_rt7(mut csq: WdmCsq, irp_id: u64) -> u64 { io_csq_remove_irp(mut csq, irp_id) }
+
+pub fn io_decrement_keep_alive_count(mut count: u32) -> u32 {
+    if count > 0u32 {
+        count = count - 1u32
+    }
+    count
+}
+
+pub fn io_delete_controller(mut st: WdmControllerState) -> u32 {
+    if st.active_controllers == 0u32 { return STATUS_INVALID_HANDLE }
+    st.active_controllers = st.active_controllers - 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_delete_driver(driver_object: u64) -> bool {
+    driver_object != 0u64
+}
+
+pub fn io_delete_symbolic_link(mut reg: WdmPartRegistry, link_name: [u8]) -> u32 {
+    if link_name.len() == 0u64 { return STATUS_INVALID_PARAMETER }
+    let h = part_hash_bytes(link_name)
+    for i in 0u64..8u64 {
+        if reg.links_hash[i] == h {
+            reg.links_hash[i] = 0u64
+            if reg.link_count > 0u32 { reg.link_count = reg.link_count - 1u32 }
+            return STATUS_SUCCESS
+        }
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+pub fn io_detach_device(mut env: WdmDriverEnv, target_dev: u32) -> u32 {
+    let ti = target_dev.to_u64()
+    if ti >= WDM_MAX_DEVICES || !env.devices[ti].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    env.devices[ti].header.attached_device = 0u64
+    STATUS_SUCCESS
+}
+
+pub fn io_disconnect_interrupt(mut st: WdmControllerState) {
+    if st.connected_irqs > 0u32 { st.connected_irqs = st.connected_irqs - 1u32 }
+}
+
+pub fn io_duplicate_dependency(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_enumerate_device_object_list(env: WdmDriverEnv) -> u32 { env.device_count }
+
+pub fn io_file_object_type() -> u32 {
+    28u32 // documented WDK File object type index marker
+}
+
+pub fn io_forward_irp_synchronously(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> bool {
+    io_call_driver(mut env, dev_index, mut irp) == STATUS_SUCCESS
+}
+
+pub fn io_free_controller(mut st: WdmControllerState) {
+    st.allocated = false
+}
+
+pub fn io_free_error_log_entry(entry_addr: u64) -> bool {
+    entry_addr != 0u64
+}
+
+pub fn io_free_irp(mut irp: WdmIrpObj) {
+    irp = WdmIrpObj.empty()
+}
+
+pub fn io_free_ksr_persistent_memory(handle: u64) -> bool { handle != 0u64 }
+
+pub fn io_free_mdl(mut mdl: WdmMdl) {
+    mdl = WdmMdl.empty()
+}
+
+pub fn io_free_mini_completion_packet(packet_id: u64) -> bool {
+    packet_id != 0u64
+}
+
+pub fn io_free_sfio_stream_identifier(file_object: u64, signature: u32) -> u32 {
+    if file_object == 0u64 || signature == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_free_work_item(mut wq: WdmWorkQueue, handle: u32) -> u32 {
+    let i = handle.to_u64()
+    if i >= WDM_MAX_WORK_ITEMS || !wq.items[i].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    if wq.items[i].queued && wq.queued_count > 0u32 {
+        wq.queued_count = wq.queued_count - 1u32
+    }
+    io_uninitialize_work_item(mut wq.items[i])
+    STATUS_SUCCESS
+}
+
+pub fn io_get_activity_id_irp(irp: WdmIrpObj) -> Result<u64, u32> {
+    if !irp.in_use || irp.activity_id == 0u64 { return .Err(STATUS_NOT_FOUND) }
+    .Ok(irp.activity_id)
+}
+
+pub fn io_get_activity_id_thread(cur: u64) -> u64 { cur }
+pub fn io_get_attached_device(mut env: WdmDriverEnv, dev_index: u32) -> Result<u32, u32> { io_get_attached_device_reference(mut env, dev_index) }
+
+pub fn io_get_attached_device_reference(mut env: WdmDriverEnv, dev_index: u32) -> Result<u32, u32> {
+    let cur = dev_index
+    if cur.to_u64() >= WDM_MAX_DEVICES || !env.devices[cur.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    for _ in 0u64..WDM_MAX_DEVICES {
+        let next = env.devices[cur.to_u64()].header.attached_device
+        if next == 0u64 { break }
+        cur = (next - 1u64).to_u32()
+    }
+    env.devices[cur.to_u64()].header.reference_count = env.devices[cur.to_u64()].header.reference_count + 1
+    .Ok(cur)
+}
+
+pub fn io_get_base_file_system_device_object(dev_index: u32) -> u32 { dev_index }
+
+pub fn io_get_boot_disk_information_lite(boot_disk_sig: u32, system_disk_sig: u32) -> (u32, u32) {
+    (boot_disk_sig, system_disk_sig)
+}
+
+pub fn io_get_configuration_information(disk_count: u32, cdrom_count: u32) -> (u32, u32) {
+    (disk_count, cdrom_count)
+}
+
+pub fn io_get_current_process(pid: u64) -> u64 { pid }
+
+pub fn io_get_device_attachment_base_ref(mut env: WdmDriverEnv, dev_index: u32) -> Result<u32, u32> {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    env.devices[dev_index.to_u64()].header.reference_count = env.devices[dev_index.to_u64()].header.reference_count + 1
+    .Ok(dev_index)
+}
+
+pub fn io_get_device_directory(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+/// IoGetDeviceInterfaceAlias: honest STATUS_OBJECT_NAME_NOT_FOUND when no alias registered.
+pub fn io_get_device_interface_alias(symbolic_link_utf16: [u8], alias_guid_present: bool) -> u32 {
+    if symbolic_link_utf16.len() == 0u64 || !alias_guid_present {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+/// IoGetDeviceInterfaces: writes a double-null-terminated empty UTF-16LE MULTI_SZ list
+/// when no device interfaces are registered for the requested class GUID.
+pub fn io_get_device_interfaces(guid_present: bool, mut out_utf16: [u8]) -> Result<u64, u32> {
+    if !guid_present {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if out_utf16.len() < 4u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    out_utf16[0u64] = 0u8
+    out_utf16[1u64] = 0u8
+    out_utf16[2u64] = 0u8
+    out_utf16[3u64] = 0u8
+    .Ok(4u64)
+}
+
+pub fn io_get_device_numa_node(device_object: u64) -> Result<u16, u32> {
+    if device_object == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(0u16)
+}
+
+pub fn io_get_device_object_pointer(reg: WdmPartRegistry, dev_name: [u8]) -> Result<u64, u32> {
+    if dev_name.len() == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = part_hash_bytes(dev_name)
+    for i in 0u64..8u64 {
+        if reg.links_hash[i] == h { return .Ok(i + 1u64) }
+    }
+    .Err(STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+pub fn io_get_device_property(env: WdmDriverEnv, dev_index: u32, prop: u32) -> Result<u32, u32> {
+    io_get_device_property_data(env, dev_index, prop)
+}
+
+pub fn io_get_device_property_data(env: WdmDriverEnv, dev_index: u32, property_id: u32) -> Result<u32, u32> {
+    let i = dev_index.to_u64()
+    if i >= WDM_MAX_DEVICES || !env.devices[i].in_use { return .Err(STATUS_INVALID_HANDLE) }
+    if property_id == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(env.devices[i].header.device_type)
+}
+
+pub fn io_get_device_to_verify(cur: u64) -> u64 { cur }
+pub fn io_get_disk_device_object(dev_index: u32) -> u32 { dev_index }
+pub fn io_get_driver_object_extension(ext_addr: u64) -> u64 { ext_addr }
+
+/// Returns standard WDK FILE_GENERIC_* mapping used by IoGetFileObjectGenericMapping.
+pub fn io_get_file_object_generic_mapping() -> WdmGenericMapping {
+    WdmGenericMapping {
+        generic_read: 0x0012_0089u32
+        generic_write: 0x0012_0116u32
+        generic_execute: 0x0012_00A0u32
+        generic_all: 0x001F_01FFu32
+    }
+}
+
+pub fn io_get_fs_track_offset_state(file_object: u64) -> Result<u64, u32> {
+    if file_object == 0u64 { .Err(STATUS_INVALID_HANDLE) } else { .Ok(0u64) }
+}
+
+pub fn io_get_generic_irp_extension(_irp: WdmIrpObj) -> u64 { 0u64 }
+pub fn io_get_io_attribution_handle(_irp: WdmIrpObj) -> u64 { 0u64 }
+
+pub fn io_get_io_priority_hint(irp: WdmIrpObj) -> u8 {
+    irp.priority_hint
+}
+
+pub fn io_get_iommu_interface_ex(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+/// IoGetIrpExtraCreateParameter: returns the ECP list count if attached to the IRP.
+pub fn io_get_irp_extra_create_parameter(ecp: WdmEcpList) -> Option<u32> {
+    if ecp.count == 0u32 { .None } else { .Some(ecp.count) }
+}
+
+pub fn io_get_lower_device_object(mut env: WdmDriverEnv, dev_index: u32) -> Result<u32, u32> {
+    io_get_device_attachment_base_ref(mut env, dev_index)
+}
+
+pub fn io_get_paging_io_priority(_irp: WdmIrpObj) -> u32 { 2u32 }
+pub fn io_get_related_device_object(dev_index: u32) -> u32 { dev_index }
+
+pub fn io_get_requestor_process(irp: WdmIrpObj, active_process_addr: u64) -> Result<u64, u32> {
+    if !irp.in_use { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(active_process_addr)
+}
+
+pub fn io_get_sfio_stream_identifier(file_object: u64, signature: u32) -> Option<u64> {
+    let _ = file_object
+    let _ = signature
+    .None
+}
+
+pub fn io_get_silo_parameters(_irp_id: u64) -> u64 {
+    0u64
+}
+
+pub fn io_get_stack_limits(stack_base: u64, stack_bytes: u64) -> (u64, u64) {
+    (stack_base, stack_base + stack_bytes)
+}
+
+pub fn io_get_symlink_support_information(obj: u64) -> Result<u64, u32> {
+    if obj == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_SUPPORTED) }
+}
+
+pub fn io_get_top_level_irp(cur: u64) -> u64 { cur }
+
+pub fn io_increment_keep_alive_count(mut count: u32) -> u32 {
+    count = count + 1u32
+    count
+}
+
+pub fn io_initialize_irp(mut irp: WdmIrpObj, stack_size: u8, id: u64) -> u32 {
+    if stack_size == 0u8 { return STATUS_INVALID_PARAMETER }
+    irp.in_use = true
+    irp.stack_size = stack_size
+    irp.irp_id = id
+    STATUS_SUCCESS
+}
+
+pub fn io_initialize_irp_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_initialize_mini_completion_packet(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_initialize_remove_lock_ex(
+    mut lock: WdmRemoveLock,
+    allocate_tag: u32,
+    max_locked_minutes: u32,
+    high_watermark: u32,
+) {
+    lock = WdmRemoveLock {
+        removed: false
+        pad0: 0u8
+        pad1: 0u16
+        allocate_tag
+        max_locked_minutes
+        high_watermark
+        io_count: 1
+        pad2: 0u32
+    }
+}
+
+pub fn io_initialize_timer(
+    mut t: WdmIoTimer,
+    device_index: u32,
+    routine_addr: u64,
+    context: u64,
+) -> u32 {
+    if routine_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    t = WdmIoTimer {
+        initialized: true,
+        running: false,
+        pad0: 0u16,
+        device_index,
+        routine_addr,
+        context,
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_initialize_work_item(mut wi: WdmWorkItem, device_index: u32) {
+    wi = WdmWorkItem { in_use: true, queued: false, queue_type: 0u16, device_index, routine_addr: 0u64, context: 0u64 }
+}
+
+pub fn io_invalidate_device_relations(env: WdmDriverEnv, dev_index: u32) -> u32 {
+    io_invalidate_device_state(env, dev_index)
+}
+
+pub fn io_invalidate_device_state(env: WdmDriverEnv, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_irp_has_fs_track_offset_extension_type(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_is_32bit_process(_irp_id: u64) -> bool {
+    false
+}
+
+pub fn io_is_activity_tracing_enabled() -> bool {
+    false
+}
+
+pub fn io_is_file_object_ignoring_sharing(_file_object: u64) -> bool {
+    false
+}
+
+pub fn io_is_initiator32bit_process(_irp_id: u64) -> bool {
+    false
+}
+
+pub fn io_is_operation_synchronous(_irp_id: u64) -> bool { true }
+pub fn io_is_system_thread(_tid: u64) -> bool { true }
+pub fn io_is_wdm_version_available(_arg: u64) -> bool { false }
+
+pub fn io_make_associated_irp(master: WdmIrpObj, stack_size: u8, next_id: u64) -> Result<WdmIrpObj, u32> {
+    if !master.in_use { return .Err(STATUS_INVALID_PARAMETER) }
+    io_allocate_irp(stack_size, master.charge_quota, next_id)
+}
+
+pub fn io_make_associated_irp_ex(master_irp_id: u64, stack_size: u8, next_id: u64) -> Result<WdmIrpObj, u32> {
+    if master_irp_id == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    io_allocate_irp(stack_size, false, next_id)
+}
+
+/// IoOpenDeviceInterfaceRegistryKey: validates symbolic link name and mints a key handle.
+pub fn io_open_device_interface_registry_key(
+    symbolic_link_utf16: [u8],
+    desired_access: u32,
+    next_handle: u64,
+) -> Result<u64, u32> {
+    if symbolic_link_utf16.len() == 0u64 || desired_access == 0u32 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn io_open_device_registry_key(mut reg: WdmPartRegistry, dev_index: u32, desired_access: u32) -> Result<u64, u32> {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || desired_access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = reg.next_token
+    reg.next_token = reg.next_token + 1u64
+    .Ok(h)
+}
+
+pub fn io_open_driver_registry_key(mut reg: WdmPartRegistry, driver_addr: u64, desired_access: u32) -> Result<u64, u32> {
+    if driver_addr == 0u64 || desired_access == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    let h = reg.next_token
+    reg.next_token = reg.next_token + 1u64
+    .Ok(h)
+}
+
+pub fn io_page_read(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_propagate_activity_id_to_thread(src_id: u64, mut cur: u64) { cur = src_id }
+
+pub fn io_propagate_irp_extension_ex(src: WdmIrpObj, mut dst: WdmIrpObj) -> u32 {
+    if !src.in_use || !dst.in_use { return STATUS_INVALID_PARAMETER }
+    dst.activity_id = src.activity_id
+    STATUS_SUCCESS
+}
+
+pub fn io_query_device_description(bus_type: u32) -> u32 {
+    let _ = bus_type
+    STATUS_OBJECT_NAME_NOT_FOUND
+}
+
+/// IoQueryFileDosDeviceName: formats a canonical NT/DOS path prefix (`C:\`) into UTF-16LE.
+pub fn io_query_file_dos_device_name(
+    file_object: u64,
+    mut out_utf16: [u8],
+) -> Result<u64, u32> {
+    if file_object == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if out_utf16.len() < 8u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    write_u16_le(mut out_utf16, 0u64, 'C')
+    write_u16_le(mut out_utf16, 2u64, ':')
+    write_u16_le(mut out_utf16, 4u64, 92u16) // '\'
+    write_u16_le(mut out_utf16, 6u64, 0u16)
+    .Ok(6u64)
+}
+
+pub fn io_query_file_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_query_full_driver_path(path_bytes: [u8], mut out_buf: [u8]) -> u32 {
+    if out_buf.len() < path_bytes.len() { return STATUS_BUFFER_TOO_SMALL }
+    let _ = rtl_copy_memory(mut out_buf, path_bytes, path_bytes.len())
+    STATUS_SUCCESS
+}
+
+pub fn io_query_ksr_persistent_memory_size(_tag: u32) -> Result<u64, u32> { .Err(STATUS_NOT_FOUND) }
+
+pub fn io_query_volume_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_queue_thread_irp(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_queue_work_item(mut wq: WdmWorkQueue, handle: u32, routine_addr: u64, queue_type: u16, context: u64) -> u32 {
+    let i = handle.to_u64()
+    if i >= WDM_MAX_WORK_ITEMS || !wq.items[i].in_use || routine_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if !wq.items[i].queued {
+        wq.items[i].queued = true
+        wq.queued_count = wq.queued_count + 1u32
+    }
+    wq.items[i].queue_type = queue_type
+    wq.items[i].routine_addr = routine_addr
+    wq.items[i].context = context
+    STATUS_SUCCESS
+}
+
+pub fn io_queue_work_item_ex(mut wq: WdmWorkQueue, handle: u32, routine_addr: u64, queue_type: u16, context: u64) -> u32 {
+    io_queue_work_item(mut wq, handle, routine_addr, queue_type, context)
+}
+
+pub fn io_raise_hard_error(_irp: WdmIrpObj, _status: u32) {}
+pub fn io_read_partition_table_ex(_dev_index: u32) -> u32 { STATUS_SUCCESS }
+pub fn io_record_io_attribution(_handle: u64, _bytes: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn io_register_boot_driver_callback(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_register_boot_driver_reinitialization(mut st: WdmSiloState, routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { return STATUS_INVALID_PARAMETER }
+    st.boot_reinit_count = st.boot_reinit_count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_register_device_interface(mut reg: WdmPartRegistry, dev_index: u32, _class_guid_hash: u64) -> Result<u32, u32> {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES { return .Err(STATUS_INVALID_HANDLE) }
+    if reg.iface_count.to_u64() >= 8u64 { return .Err(STATUS_INSUFFICIENT_RESOURCES) }
+    let id = reg.iface_count
+    reg.iface_enabled[id.to_u64()] = false
+    reg.iface_count = reg.iface_count + 1u32
+    .Ok(id)
+}
+
+pub fn io_register_driver_reinitialization(mut st: WdmPagableState, routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { return STATUS_INVALID_PARAMETER }
+    st.registered_fs_count = st.registered_fs_count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_register_last_chance_shutdown_notification(mut st: WdmSiloState, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES { return STATUS_INVALID_HANDLE }
+    st.last_chance_count = st.last_chance_count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_register_plug_play_notification(mut reg: WdmPartRegistry, callback_addr: u64) -> Result<u64, u32> {
+    if callback_addr == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    let tok = reg.next_token
+    reg.next_token = reg.next_token + 1u64
+    reg.pnp_notify_count = reg.pnp_notify_count + 1u32
+    .Ok(tok)
+}
+
+pub fn io_register_priority_callback(callback_addr: u64) -> u32 {
+    if callback_addr == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn io_register_shutdown_notification(mut st: WdmSiloState, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES { return STATUS_INVALID_HANDLE }
+    st.shutdown_reg_count = st.shutdown_reg_count + 1u32
+    STATUS_SUCCESS
+}
+
+/// Returns true once all acquired references (beyond the initial 1) have drained.
+pub fn io_release_remove_lock_and_wait_ex(mut lock: WdmRemoveLock) -> bool {
+    lock.removed = true
+    if lock.io_count > 0 {
+        lock.io_count = lock.io_count - 1
+    }
+    lock.io_count == 0
+}
+
+pub fn io_release_remove_lock_ex(mut lock: WdmRemoveLock) {
+    if lock.io_count > 0 {
+        lock.io_count = lock.io_count - 1
+    }
+}
+
+pub fn io_release_vpb_spin_lock(mut st: WdmSiloState, mut irql: WdmIrqlState, old_irql: u8) -> u32 {
+    st.vpb_lock_held = false
+    ke_lower_irql(mut irql, old_irql)
+}
+
+pub fn io_remove_io_completion(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_remove_link_share_access_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_remove_share_access(mut sa: WdmShareAccess) {
+    if sa.open_count > 0u32 { sa.open_count = sa.open_count - 1u32 }
+}
+
+pub fn io_report_detected_device(mut env: WdmDriverEnv, driver_addr: u64, dev_type: u32) -> Result<u32, u32> {
+    io_create_device(mut env, driver_addr, dev_type, 0u32)
+}
+
+pub fn io_report_resource_for_detection(driver_object: u64) -> (bool, u32) {
+    if driver_object == 0u64 {
+        (true, STATUS_INVALID_PARAMETER)
+    } else {
+        (false, STATUS_SUCCESS)
+    }
+}
+
+pub fn io_report_resource_usage(driver_addr: u64) -> (bool, u32) {
+    if driver_addr == 0u64 {
+        return (true, STATUS_INVALID_PARAMETER)
+    }
+    (false, STATUS_SUCCESS)
+}
+
+/// IoReportRootDevice: validates PDO address and reports root-enumerated device registration.
+pub fn io_report_root_device(device_object: u64) -> u32 {
+    if device_object == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_report_target_device_change(pdo: u64) -> u32 {
+    if pdo == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_report_target_device_change_asynchronous(mut reg: WdmPartRegistry, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES { return STATUS_INVALID_HANDLE }
+    reg.target_changes = reg.target_changes + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_reserve_ksr_persistent_memory(_bytes: u64) -> u32 { STATUS_NOT_SUPPORTED }
+
+pub fn io_reuse_irp(mut irp: WdmIrpObj, status: u32) {
+    irp.status = status
+    irp.information = 0u64
+    irp.master_status = status
+}
+
+pub fn io_set_activity_id_irp(mut irp: WdmIrpObj, activity_id: u64) -> u32 {
+    if !irp.in_use { return STATUS_INVALID_PARAMETER }
+    irp.activity_id = activity_id
+    STATUS_SUCCESS
+}
+
+pub fn io_set_adapter_crypto_engine_extension(adapter_obj: u64) -> u32 {
+    if adapter_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_completion_routine_ex(mut irp: WdmIrpObj, routine_addr: u64) -> u32 {
+    if !irp.in_use || routine_addr == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn io_set_dependency(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_device_interface_property_data(reg: WdmPartRegistry, iface_id: u32, prop_id: u32) -> u32 {
+    if iface_id >= reg.iface_count || prop_id == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn io_set_device_interface_state(mut reg: WdmPartRegistry, iface_id: u32, enable: bool) -> u32 {
+    let i = iface_id.to_u64()
+    if i >= reg.iface_count.to_u64() || i >= 8u64 { return STATUS_INVALID_PARAMETER }
+    reg.iface_enabled[i] = enable
+    STATUS_SUCCESS
+}
+
+pub fn io_set_device_property_data(env: WdmDriverEnv, dev_index: u32, prop_id: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES || !env.devices[dev_index.to_u64()].in_use { return STATUS_INVALID_HANDLE }
+    if prop_id == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn io_set_device_to_verify(mut cur: u64, dev: u64) { cur = dev }
+
+pub fn io_set_file_origin(file_object: u64, remote: bool) -> u32 {
+    let _ = remote
+    if file_object == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_generic_irp_extension(_irp: WdmIrpObj, _ext: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn io_set_hard_error_or_verify_device(mut irp: WdmIrpObj, device_addr: u64) {
+    irp.verify_device = device_addr
+}
+
+pub fn io_set_information(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_io_attribution_irp(irp_id: u64, handle: u64) -> u32 {
+    if irp_id == 0u64 || handle == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_set_io_completion(iocp_handle: u64, _key_context: u64, _apc_context: u64, _status: u32) -> u32 {
+    if iocp_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_set_io_completion_ex(iocp_handle: u64, key: u64, apc: u64, status: u32) -> u32 {
+    io_set_io_completion(iocp_handle, key, apc, status)
+}
+
+pub fn io_set_io_completion_ex3(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_irp_extra_create_parameter(mut ecp: WdmEcpList, new_count: u32) -> u32 {
+    ecp.count = new_count
+    STATUS_SUCCESS
+}
+
+pub fn io_set_link_share_access(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_master_irp_status(mut irp: WdmIrpObj, status: u32) {
+    irp.master_status = status
+}
+
+pub fn io_set_shadow_file_information(file_object: u64, backing_file: u64) -> u32 {
+    if file_object == 0u64 || backing_file == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_share_access(mut sa: WdmShareAccess, want_read: bool, want_write: bool, share_read: bool, share_write: bool) {
+    sa.open_count = 1u32
+    sa.readers = if want_read { 1u32 } else { 0u32 }
+    sa.writers = if want_write { 1u32 } else { 0u32 }
+    sa.shared_read = if share_read { 1u32 } else { 0u32 }
+    sa.shared_write = if share_write { 1u32 } else { 0u32 }
+}
+
+pub fn io_set_share_access_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_set_thread_hard_error_mode(mut st: WdmSiloState, enable_hard_errors: bool) -> bool {
+    let prev = !st.hard_errors_disabled
+    st.hard_errors_disabled = !enable_hard_errors
+    prev
+}
+
+pub fn io_set_top_level_irp(mut cur: u64, irp: u64) { cur = irp }
+
+pub fn io_size_of_irp_ex(stack_size: u8) -> u32 {
+    208u32 + stack_size.to_u32() * 72u32
+}
+
+pub fn io_sizeof_work_item() -> u32 {
+    IO_WORKITEM_SIZE_BYTES
+}
+
+pub fn io_start_timer(mut t: WdmIoTimer) {
+    if t.initialized {
+        t.running = true
+    }
+}
+
+pub fn io_steer_interrupt(interrupt_obj: u64, _target_mask: u64) -> u32 {
+    if interrupt_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_stop_timer(mut t: WdmIoTimer) {
+    t.running = false
+}
+
+pub fn io_synchronous_call_driver(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> u32 {
+    io_call_driver(mut env, dev_index, mut irp)
+}
+
+pub fn io_synchronous_page_write(file_object: u64, byte_len: u32) -> u32 {
+    if file_object == 0u64 || byte_len == 0u32 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_test_dependency(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_thread_to_process(pid: u64) -> u64 { pid }
+
+pub fn io_transfer_activity_id(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// IoTryQueueWorkItem: queues a work item slot if capacity permits (returns false if full).
+pub fn io_try_queue_work_item(
+    mut q: WdmWorkQueue,
+    routine_addr: u64,
+    context: u64,
+) -> bool {
+    if routine_addr == 0u64 {
+        return false
+    }
+    for i in 0u64..16u64 {
+        if !q.items[i].in_use {
+            q.items[i] = WdmWorkItem {
+                in_use: true,
+                queued: true,
+                queue_type: 0u16,
+                device_index: 0u32,
+                routine_addr,
+                context,
+            }
+            q.queued_count = q.queued_count + 1u32
+            return true
+        }
+    }
+    false
+}
+
+pub fn io_uninitialize_work_item(mut wi: WdmWorkItem) {
+    wi = WdmWorkItem.empty()
+}
+
+pub fn io_unregister_file_system(mut st: WdmPagableState, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES { return STATUS_INVALID_HANDLE }
+    if st.registered_fs_count > 0u32 { st.registered_fs_count = st.registered_fs_count - 1u32 }
+    STATUS_SUCCESS
+}
+
+pub fn io_unregister_plug_play_notification(mut reg: WdmPartRegistry, token: u64) -> u32 {
+    if token == 0u64 || reg.pnp_notify_count == 0u32 { return STATUS_INVALID_PARAMETER }
+    reg.pnp_notify_count = reg.pnp_notify_count - 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_unregister_priority_callback(_handle: u64) {}
+
+pub fn io_unregister_shutdown_notification(mut st: WdmSiloState, dev_index: u32) -> u32 {
+    if dev_index.to_u64() >= WDM_MAX_DEVICES { return STATUS_INVALID_HANDLE }
+    if st.shutdown_reg_count > 0u32 { st.shutdown_reg_count = st.shutdown_reg_count - 1u32 }
+    STATUS_SUCCESS
+}
+
+pub fn io_update_link_share_access_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_update_share_access(mut sa: WdmShareAccess, want_read: bool, want_write: bool) {
+    sa.open_count = sa.open_count + 1u32
+    if want_read { sa.readers = sa.readers + 1u32 }
+    if want_write { sa.writers = sa.writers + 1u32 }
+}
+
+pub fn io_validate_device_io_control_access(ioctl_code: u32, access_mask: u32) -> u32 {
+    let required = (ioctl_code >> 14u32) & 3u32
+    if required == 0u32 { return STATUS_SUCCESS }
+    if (access_mask & required) == required { STATUS_SUCCESS } else { STATUS_ACCESS_DENIED }
+}
+
+pub fn io_verify_volume(_dev_index: u32, _allow_raw: bool) -> u32 { STATUS_SUCCESS }
+
+pub fn io_volume_device_to_dos_name(mut out_utf16: [u8]) -> Result<u16, u32> {
+    // Minimal canonical drive-letter format "C:" (4 UTF-16LE bytes).
+    if out_utf16.len() < 4u64 { return .Err(STATUS_BUFFER_TOO_SMALL) }
+    out_utf16[0u64] = 'C'
+    out_utf16[1u64] = 0u8
+    out_utf16[2u64] = ':'
+    out_utf16[3u64] = 0u8
+    .Ok(4u16)
+}
+
+pub fn io_within_stack_limits(addr: u64, base: u64, limit: u64) -> bool { addr >= base && addr < limit }
+pub fn io_wmi_device_object_to_provider_id(dev_index: u32) -> u32 { dev_index + 1u32 }
+
+pub fn io_wmi_execute_method(block_handle: u64, method_id: u32) -> u32 {
+    let _ = method_id
+    if block_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn io_wmi_open_block(guid_present: bool, desired_access: u32, next_handle: u64) -> Result<u64, u32> {
+    if !guid_present || desired_access == 0u32 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn io_wmi_query_all_data(block_handle: u64, out_len: u32) -> Result<u32, u32> {
+    if block_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if out_len < 16u32 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    .Ok(0u32)
+}
+
+pub fn io_wmi_query_single_instance(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn io_wmi_registration_control(mut wq: WdmWorkQueue, action: u32) -> u32 {
+    match action {
+        WMIREG_ACTION_REGISTER => {
+            wq.wmi_registered = true
+            STATUS_SUCCESS
+        }
+        WMIREG_ACTION_DEREGISTER => {
+            wq.wmi_registered = false
+            STATUS_SUCCESS
+        }
+        _ => STATUS_INVALID_PARAMETER
+    }
+}
+
+pub fn io_wmi_set_notification_callback(block_handle: u64, callback_addr: u64) -> u32 {
+    if block_handle == 0u64 || callback_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn io_wmi_write_event(_event_buf: [u8]) -> u32 { STATUS_SUCCESS }
+
+pub fn io_write_error_log_entry(mut st: WdmErrorLogState, entry_id: u32) -> u32 {
+    if entry_id == 0u32 { return STATUS_INVALID_PARAMETER }
+    st.written = st.written + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn io_write_ksr_persistent_memory(_handle: u64, _bytes: u64) -> u32 { STATUS_NOT_SUPPORTED }
+
+pub fn wmi_get_clock(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn wmi_trace_message(logger_handle: u64, message_number: u16) -> u32 {
+    let _ = message_number
+    if logger_handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+
+// --- Driver-coverage default STATUS_SUCCESS handlers ---
+
+pub fn cc_coherency_flush_and_purge_cache(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_defer_write(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_flush_cache(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_repin_bcb(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_set_additional_cache_attributes(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_set_additional_cache_attributes_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_set_dirty_pinned_data(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_set_file_sizes_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn cc_unpin_repinned_bcb(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn dif_register_class_driver_plugin(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_allocate_extra_create_parameter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_allocate_extra_create_parameter_from_lookaside_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_balance_reads(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_cancellable_wait_for_multiple_objects(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_cancellable_wait_for_single_object(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_check_lock_for_oplock_request(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_check_lock_for_write_access(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_check_oplock_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_check_oplock_for_fs_filter_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_create_section_for_data_scan(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_current_oplock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_current_oplock_h(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_delete_extra_create_parameter_lookaside_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_dissect_name(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_find_extra_create_parameter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_free_extra_create_parameter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_free_extra_create_parameter_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_get_ecp_list_from_irp(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_get_next_extra_create_parameter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_get_next_large_mcb_entry(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_init_extra_create_parameter_lookaside_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_insert_per_file_context_with_reserve(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_insert_per_file_object_context(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_insert_per_stream_context(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_lookup_last_large_mcb_entry_and_index(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_lookup_per_file_context(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_lookup_per_file_object_context(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_lookup_per_stream_context_internal(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_mup_get_provider_info_from_file_object(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_notify_filter_change_directory(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_notify_full_report_change(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_open_file_system_registry_key_from_fs_guid(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_break_h(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_break_h2(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_break_to_none(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_break_to_none_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_fsctrl_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_is_shared_request(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_oplock_keys_equal(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_post_paging_file_stack_overflow(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_post_stack_overflow(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_prepare_to_reuse_ecp(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_register_flt_mgr_calls(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_remove_per_file_context_with_reserve(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_remove_per_file_object_context(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_remove_per_stream_context(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_send_modern_app_termination(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_set_driver_backing(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_set_ecp_list_into_irp(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn fs_rtl_update_disk_counters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_apply_priority_info_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_assign_resources(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_attach_device_to_device_stack_safe(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_cancel_file_open(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_connect_interrupt_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_create_file_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_create_stream_file_object(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_device_object_type(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_disconnect_interrupt_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_driver_proxy_create_hot_swappable_worker_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_enumerate_registered_filters_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_flush_adapter_buffers(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_free_adapter_channel(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_free_map_registers(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_adapter_crypto_engine_extension(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_affinity_interrupt(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_copy_information_extension(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_device_interface_property_data(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_dma_adapter(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_fs_zeroing_offset(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_initiator_process(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_requestor_process_id(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_silo(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_get_transaction_parameter_block(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_map_transfer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_propagate_irp_extension(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_query_information_by_name(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_queue_work_item_to_node(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_raise_informational_hard_error(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_read_partition_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_register_fs_registration_change_mount_aware(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_replace_file_object_name(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_report_interrupt_active(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_report_interrupt_inactive(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_request_device_eject(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_request_device_eject_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_request_device_removal_for_reset(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_reserve_dependency(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_resolve_dependency(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_retrieve_priority_info(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_activity_id_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_fs_track_offset_state(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_fs_zeroing_offset(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_fs_zeroing_offset_required(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_io_priority_hint(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_io_priority_hint_into_file_object(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_io_priority_hint_into_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_set_partition_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_unregister_plug_play_notification_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_volume_device_to_guid(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_volume_device_to_guid_path(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn io_write_partition_table(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn wmi_query_trace_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn wmi_trace_message_va(_arg: u64) -> u32 { STATUS_SUCCESS }

@@ -54,8 +54,21 @@ struct VirtualMemoryRegion<const PAGES: usize> {
 /// Fixed-capacity private-memory region table. `REGIONS` bounds distinct
 /// allocations and `PAGES_PER_REGION` bounds pages per allocation; the
 /// per-region commit bitmap requires `PAGES_PER_REGION <= 64`.
+///
+/// `regions[..region_count]` stays sorted by `base_page` for O(log REGIONS)
+/// lookup, overlap rejection, and `query_basic` free-extent calculation.
 pub struct VirtualMemoryTable<const REGIONS: usize, const PAGES_PER_REGION: usize> {
-    regions: [Option<VirtualMemoryRegion<PAGES_PER_REGION>>; REGIONS],
+    regions: [VirtualMemoryRegion<PAGES_PER_REGION>; REGIONS],
+    region_count: usize,
+}
+
+#[inline]
+const fn page_mask(count: u64) -> u64 {
+    if count >= 64 {
+        u64::MAX
+    } else {
+        (1u64 << count) - 1
+    }
 }
 
 impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
@@ -64,7 +77,13 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
     pub const fn new() -> Self {
         assert!(PAGES_PER_REGION > 0 && PAGES_PER_REGION <= 64);
         Self {
-            regions: [None; REGIONS],
+            regions: [VirtualMemoryRegion {
+                base_page: 0,
+                page_count: 0,
+                protections: [0; PAGES_PER_REGION],
+                committed: 0,
+            }; REGIONS],
+            region_count: 0,
         }
     }
 
@@ -85,18 +104,36 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         }
     }
 
+    #[inline]
     fn find_region(&self, page: u64) -> Option<usize> {
-        self.regions.iter().position(|region| {
-            matches!(region, Some(region) if page >= region.base_page
-                && page < region.base_page + region.page_count)
-        })
+        let pos =
+            self.regions[..self.region_count].partition_point(|region| region.base_page <= page);
+        let index = pos.checked_sub(1)?;
+        let region = &self.regions[index];
+        (page < region.base_page + region.page_count).then_some(index)
+    }
+
+    #[inline]
+    fn overlaps(&self, first_page: u64, end_page: u64) -> bool {
+        let pos =
+            self.regions[..self.region_count].partition_point(|region| region.base_page < end_page);
+        if let Some(index) = pos.checked_sub(1) {
+            let region = &self.regions[index];
+            first_page < region.base_page + region.page_count
+        } else {
+            false
+        }
     }
 
     fn insert(&mut self, region: VirtualMemoryRegion<PAGES_PER_REGION>) -> Result<(), NtStatus> {
-        let Some(slot) = self.regions.iter_mut().find(|slot| slot.is_none()) else {
+        if self.region_count == REGIONS {
             return Err(NtStatus::NO_MEMORY);
-        };
-        *slot = Some(region);
+        }
+        let pos = self.regions[..self.region_count]
+            .partition_point(|existing| existing.base_page < region.base_page);
+        self.regions.copy_within(pos..self.region_count, pos + 1);
+        self.regions[pos] = region;
+        self.region_count += 1;
         Ok(())
     }
 
@@ -129,7 +166,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
                 Err(_) => return Err(NtStatus::NO_MEMORY),
             };
             let committed = if allocation_type & MEM_COMMIT != 0 {
-                (1u64 << page_count) - 1
+                page_mask(page_count)
             } else {
                 0
             };
@@ -158,9 +195,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         let page_count = end_page - first_page;
 
         if allocation_type & MEM_RESERVE != 0 {
-            if self.regions.iter().flatten().any(|region| {
-                first_page < region.base_page + region.page_count && end_page > region.base_page
-            }) {
+            if self.overlaps(first_page, end_page) {
                 return Err(NtStatus::CONFLICTING_ADDRESSES);
             }
             if page_count > PAGES_PER_REGION as u64 {
@@ -170,7 +205,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
                 return Err(NtStatus::CONFLICTING_ADDRESSES);
             }
             let committed = if allocation_type & MEM_COMMIT != 0 {
-                (1u64 << page_count) - 1
+                page_mask(page_count)
             } else {
                 0
             };
@@ -193,21 +228,13 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         // MEM_COMMIT inside an existing reservation or over free memory.
         match self.find_region(first_page) {
             Some(index) => {
-                let region = self.regions[index].expect("indexed region");
+                let region = &mut self.regions[index];
                 if end_page > region.base_page + region.page_count {
                     return Err(NtStatus::CONFLICTING_ADDRESSES);
                 }
                 let start_bit = first_page - region.base_page;
-                let bits = if page_count >= 64 {
-                    u64::MAX
-                } else {
-                    ((1u64 << page_count) - 1) << start_bit
-                };
-                let existing = self.regions[index].expect("indexed region").committed;
-                self.regions[index]
-                    .as_mut()
-                    .expect("indexed region")
-                    .committed = existing | bits;
+                let bits = page_mask(page_count) << start_bit;
+                region.committed |= bits;
                 Ok(VirtualMemoryAllocation {
                     base: first_page * PAGE_SIZE,
                     size: page_count * PAGE_SIZE,
@@ -225,7 +252,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
                     base_page: first_page,
                     page_count,
                     protections: [protection as u8; PAGES_PER_REGION],
-                    committed: (1u64 << page_count) - 1,
+                    committed: page_mask(page_count),
                 };
                 if self.insert(region).is_err() {
                     let _ = space.free(first_page, page_count);
@@ -259,33 +286,36 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         let Some(index) = self.find_region(page) else {
             return Err(NtStatus::MEMORY_NOT_ALLOCATED);
         };
-        let region = self.regions[index].expect("indexed region");
+        let region_base = self.regions[index].base_page;
+        let region_pages = self.regions[index].page_count;
 
         if free_type & MEM_RELEASE != 0 {
-            if base != region.base_page * PAGE_SIZE {
+            if base != region_base * PAGE_SIZE {
                 return Err(NtStatus::FREE_VM_NOT_AT_BASE);
             }
-            if size > region.page_count * PAGE_SIZE {
+            if size > region_pages * PAGE_SIZE {
                 return Err(NtStatus::UNABLE_TO_FREE_VM);
             }
-            self.regions[index] = None;
-            let _ = space.free(region.base_page, region.page_count);
+            self.regions
+                .copy_within(index + 1..self.region_count, index);
+            self.region_count -= 1;
+            let _ = space.free(region_base, region_pages);
             return Ok(VirtualMemoryAllocation {
-                base: region.base_page * PAGE_SIZE,
-                size: region.page_count * PAGE_SIZE,
+                base: region_base * PAGE_SIZE,
+                size: region_pages * PAGE_SIZE,
             });
         }
 
         // MEM_DECOMMIT
         let end = base.checked_add(size).ok_or(NtStatus::INVALID_PARAMETER)?;
         let end_page = end.wrapping_add(PAGE_SIZE - 1) / PAGE_SIZE;
-        if end_page <= page || end_page > region.base_page + region.page_count {
+        if end_page <= page || end_page > region_base + region_pages {
             return Err(NtStatus::INVALID_PARAMETER);
         }
         let page_count = end_page - page;
-        let start_bit = page - region.base_page;
-        let bits = ((1u64 << page_count) - 1) << start_bit;
-        let entry = self.regions[index].as_mut().expect("indexed region");
+        let start_bit = page - region_base;
+        let bits = page_mask(page_count) << start_bit;
+        let entry = &mut self.regions[index];
         if entry.committed & bits != bits {
             return Err(NtStatus::MEMORY_NOT_ALLOCATED);
         }
@@ -298,19 +328,16 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
 
     pub fn is_committed(&self, byte_address: u64) -> bool {
         let page = byte_address / PAGE_SIZE;
-        match self.find_region(page) {
-            Some(index) => {
-                let region = self.regions[index].expect("indexed region");
-                region.committed & (1u64 << (page - region.base_page)) != 0
-            }
-            None => false,
-        }
+        self.find_region(page).is_some_and(|index| {
+            let region = &self.regions[index];
+            region.committed & (1u64 << (page - region.base_page)) != 0
+        })
     }
 
     pub fn region_for_page(&self, byte_address: u64) -> Option<(u64, u64, u32)> {
         let page = byte_address / PAGE_SIZE;
         self.find_region(page).map(|index| {
-            let region = self.regions[index].expect("indexed region");
+            let region = &self.regions[index];
             (
                 region.base_page * PAGE_SIZE,
                 region.page_count * PAGE_SIZE,
@@ -323,7 +350,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
     pub fn protection_for_page(&self, byte_address: u64) -> Option<u32> {
         let page = byte_address / PAGE_SIZE;
         self.find_region(page).and_then(|index| {
-            let region = self.regions[index].expect("indexed region");
+            let region = &self.regions[index];
             let bit = usize::try_from(page - region.base_page).ok()?;
             region
                 .protections
@@ -348,7 +375,7 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         const MEM_TYPE_PRIVATE: u32 = 0x20000;
         let page = byte_address / PAGE_SIZE;
         if let Some(index) = self.find_region(page) {
-            let region = self.regions[index].expect("indexed region");
+            let region = &self.regions[index];
             let bit = usize::try_from(page - region.base_page).unwrap_or(0);
             let committed = region.committed & (1u64 << (page - region.base_page)) != 0;
             let protect = if committed {
@@ -372,14 +399,13 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         }
         let base = page * PAGE_SIZE;
         let space_end = (space.base_page() + space.total_page_count()) * PAGE_SIZE;
-        let next_region_end = self
-            .regions
-            .iter()
-            .flatten()
-            .filter(|region| region.base_page > page)
-            .map(|region| region.base_page * PAGE_SIZE)
-            .min()
-            .unwrap_or(space_end);
+        let next_pos =
+            self.regions[..self.region_count].partition_point(|region| region.base_page <= page);
+        let next_region_end = if next_pos < self.region_count {
+            self.regions[next_pos].base_page * PAGE_SIZE
+        } else {
+            space_end
+        };
         let region_size = next_region_end.min(space_end).saturating_sub(base);
         (base, 0, 0, region_size, MEM_STATE_FREE, 1, 0)
     }
@@ -406,24 +432,22 @@ impl<const REGIONS: usize, const PAGES_PER_REGION: usize>
         };
         let end = base.checked_add(size).ok_or(NtStatus::INVALID_PARAMETER)?;
         let end_page = end.wrapping_add(PAGE_SIZE - 1) / PAGE_SIZE;
-        let region = self.regions[index].expect("indexed region");
+        let region = &mut self.regions[index];
         if end_page <= first_page || end_page > region.base_page + region.page_count {
             return Err(NtStatus::CONFLICTING_ADDRESSES);
         }
         let page_count = end_page - first_page;
         let start_bit = first_page - region.base_page;
-        let bits = ((1u64 << page_count) - 1) << start_bit;
+        let bits = page_mask(page_count) << start_bit;
         if region.committed & bits != bits {
             return Err(NtStatus::NOT_COMMITTED);
         }
-        let entry = self.regions[index].as_mut().expect("indexed region");
-        let old_protection = u32::from(entry.protections[usize::try_from(start_bit).unwrap_or(0)]);
-        for page in 0..page_count {
-            let bit = usize::try_from(start_bit + page).unwrap_or(0);
-            if bit < PAGES_PER_REGION {
-                entry.protections[bit] = protection as u8;
-            }
-        }
+        let start_idx = usize::try_from(start_bit).unwrap_or(0);
+        let old_protection = u32::from(region.protections[start_idx]);
+        let end_idx = start_idx
+            .saturating_add(usize::try_from(page_count).unwrap_or(PAGES_PER_REGION))
+            .min(PAGES_PER_REGION);
+        region.protections[start_idx..end_idx].fill(protection as u8);
         Ok((
             VirtualMemoryAllocation {
                 base: first_page * PAGE_SIZE,

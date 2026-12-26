@@ -43,74 +43,17 @@ OPEN_EXISTING = 3
 FILE_ATTRIBUTE_NORMAL = 0x80
 DUPLICATE_SAME_ACCESS = 0x0000_0002
 
+from _win_oracle_common import (
+    IO_STATUS_BLOCK,
+    LARGE_INTEGER,
+    OBJECT_ATTRIBUTES,
+    RTL_OSVERSIONINFOW,
+    UNICODE_STRING,
+    get_windows_version,
+    u32_hex,
+)
+
 TEMP_REG_SUBKEY = r"Software\ProjectNorthAutoOracleV2"
-
-
-class UNICODE_STRING(ctypes.Structure):
-    _fields_ = [
-        ("Length", wintypes.USHORT),
-        ("MaximumLength", wintypes.USHORT),
-        ("Buffer", wintypes.LPWSTR),
-    ]
-
-
-class OBJECT_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [
-        ("Length", wintypes.ULONG),
-        ("RootDirectory", wintypes.HANDLE),
-        ("ObjectName", ctypes.POINTER(UNICODE_STRING)),
-        ("Attributes", wintypes.ULONG),
-        ("SecurityDescriptor", ctypes.c_void_p),
-        ("SecurityQualityOfService", ctypes.c_void_p),
-    ]
-
-
-class LARGE_INTEGER(ctypes.Structure):
-    _fields_ = [("QuadPart", ctypes.c_int64)]
-
-
-class IO_STATUS_BLOCK(ctypes.Structure):
-    _fields_ = [
-        ("Status", wintypes.ULONG),
-        ("Reserved", ctypes.c_ulong),
-        ("Information", ctypes.c_size_t),
-    ]
-
-
-class RTL_OSVERSIONINFOW(ctypes.Structure):
-    _fields_ = [
-        ("dwOSVersionInfoSize", wintypes.ULONG),
-        ("dwMajorVersion", wintypes.ULONG),
-        ("dwMinorVersion", wintypes.ULONG),
-        ("dwBuildNumber", wintypes.ULONG),
-        ("dwPlatformId", wintypes.ULONG),
-        ("szCSDVersion", wintypes.WCHAR * 128),
-    ]
-
-
-def u32_hex(val: int) -> str:
-    return f"0x{val & 0xFFFF_FFFF:08x}"
-
-
-def get_windows_version(ntdll: ctypes.WinDLL) -> dict[str, object]:
-    info = RTL_OSVERSIONINFOW()
-    info.dwOSVersionInfoSize = ctypes.sizeof(info)
-    ntdll.RtlGetVersion.argtypes = [ctypes.POINTER(RTL_OSVERSIONINFOW)]
-    ntdll.RtlGetVersion.restype = wintypes.LONG
-    if ntdll.RtlGetVersion(ctypes.byref(info)) == 0:
-        return {
-            "major": int(info.dwMajorVersion),
-            "minor": int(info.dwMinorVersion),
-            "build": int(info.dwBuildNumber),
-            "string": f"{info.dwMajorVersion}.{info.dwMinorVersion}.{info.dwBuildNumber}",
-        }
-    v = sys.getwindowsversion()
-    return {
-        "major": v.major,
-        "minor": v.minor,
-        "build": v.build,
-        "string": f"{v.major}.{v.minor}.{v.build}",
-    }
 
 
 def setup_signatures(ntdll: ctypes.WinDLL) -> None:

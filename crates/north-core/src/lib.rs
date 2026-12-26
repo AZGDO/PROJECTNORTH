@@ -8,6 +8,7 @@ pub mod contract;
 pub mod dispatcher;
 pub mod executive_sync;
 pub mod file;
+pub(crate) mod hash_index;
 pub mod multiwait;
 pub mod object;
 pub mod object_namespace;

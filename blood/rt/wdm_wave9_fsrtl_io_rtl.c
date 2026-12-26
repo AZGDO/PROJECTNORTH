@@ -199,15 +199,18 @@ static void *g_w9_top_level_irp = NULL;
 static W9ExCallbackObj g_w9_cb_objs[16];
 static W9ExCallbackReg g_w9_cb_regs[32];
 
-static void w9_zero(void *p, size_t n) {
-    uint8_t *b = (uint8_t *)p;
-    for (size_t i = 0u; i < n; i++) b[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) w9_u64_ua;
+static __attribute__((noinline)) void w9_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile w9_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
 
-static void w9_copy(void *dst, const void *src, size_t n) {
+static __attribute__((noinline)) void w9_copy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
+    while (n >= 8u) { *(volatile w9_u64_ua *)d = *(const volatile w9_u64_ua *)s; d += 8u; s += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = *(const volatile uint8_t *)s++; n--; }
 }
 
 static void *w9_alloc(size_t bytes, uint32_t tag) {

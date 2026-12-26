@@ -580,21 +580,14 @@ void hal_serial_write_cstr(const char *s) {
 
 void hal_serial_write_hex64(uint64_t value) {
     static const char hex[] = "0123456789abcdef";
-    char buf[16];
     int started = 0;
     for (int i = 15; i >= 0; i--) {
         uint8_t nib = (uint8_t)((value >> (i * 4)) & 0xFu);
-        if (nib != 0 || started || i == 0) {
-            buf[15 - i] = hex[nib];
-            if (!started) {
-                started = 1;
-                hal_serial_write_byte((uint8_t)hex[nib]);
-            } else {
-                hal_serial_write_byte((uint8_t)hex[nib]);
-            }
+        if (nib != 0u || started || i == 0) {
+            started = 1;
+            hal_serial_write_byte((uint8_t)hex[nib]);
         }
     }
-    (void)buf;
 }
 
 void hal_serial_write_hex8(uint8_t value) {
@@ -2355,6 +2348,8 @@ typedef struct FlexMemWindow {
 #define FLEX_RW_ARENA_SIZE (4u * 1024u * 1024u)
 static FlexMemWindow g_flex_windows[FLEX_MAX_WINDOWS];
 static volatile uint32_t g_flex_window_count = 0u;
+/* SMP-safe 1-entry MRU window slot hint (bounds always re-validated on read). */
+static uint32_t g_flex_last_win_hint = 0u;
 /* 14 MiB static .bss buffer for optional /NORTH/NTOSRDAT.BIN PE bundle (0 B on disk).
  * Supports core (4 win, 991 KiB), Tier-A (10 win, 1.06 MiB), Tier-B (16 win, 2.02 MiB),
  * AND full Win11 26100 ntoskrnl.exe PE image (~12.5 MiB, all non-Pad sections) for live Phase-0 boot.
@@ -2503,10 +2498,20 @@ uint64_t hal_flex_load_data_bundle(uint64_t buf_ptr, uint64_t buf_len) {
 
 uint64_t hal_flex_addr_is_mapped(uint64_t addr) {
     uint32_t count = g_flex_window_count;
+    if (__builtin_expect(count == 0u, 0)) return 0u;
+    uint32_t hint = __atomic_load_n(&g_flex_last_win_hint, __ATOMIC_RELAXED);
+    if (hint < count) {
+        uint64_t vbase = g_flex_windows[hint].virt_base;
+        uint64_t msize = g_flex_windows[hint].mem_size;
+        if (msize != 0u && addr >= vbase && (addr - vbase) < msize) {
+            return 1u;
+        }
+    }
     for (uint32_t i = 0u; i < count; i++) {
         uint64_t vbase = g_flex_windows[i].virt_base;
         uint64_t msize = g_flex_windows[i].mem_size;
         if (msize != 0u && addr >= vbase && (addr - vbase) < msize) {
+            __atomic_store_n(&g_flex_last_win_hint, i, __ATOMIC_RELAXED);
             return 1u;
         }
     }
@@ -2537,17 +2542,34 @@ void hal_flex_pop_window(void) {
 
 static inline uint64_t flex_translate_addr(uint64_t addr, int *is_bss_zero) {
     uint32_t count = g_flex_window_count;
-    for (uint32_t i = 0u; i < count; i++) {
-        uint64_t vbase = g_flex_windows[i].virt_base;
-        uint64_t msize = g_flex_windows[i].mem_size;
-        if (msize != 0u && addr >= vbase && (addr - vbase) < msize) {
-            uint64_t off = addr - vbase;
-            if (off < g_flex_windows[i].file_size) {
-                if (is_bss_zero) *is_bss_zero = 0;
-                return g_flex_windows[i].real_base + off;
+    if (__builtin_expect(count != 0u, 1)) {
+        uint32_t hint = __atomic_load_n(&g_flex_last_win_hint, __ATOMIC_RELAXED);
+        if (hint < count) {
+            uint64_t vbase = g_flex_windows[hint].virt_base;
+            uint64_t msize = g_flex_windows[hint].mem_size;
+            if (msize != 0u && addr >= vbase && (addr - vbase) < msize) {
+                uint64_t off = addr - vbase;
+                if (off < g_flex_windows[hint].file_size) {
+                    if (is_bss_zero) *is_bss_zero = 0;
+                    return g_flex_windows[hint].real_base + off;
+                }
+                if (is_bss_zero) *is_bss_zero = 1;
+                return (uint64_t)(uintptr_t)&g_flex_bss_zero;
             }
-            if (is_bss_zero) *is_bss_zero = 1;
-            return (uint64_t)(uintptr_t)&g_flex_bss_zero;
+        }
+        for (uint32_t i = 0u; i < count; i++) {
+            uint64_t vbase = g_flex_windows[i].virt_base;
+            uint64_t msize = g_flex_windows[i].mem_size;
+            if (msize != 0u && addr >= vbase && (addr - vbase) < msize) {
+                uint64_t off = addr - vbase;
+                __atomic_store_n(&g_flex_last_win_hint, i, __ATOMIC_RELAXED);
+                if (off < g_flex_windows[i].file_size) {
+                    if (is_bss_zero) *is_bss_zero = 0;
+                    return g_flex_windows[i].real_base + off;
+                }
+                if (is_bss_zero) *is_bss_zero = 1;
+                return (uint64_t)(uintptr_t)&g_flex_bss_zero;
+            }
         }
     }
     if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
@@ -2581,215 +2603,71 @@ static inline uint64_t flex_translate_addr(uint64_t addr, int *is_bss_zero) {
     return addr;
 }
 
-uint8_t hal_flex_load_u8(uint64_t addr) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz) return 0u;
-    if (mapped < 0x1000ULL) return 0u;
-    return *(const volatile uint8_t *)(uintptr_t)mapped;
-}
+#define HAL_FLEX_DEFINE_ACCESS(bits, ty)                                         \
+    ty hal_flex_load_u##bits(uint64_t addr) {                                    \
+        int bz = 0;                                                              \
+        uint64_t mapped = flex_translate_addr(addr, &bz);                        \
+        if (__builtin_expect(bz || mapped < 0x1000ULL, 0)) return (ty)0u;        \
+        return *(const volatile ty *)(uintptr_t)mapped;                          \
+    }                                                                            \
+    void hal_flex_store_u##bits(uint64_t addr, ty val) {                         \
+        int bz = 0;                                                              \
+        uint64_t mapped = flex_translate_addr(addr, &bz);                        \
+        if (__builtin_expect(bz || mapped < 0x1000ULL, 0)) return;               \
+        *(volatile ty *)(uintptr_t)mapped = val;                                 \
+    }
 
-uint16_t hal_flex_load_u16(uint64_t addr) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz) return 0u;
-    if (mapped < 0x1000ULL) return 0u;
-    return *(const volatile uint16_t *)(uintptr_t)mapped;
-}
-
-uint32_t hal_flex_load_u32(uint64_t addr) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz) return 0u;
-    if (mapped < 0x1000ULL) return 0u;
-    return *(const volatile uint32_t *)(uintptr_t)mapped;
-}
-
-uint64_t hal_flex_load_u64(uint64_t addr) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz) return 0u;
-    if (mapped < 0x1000ULL) return 0u;
-    return *(const volatile uint64_t *)(uintptr_t)mapped;
-}
-
-void hal_flex_store_u8(uint64_t addr, uint8_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return;
-    *(volatile uint8_t *)(uintptr_t)mapped = val;
-}
-
-void hal_flex_store_u16(uint64_t addr, uint16_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return;
-    *(volatile uint16_t *)(uintptr_t)mapped = val;
-}
-
-void hal_flex_store_u32(uint64_t addr, uint32_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return;
-    *(volatile uint32_t *)(uintptr_t)mapped = val;
-}
-
-void hal_flex_store_u64(uint64_t addr, uint64_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return;
-    *(volatile uint64_t *)(uintptr_t)mapped = val;
-}
+HAL_FLEX_DEFINE_ACCESS(8,  uint8_t)
+HAL_FLEX_DEFINE_ACCESS(16, uint16_t)
+HAL_FLEX_DEFINE_ACCESS(32, uint32_t)
+HAL_FLEX_DEFINE_ACCESS(64, uint64_t)
+#undef HAL_FLEX_DEFINE_ACCESS
 
 /* ---------- Hardware SMP Atomic Hal Primitives for flex --kernel ---------- */
 
-uint8_t hal_flex_cmpxchg_u8(uint64_t addr, uint8_t expected, uint8_t desired) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    __atomic_compare_exchange_n((volatile uint8_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint16_t hal_flex_cmpxchg_u16(uint64_t addr, uint16_t expected, uint16_t desired) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    __atomic_compare_exchange_n((volatile uint16_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint32_t hal_flex_cmpxchg_u32(uint64_t addr, uint32_t expected, uint32_t desired) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    __atomic_compare_exchange_n((volatile uint32_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint64_t hal_flex_cmpxchg_u64(uint64_t addr, uint64_t expected, uint64_t desired) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    __atomic_compare_exchange_n((volatile uint64_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint8_t hal_flex_xadd_u8(uint64_t addr, uint8_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_fetch_add((volatile uint8_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint16_t hal_flex_xadd_u16(uint64_t addr, uint16_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_fetch_add((volatile uint16_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint32_t hal_flex_xadd_u32(uint64_t addr, uint32_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_fetch_add((volatile uint32_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint64_t hal_flex_xadd_u64(uint64_t addr, uint64_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_fetch_add((volatile uint64_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint8_t hal_flex_xchg_u8(uint64_t addr, uint8_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_exchange_n((volatile uint8_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint16_t hal_flex_xchg_u16(uint64_t addr, uint16_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_exchange_n((volatile uint16_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint32_t hal_flex_xchg_u32(uint64_t addr, uint32_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_exchange_n((volatile uint32_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint64_t hal_flex_xchg_u64(uint64_t addr, uint64_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    return __atomic_exchange_n((volatile uint64_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
-}
-
-uint8_t hal_flex_lock_rmw_u8(uint32_t op, uint64_t addr, uint8_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    volatile uint8_t *p = (volatile uint8_t *)(uintptr_t)mapped;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
+#define HAL_FLEX_DEFINE_ATOMICS(bits, ty)                                        \
+    ty hal_flex_cmpxchg_u##bits(uint64_t addr, ty expected, ty desired) {        \
+        int bz = 0;                                                              \
+        uint64_t mapped = flex_translate_addr(addr, &bz);                        \
+        if (__builtin_expect(bz || mapped < 0x1000ULL, 0)) return (ty)0u;        \
+        __atomic_compare_exchange_n((volatile ty *)(uintptr_t)mapped, &expected, \
+                                    desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
+        return expected;                                                         \
+    }                                                                            \
+    ty hal_flex_xadd_u##bits(uint64_t addr, ty val) {                            \
+        int bz = 0;                                                              \
+        uint64_t mapped = flex_translate_addr(addr, &bz);                        \
+        if (__builtin_expect(bz || mapped < 0x1000ULL, 0)) return (ty)0u;        \
+        return __atomic_fetch_add((volatile ty *)(uintptr_t)mapped, val,         \
+                                  __ATOMIC_SEQ_CST);                             \
+    }                                                                            \
+    ty hal_flex_xchg_u##bits(uint64_t addr, ty val) {                            \
+        int bz = 0;                                                              \
+        uint64_t mapped = flex_translate_addr(addr, &bz);                        \
+        if (__builtin_expect(bz || mapped < 0x1000ULL, 0)) return (ty)0u;        \
+        return __atomic_exchange_n((volatile ty *)(uintptr_t)mapped, val,        \
+                                   __ATOMIC_SEQ_CST);                            \
+    }                                                                            \
+    ty hal_flex_lock_rmw_u##bits(uint32_t op, uint64_t addr, ty val) {           \
+        int bz = 0;                                                              \
+        uint64_t mapped = flex_translate_addr(addr, &bz);                        \
+        if (__builtin_expect(bz || mapped < 0x1000ULL, 0)) return (ty)0u;        \
+        volatile ty *p = (volatile ty *)(uintptr_t)mapped;                       \
+        switch (op) {                                                            \
+            case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);        \
+            case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);        \
+            case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);        \
+            case 3u: return __atomic_fetch_or(p,  val, __ATOMIC_SEQ_CST);        \
+            case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);        \
+            default: return (ty)0u;                                              \
+        }                                                                        \
     }
-}
 
-uint16_t hal_flex_lock_rmw_u16(uint32_t op, uint64_t addr, uint16_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)mapped;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
-    }
-}
-
-uint32_t hal_flex_lock_rmw_u32(uint32_t op, uint64_t addr, uint32_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)mapped;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
-    }
-}
-
-uint64_t hal_flex_lock_rmw_u64(uint32_t op, uint64_t addr, uint64_t val) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)mapped;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
-    }
-}
+HAL_FLEX_DEFINE_ATOMICS(8,  uint8_t)
+HAL_FLEX_DEFINE_ATOMICS(16, uint16_t)
+HAL_FLEX_DEFINE_ATOMICS(32, uint32_t)
+HAL_FLEX_DEFINE_ATOMICS(64, uint64_t)
+#undef HAL_FLEX_DEFINE_ATOMICS
 
 static inline uint64_t flex_bt_word_offset(uint64_t bit, uint32_t shift) {
     int64_t sbit = (int64_t)bit;
@@ -2800,62 +2678,30 @@ static inline uint64_t flex_bt_word_offset(uint64_t bit, uint32_t shift) {
     return (uint64_t)(-1LL - (int64_t)((~(uint64_t)sbit) >> shift));
 }
 
-uint64_t hal_flex_lock_bt_u16(uint32_t op, uint64_t addr, uint64_t bit) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    uint64_t w_off = flex_bt_word_offset(bit, 4u);
-    uint64_t target = mapped + (w_off << 1u);
-    if (target < 0x1000ULL) return 0u;
-    uint16_t mask = (uint16_t)(1u << (bit & 15u));
-    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)target;
-    uint16_t old;
-    switch (op) {
-        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
-        case 1u: old = __atomic_fetch_and(p, (uint16_t)(~mask), __ATOMIC_SEQ_CST); break;
-        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
-        default: return 0u;
+#define HAL_FLEX_DEFINE_LOCK_BT(bits, ty, shift_bits, shift_bytes, mask_bits)    \
+    uint64_t hal_flex_lock_bt_u##bits(uint32_t op, uint64_t addr, uint64_t bit) {\
+        int bz = 0;                                                              \
+        uint64_t mapped = flex_translate_addr(addr, &bz);                        \
+        if (__builtin_expect(bz || mapped < 0x1000ULL, 0)) return 0u;            \
+        uint64_t w_off = flex_bt_word_offset(bit, (shift_bits));                 \
+        uint64_t target = mapped + (w_off << (shift_bytes));                     \
+        if (__builtin_expect(target < 0x1000ULL, 0)) return 0u;                  \
+        ty mask = (ty)(((ty)1u) << (bit & (mask_bits)));                         \
+        volatile ty *p = (volatile ty *)(uintptr_t)target;                       \
+        ty old;                                                                  \
+        switch (op) {                                                            \
+            case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;  \
+            case 1u: old = __atomic_fetch_and(p, (ty)(~mask), __ATOMIC_SEQ_CST); break; \
+            case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break; \
+            default: return 0u;                                                  \
+        }                                                                        \
+        return ((old & mask) != 0u) ? 1u : 0u;                                   \
     }
-    return ((old & mask) != 0u) ? 1u : 0u;
-}
 
-uint64_t hal_flex_lock_bt_u32(uint32_t op, uint64_t addr, uint64_t bit) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    uint64_t w_off = flex_bt_word_offset(bit, 5u);
-    uint64_t target = mapped + (w_off << 2u);
-    if (target < 0x1000ULL) return 0u;
-    uint32_t mask = 1u << (bit & 31u);
-    volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)target;
-    uint32_t old;
-    switch (op) {
-        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
-        case 1u: old = __atomic_fetch_and(p, ~mask, __ATOMIC_SEQ_CST); break;
-        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
-        default: return 0u;
-    }
-    return ((old & mask) != 0u) ? 1u : 0u;
-}
-
-uint64_t hal_flex_lock_bt_u64(uint32_t op, uint64_t addr, uint64_t bit) {
-    int bz = 0;
-    uint64_t mapped = flex_translate_addr(addr, &bz);
-    if (bz || mapped < 0x1000ULL) return 0u;
-    uint64_t w_off = flex_bt_word_offset(bit, 6u);
-    uint64_t target = mapped + (w_off << 3u);
-    if (target < 0x1000ULL) return 0u;
-    uint64_t mask = 1ULL << (bit & 63u);
-    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)target;
-    uint64_t old;
-    switch (op) {
-        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
-        case 1u: old = __atomic_fetch_and(p, ~mask, __ATOMIC_SEQ_CST); break;
-        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
-        default: return 0u;
-    }
-    return ((old & mask) != 0u) ? 1u : 0u;
-}
+HAL_FLEX_DEFINE_LOCK_BT(16, uint16_t, 4u, 1u, 15u)
+HAL_FLEX_DEFINE_LOCK_BT(32, uint32_t, 5u, 2u, 31u)
+HAL_FLEX_DEFINE_LOCK_BT(64, uint64_t, 6u, 3u, 63u)
+#undef HAL_FLEX_DEFINE_LOCK_BT
 
 void hal_flex_mfence(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);

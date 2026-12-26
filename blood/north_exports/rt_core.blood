@@ -27,21 +27,8 @@ pub const STATUS_NOT_FOUND: u32             = 0xC000_0225u32
 
 // --- Security Descriptor / ACL / SID Builders ---
 
-priv fn rt_put_u16_le(mut buf: [u8], off: u64, val: u16) {
-    buf[off] = (val & 0xFFu16).to_u8()
-    buf[off + 1u64] = ((val >> 8u16) & 0xFFu16).to_u8()
-}
 
-priv fn rt_get_u16_le(buf: [u8], off: u64) -> u16 {
-    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
-}
 
-priv fn rt_put_u32_le(mut buf: [u8], off: u64, val: u32) {
-    let v = val.to_u64()
-    for i in 0u64..4u64 {
-        buf[off + i] = ((v >> (i * 8u64)) & 0xFFu64).to_u8()
-    }
-}
 
 /// RtlLengthSid: returns 8 + sub_authority_count * 4 for a valid SID slice.
 pub fn rtl_length_sid(sid: [u8]) -> Result<u32, u32> {
@@ -74,9 +61,9 @@ pub fn rtl_create_acl(mut acl_buf: [u8], acl_length: u32, acl_revision: u8) -> u
     rtl_zero_memory(mut acl_buf, acl_length.to_u64())
     acl_buf[0u64] = acl_revision
     acl_buf[1u64] = 0u8
-    rt_put_u16_le(mut acl_buf, 2u64, acl_length.to_u16())
-    rt_put_u16_le(mut acl_buf, 4u64, 0u16) // AceCount = 0
-    rt_put_u16_le(mut acl_buf, 6u64, 0u16) // Sbz2 = 0
+    write_u16_le(mut acl_buf, 2u64, acl_length.to_u16())
+    write_u16_le(mut acl_buf, 4u64, 0u16) // AceCount = 0
+    write_u16_le(mut acl_buf, 6u64, 0u16) // Sbz2 = 0
     STATUS_SUCCESS
 }
 
@@ -95,7 +82,7 @@ priv fn append_ace(
     if ace_revision < acl_rev {
         return STATUS_REVISION_MISMATCH
     }
-    let acl_size = rt_get_u16_le(acl_buf, 2u64).to_u64()
+    let acl_size = read_u16_le(acl_buf, 2u64).to_u64()
     if acl_size < 8u64 || acl_size > acl_buf.len() {
         return STATUS_INVALID_ACL
     }
@@ -103,13 +90,13 @@ priv fn append_ace(
         .Ok(v) => v.to_u64()
         .Err(e) => { return e }
     }
-    let ace_count = rt_get_u16_le(acl_buf, 4u64)
+    let ace_count = read_u16_le(acl_buf, 4u64)
     let write_off: u64 = 8u64
     for _ in 0u16..ace_count {
         if write_off + 4u64 > acl_size {
             return STATUS_INVALID_ACL
         }
-        let existing_size = rt_get_u16_le(acl_buf, write_off + 2u64).to_u64()
+        let existing_size = read_u16_le(acl_buf, write_off + 2u64).to_u64()
         if existing_size < 8u64 || write_off + existing_size > acl_size {
             return STATUS_INVALID_ACL
         }
@@ -121,12 +108,12 @@ priv fn append_ace(
     }
     acl_buf[write_off] = ace_type
     acl_buf[write_off + 1u64] = ace_flags
-    rt_put_u16_le(mut acl_buf, write_off + 2u64, ace_size.to_u16())
-    rt_put_u32_le(mut acl_buf, write_off + 4u64, access_mask)
+    write_u16_le(mut acl_buf, write_off + 2u64, ace_size.to_u16())
+    write_u32_le(mut acl_buf, write_off + 4u64, access_mask)
     for i in 0u64..sid_len {
         acl_buf[write_off + 8u64 + i] = sid[i]
     }
-    rt_put_u16_le(mut acl_buf, 4u64, ace_count + 1u16)
+    write_u16_le(mut acl_buf, 4u64, ace_count + 1u16)
     STATUS_SUCCESS
 }
 
@@ -580,593 +567,468 @@ pub fn name_eq(a: [u8], s: view str) -> bool {
 /// Returns true iff `name` has a genuine callable Blood implementation across
 /// `rtl.blood`, `wdm_rt.blood`, and `rt_core.blood`.
 pub fn has_callable_body(name: [u8]) -> bool {
-    // rtl.blood
-    if name_eq(name, "RtlInitUnicodeString") { return true }
-    if name_eq(name, "RtlEqualUnicodeString") { return true }
-    if name_eq(name, "RtlAppendUnicodeStringToString") { return true }
-    if name_eq(name, "RtlHashUnicodeString") { return true }
-    if name_eq(name, "RtlUnicodeStringToAnsiSize") { return true }
-    if name_eq(name, "RtlCompareMemory") { return true }
-    if name_eq(name, "RtlCopyMemory") { return true }
-    if name_eq(name, "RtlZeroMemory") { return true }
-    if name_eq(name, "RtlFillMemory") { return true }
-    if name_eq(name, "RtlNtStatusToDosError") { return true }
-    if name_eq(name, "RtlQueryRegistryValues") { return true }
-    if name_eq(name, "RtlUpcaseUnicodeChar") { return true }
-    if name_eq(name, "RtlDowncaseUnicodeChar") { return true }
-    if name_eq(name, "RtlCompareUnicodeString") { return true }
-    if name_eq(name, "RtlPrefixUnicodeString") { return true }
-    if name_eq(name, "RtlValidateUnicodeString") { return true }
-    if name_eq(name, "RtlInitAnsiString") { return true }
-    if name_eq(name, "RtlEqualString") { return true }
-    if name_eq(name, "RtlMoveMemory") { return true }
-    if name_eq(name, "RtlFindClearBits") { return true }
-    if name_eq(name, "RtlSetBits") { return true }
-    if name_eq(name, "RtlClearBits") { return true }
-    if name_eq(name, "RtlAreBitsSet") { return true }
-    if name_eq(name, "RtlComputeCrc32") { return true }
-    // wdm_rt.blood
-    if name_eq(name, "KeInitializeSpinLock") { return true }
-    if name_eq(name, "KeAcquireSpinLockRaiseToDpc") { return true }
-    if name_eq(name, "KeReleaseSpinLock") { return true }
-    if name_eq(name, "KfRaiseIrql") { return true }
-    if name_eq(name, "KeLowerIrql") { return true }
-    if name_eq(name, "ExAcquireFastMutex") { return true }
-    if name_eq(name, "ExReleaseFastMutex") { return true }
-    if name_eq(name, "KeInitializeEvent") { return true }
-    if name_eq(name, "KeSetEvent") { return true }
-    if name_eq(name, "KeResetEvent") { return true }
-    if name_eq(name, "KeReadStateEvent") { return true }
-    if name_eq(name, "KeRemoveDeviceQueue") { return true }
-    if name_eq(name, "KeRemoveEntryDeviceQueue") { return true }
-    if name_eq(name, "IoCsqInitialize") { return true }
-    if name_eq(name, "IoCsqInsertIrp") { return true }
-    if name_eq(name, "IoCsqRemoveNextIrp") { return true }
-    if name_eq(name, "IoCreateDevice") { return true }
-    if name_eq(name, "IoDeleteDevice") { return true }
-    if name_eq(name, "IofCompleteRequest") { return true }
-    if name_eq(name, "IoAcquireCancelSpinLock") { return true }
-    if name_eq(name, "IoReleaseCancelSpinLock") { return true }
-    if name_eq(name, "IoStartPacket") { return true }
-    if name_eq(name, "IoStartNextPacket") { return true }
-    // rt_core.blood
-    if name_eq(name, "RtlLengthSid") { return true }
-    if name_eq(name, "RtlCreateAcl") { return true }
-    if name_eq(name, "RtlAddAccessAllowedAce") { return true }
-    if name_eq(name, "RtlAddMandatoryAce") { return true }
-    if name_eq(name, "RtlCreateSecurityDescriptor") { return true }
-    if name_eq(name, "RtlSetDaclSecurityDescriptor") { return true }
-    if name_eq(name, "RtlSetSaclSecurityDescriptor") { return true }
-    if name_eq(name, "RtlSetOwnerSecurityDescriptor") { return true }
-    if name_eq(name, "RtlSetGroupSecurityDescriptor") { return true }
-    if name_eq(name, "RtlGetDaclSecurityDescriptor") { return true }
-    if name_eq(name, "ObSetSecurityObjectByPointer") { return true }
-    if name_eq(name, "SeExports") { return true }
-    if name_eq(name, "MmLockPagableDataSection") { return true }
-    if name_eq(name, "MmUnlockPagableImageSection") { return true }
-    if name_eq(name, "MmPageEntireDriver") { return true }
-    if name_eq(name, "IoGetRequestorSessionId") { return true }
-    if name_eq(name, "IoRegisterFileSystem") { return true }
-    if name_eq(name, "IoSetStartIoAttributes") { return true }
-    if name_eq(name, "ExAllocatePool2") { return true }
-    if name_eq(name, "ExFreePoolWithTag") { return true }
-    if name_eq(name, "RtlQueryFeatureConfiguration") { return true }
-    if name_eq(name, "RtlQueryFeatureConfigurationChangeStamp") { return true }
-    if name_eq(name, "RtlRegisterFeatureConfigurationChangeNotification") { return true }
-    if name_eq(name, "RtlUnregisterFeatureConfigurationChangeNotification") { return true }
-    if name_eq(name, "RtlNotifyFeatureUsage") { return true }
-    if name_eq(name, "RtlRecordFeatureUsage") { return true }
-    if name_eq(name, "RtlRegisterFeatureUsageProvider") { return true }
-    if name_eq(name, "RtlUnregisterFeatureUsageProvider") { return true }
-    if name_eq(name, "RtlArmFeatureUsageProviderFlushNotification") { return true }
-    // rt_core2.blood
-    if name_eq(name, "ExInitializeRundownProtection") { return true }
-    if name_eq(name, "ExAcquireRundownProtection") { return true }
-    if name_eq(name, "ExReleaseRundownProtection") { return true }
-    if name_eq(name, "ExWaitForRundownProtectionRelease") { return true }
-    if name_eq(name, "ExRundownCompleted") { return true }
-    if name_eq(name, "ExSizeOfRundownProtectionCacheAware") { return true }
-    if name_eq(name, "ExInitializeRundownProtectionCacheAware") { return true }
-    if name_eq(name, "ExReInitializeRundownProtectionCacheAware") { return true }
-    if name_eq(name, "ExAcquireRundownProtectionCacheAware") { return true }
-    if name_eq(name, "ExReleaseRundownProtectionCacheAware") { return true }
-    if name_eq(name, "ExWaitForRundownProtectionReleaseCacheAware") { return true }
-    if name_eq(name, "ExInitializeSListHead") { return true }
-    if name_eq(name, "ExpInterlockedPushEntrySList") { return true }
-    if name_eq(name, "ExpInterlockedPopEntrySList") { return true }
-    if name_eq(name, "IoInitializeRemoveLockEx") { return true }
-    if name_eq(name, "IoAcquireRemoveLockEx") { return true }
-    if name_eq(name, "IoReleaseRemoveLockEx") { return true }
-    if name_eq(name, "IoReleaseRemoveLockAndWaitEx") { return true }
-    if name_eq(name, "IoSizeofWorkItem") { return true }
-    if name_eq(name, "IoInitializeWorkItem") { return true }
-    if name_eq(name, "IoUninitializeWorkItem") { return true }
-    if name_eq(name, "IoQueueWorkItem") { return true }
-    if name_eq(name, "IoQueueWorkItemEx") { return true }
-    if name_eq(name, "IoAllocateWorkItem") { return true }
-    if name_eq(name, "IoFreeWorkItem") { return true }
-    if name_eq(name, "IoWMIRegistrationControl") { return true }
-    if name_eq(name, "IoAllocateIrp") { return true }
-    if name_eq(name, "IoFreeIrp") { return true }
-    if name_eq(name, "IoReuseIrp") { return true }
-    if name_eq(name, "IofCallDriver") { return true }
-    if name_eq(name, "IoSynchronousCallDriver") { return true }
-    if name_eq(name, "IoForwardIrpSynchronously") { return true }
-    if name_eq(name, "IoGetFileObjectGenericMapping") { return true }
-    if name_eq(name, "IoSetHardErrorOrVerifyDevice") { return true }
-    if name_eq(name, "IoGetActivityIdIrp") { return true }
-    if name_eq(name, "IoSetActivityIdIrp") { return true }
-    if name_eq(name, "IoGetIoPriorityHint") { return true }
-    if name_eq(name, "IoSetMasterIrpStatus") { return true }
-    if name_eq(name, "KeFlushIoBuffers") { return true }
-    if name_eq(name, "KeQueryUnbiasedInterruptTime") { return true }
-    if name_eq(name, "KeQueryUnbiasedInterruptTimePrecise") { return true }
-    if name_eq(name, "KeQueryPerformanceCounter") { return true }
-    if name_eq(name, "KeQueryMaximumProcessorCountEx") { return true }
-    if name_eq(name, "ExSetTimer") { return true }
-    if name_eq(name, "ExIsSoftBoot") { return true }
-    if name_eq(name, "ObDereferenceObjectDeferDelete") { return true }
-    if name_eq(name, "PoCallDriver") { return true }
-    if name_eq(name, "PoStartNextPowerIrp") { return true }
-    if name_eq(name, "PoEnergyEstimationEnabled") { return true }
-    if name_eq(name, "EtwRegister") { return true }
-    if name_eq(name, "EtwUnregister") { return true }
-    if name_eq(name, "EtwWrite") { return true }
-    if name_eq(name, "EtwSetInformation") { return true }
-    if name_eq(name, "RtlUpcaseUnicodeString") { return true }
-    if name_eq(name, "RtlInitString") { return true }
-    if name_eq(name, "RtlFreeUnicodeString") { return true }
-    if name_eq(name, "RtlCompareUnicodeStrings") { return true }
-    if name_eq(name, "RtlUnicodeStringToInteger") { return true }
-    if name_eq(name, "RtlIntegerToUnicodeString") { return true }
-    if name_eq(name, "RtlxAnsiStringToUnicodeSize") { return true }
-    if name_eq(name, "strncmp") { return true }
-    if name_eq(name, "wcsncmp") { return true }
-    if name_eq(name, "wcscpy_s") { return true }
-    if name_eq(name, "_wcsicmp") { return true }
-    if name_eq(name, "isspace") { return true }
-    if name_eq(name, "wcslen") { return true }
-    if name_eq(name, "strlen") { return true }
-    if name_eq(name, "memcmp") { return true }
-    if name_eq(name, "memcpy") { return true }
-    if name_eq(name, "memset") { return true }
-    // Additional partmgr.sys real callable bodies (rt_core2.blood)
-    if name_eq(name, "IoAttachDeviceToDeviceStack") { return true }
-    if name_eq(name, "IoDetachDevice") { return true }
-    if name_eq(name, "IoGetAttachedDeviceReference") { return true }
-    if name_eq(name, "IoGetDeviceAttachmentBaseRef") { return true }
-    if name_eq(name, "IoGetRequestorProcess") { return true }
-    if name_eq(name, "IoMakeAssociatedIrp") { return true }
-    if name_eq(name, "IoBuildDeviceIoControlRequest") { return true }
-    if name_eq(name, "IoBuildSynchronousFsdRequest") { return true }
-    if name_eq(name, "IoBuildAsynchronousFsdRequest") { return true }
-    if name_eq(name, "IoRegisterDriverReinitialization") { return true }
-    if name_eq(name, "IoInvalidateDeviceState") { return true }
-    if name_eq(name, "IoCreateArcName") { return true }
-    if name_eq(name, "FsRtlGetVirtualDiskNestingLevel") { return true }
-    if name_eq(name, "RtlCheckRegistryKey") { return true }
-    if name_eq(name, "RtlQueryRegistryValuesEx") { return true }
-    if name_eq(name, "RtlInitializeGenericTableAvl") { return true }
-    if name_eq(name, "RtlInsertElementGenericTableAvl") { return true }
-    if name_eq(name, "RtlLookupElementGenericTableAvl") { return true }
-    if name_eq(name, "RtlDeleteElementGenericTableAvl") { return true }
-    if name_eq(name, "RtlStringFromGUID") { return true }
-    if name_eq(name, "RtlGUIDFromString") { return true }
-    if name_eq(name, "RtlAddProcessTrustLabelAce") { return true }
-    if name_eq(name, "KeQueryActiveProcessorCountEx") { return true }
-    if name_eq(name, "KeAcquireSpinLockAtDpcLevel") { return true }
-    if name_eq(name, "KeReleaseSpinLockFromDpcLevel") { return true }
-    // rt_core3.blood (completing 144/144 partmgr.sys!)
-    if name_eq(name, "EtwWriteTransfer") { return true }
-    if name_eq(name, "ExUuidCreate") { return true }
-    if name_eq(name, "IoAllocateErrorLogEntry") { return true }
-    if name_eq(name, "IoAllocateMdl") { return true }
-    if name_eq(name, "IoBuildPartialMdl") { return true }
-    if name_eq(name, "IoCreateSymbolicLink") { return true }
-    if name_eq(name, "IoDeleteSymbolicLink") { return true }
-    if name_eq(name, "IoFreeMdl") { return true }
-    if name_eq(name, "IoGetBootDiskInformationLite") { return true }
-    if name_eq(name, "IoGetDeviceObjectPointer") { return true }
-    if name_eq(name, "IoGetDevicePropertyData") { return true }
-    if name_eq(name, "IoIs32bitProcess") { return true }
-    if name_eq(name, "IoIsActivityTracingEnabled") { return true }
-    if name_eq(name, "IoOpenDeviceRegistryKey") { return true }
-    if name_eq(name, "IoOpenDriverRegistryKey") { return true }
-    if name_eq(name, "IoPropagateIrpExtensionEx") { return true }
-    if name_eq(name, "IoRegisterDeviceInterface") { return true }
-    if name_eq(name, "IoRegisterPlugPlayNotification") { return true }
-    if name_eq(name, "IoReportTargetDeviceChangeAsynchronous") { return true }
-    if name_eq(name, "IoSetDeviceInterfaceState") { return true }
-    if name_eq(name, "IoUnregisterPlugPlayNotification") { return true }
-    if name_eq(name, "IoWriteErrorLogEntry") { return true }
-    if name_eq(name, "KeAcquireInStackQueuedSpinLock") { return true }
-    if name_eq(name, "KeClearEvent") { return true }
-    if name_eq(name, "KeInitializeMutex") { return true }
-    if name_eq(name, "KeReleaseInStackQueuedSpinLock") { return true }
-    if name_eq(name, "KeReleaseMutex") { return true }
-    if name_eq(name, "KeWaitForSingleObject") { return true }
-    if name_eq(name, "MmUnlockPages") { return true }
-    if name_eq(name, "ObReferenceObjectSafe") { return true }
-    if name_eq(name, "ObfDereferenceObject") { return true }
-    if name_eq(name, "ObfReferenceObject") { return true }
-    if name_eq(name, "PoSetPowerState") { return true }
-    if name_eq(name, "PsUpdateComponentPower") { return true }
-    if name_eq(name, "RtlAnsiStringToUnicodeString") { return true }
-    if name_eq(name, "RtlCopyUnicodeString") { return true }
-    if name_eq(name, "RtlDuplicateUnicodeString") { return true }
-    if name_eq(name, "RtlWriteRegistryValue") { return true }
-    if name_eq(name, "ZwClose") { return true }
-    if name_eq(name, "ZwCreateKey") { return true }
-    if name_eq(name, "ZwOpenKey") { return true }
-    if name_eq(name, "ZwQueryValueKey") { return true }
-    if name_eq(name, "ZwSetValueKey") { return true }
-    if name_eq(name, "_purecall") { return true }
-    if name_eq(name, "_vsnwprintf") { return true }
-    if name_eq(name, "sprintf_s") { return true }
-    // rt_core4.blood (100% fs_rec + mountmgr + disk + volmgr!)
-    if name_eq(name, "ExAllocatePoolWithTag") { return true }
-    if name_eq(name, "ExFreePool") { return true }
-    if name_eq(name, "IoUnregisterFileSystem") { return true }
-    if name_eq(name, "KeEnterCriticalRegion") { return true }
-    if name_eq(name, "KeLeaveCriticalRegion") { return true }
-    if name_eq(name, "ZwCreateFile") { return true }
-    if name_eq(name, "ZwLoadDriver") { return true }
-    if name_eq(name, "ExQueueWorkItem") { return true }
-    if name_eq(name, "IoCreateFile") { return true }
-    if name_eq(name, "IoCreateSymbolicLink2") { return true }
-    if name_eq(name, "IoFileObjectType") { return true }
-    if name_eq(name, "IoRegisterShutdownNotification") { return true }
-    if name_eq(name, "IoSetThreadHardErrorMode") { return true }
-    if name_eq(name, "IoUnregisterShutdownNotification") { return true }
-    if name_eq(name, "KeInitializeSemaphore") { return true }
-    if name_eq(name, "KeReleaseSemaphore") { return true }
-    if name_eq(name, "MmGetSystemRoutineAddress") { return true }
-    if name_eq(name, "ObIsDosDeviceLocallyMapped") { return true }
-    if name_eq(name, "ObQueryNameString") { return true }
-    if name_eq(name, "ObReferenceObjectByHandle") { return true }
-    if name_eq(name, "PsAllocSiloContextSlot") { return true }
-    if name_eq(name, "PsAttachSiloToCurrentThread") { return true }
-    if name_eq(name, "PsCreateSiloContext") { return true }
-    if name_eq(name, "PsDereferenceSiloContext") { return true }
-    if name_eq(name, "PsDetachSiloFromCurrentThread") { return true }
-    if name_eq(name, "PsFreeSiloContextSlot") { return true }
-    if name_eq(name, "PsGetHostSilo") { return true }
-    if name_eq(name, "PsGetJobSilo") { return true }
-    if name_eq(name, "PsGetThreadHardErrorsAreDisabled") { return true }
-    if name_eq(name, "PsInsertPermanentSiloContext") { return true }
-    if name_eq(name, "PsIsHostSilo") { return true }
-    if name_eq(name, "PsJobType") { return true }
-    if name_eq(name, "PsSetThreadHardErrorsAreDisabled") { return true }
-    if name_eq(name, "PsGetCurrentProcessId") { return true }
-    if name_eq(name, "PsGetCurrentThreadId") { return true }
-    if name_eq(name, "RtlCreateRegistryKey") { return true }
-    if name_eq(name, "RtlCreateSystemVolumeInformationFolder") { return true }
-    if name_eq(name, "RtlDeleteRegistryValue") { return true }
-    if name_eq(name, "ZwFsControlFile") { return true }
-    if name_eq(name, "ZwOpenEvent") { return true }
-    if name_eq(name, "ZwOpenFile") { return true }
-    if name_eq(name, "ZwOpenSymbolicLinkObject") { return true }
-    if name_eq(name, "ZwQueryDirectoryFile") { return true }
-    if name_eq(name, "ZwQueryInformationFile") { return true }
-    if name_eq(name, "ZwQuerySymbolicLinkObject") { return true }
-    if name_eq(name, "ZwQueryVolumeInformationFile") { return true }
-    if name_eq(name, "ZwReadFile") { return true }
-    if name_eq(name, "ZwSetInformationFile") { return true }
-    if name_eq(name, "ZwWaitForSingleObject") { return true }
-    if name_eq(name, "ZwWriteFile") { return true }
-    if name_eq(name, "ExInterlockedPopEntryList") { return true }
-    if name_eq(name, "ExInterlockedPushEntryList") { return true }
-    if name_eq(name, "InitSafeBootMode") { return true }
-    if name_eq(name, "IoGetConfigurationInformation") { return true }
-    if name_eq(name, "IoGetStackLimits") { return true }
-    if name_eq(name, "IoInvalidateDeviceRelations") { return true }
-    if name_eq(name, "KeExpandKernelStackAndCalloutEx") { return true }
-    if name_eq(name, "KeGetCurrentIrql") { return true }
-    if name_eq(name, "MmBuildMdlForNonPagedPool") { return true }
-    if name_eq(name, "ZwCreateDirectoryObject") { return true }
-    if name_eq(name, "ZwMakeTemporaryObject") { return true }
-    if name_eq(name, "_vsnprintf") { return true }
-    if name_eq(name, "IoAcquireVpbSpinLock") { return true }
-    if name_eq(name, "IoAdjustStackSizeForRedirection") { return true }
-    if name_eq(name, "IoRegisterBootDriverReinitialization") { return true }
-    if name_eq(name, "IoRegisterLastChanceShutdownNotification") { return true }
-    if name_eq(name, "IoReleaseVpbSpinLock") { return true }
-    if name_eq(name, "IoReportDetectedDevice") { return true }
-    if name_eq(name, "IoSetDeviceInterfacePropertyData") { return true }
-    if name_eq(name, "IoSetDevicePropertyData") { return true }
-    if name_eq(name, "IoVolumeDeviceToDosName") { return true }
-    if name_eq(name, "MmResetDriverPaging") { return true }
-    if name_eq(name, "RtlCheckPortableOperatingSystem") { return true }
-    if name_eq(name, "RtlGetVersion") { return true }
-    if name_eq(name, "RtlInitializeSid") { return true }
-    if name_eq(name, "RtlValidSid") { return true }
-    if name_eq(name, "RtlCopySid") { return true }
-    if name_eq(name, "RtlEqualSid") { return true }
-    if name_eq(name, "RtlSubAuthoritySid") { return true }
-    if name_eq(name, "RtlValidSecurityDescriptor") { return true }
-    if name_eq(name, "SeAccessCheck") { return true }
-    if name_eq(name, "SeCaptureSubjectContext") { return true }
-    if name_eq(name, "SeLockSubjectContext") { return true }
-    if name_eq(name, "SeReleaseSubjectContext") { return true }
-    if name_eq(name, "SeUnlockSubjectContext") { return true }
-    if name_eq(name, "ZwFlushKey") { return true }
-    if name_eq(name, "__C_specific_handler") { return true }
-    if name_eq(name, "_itow_s") { return true }
-    // rt_core5.blood (100% hidusb/kbdclass/mouclass/i8042prt/msfs/npfs + core cdfs)
-    if name_eq(name, "DbgBreakPointWithStatus") { return true }
-    if name_eq(name, "ExAcquireFastMutexUnsafe") { return true }
-    if name_eq(name, "ExAcquirePushLockExclusiveEx") { return true }
-    if name_eq(name, "ExAcquirePushLockSharedEx") { return true }
-    if name_eq(name, "ExEventObjectType") { return true }
-    if name_eq(name, "ExRaiseDatatypeMisalignment") { return true }
-    if name_eq(name, "ExRaiseStatus") { return true }
-    if name_eq(name, "ExReleaseFastMutexUnsafe") { return true }
-    if name_eq(name, "ExReleasePushLockExclusiveEx") { return true }
-    if name_eq(name, "ExReleasePushLockSharedEx") { return true }
-    if name_eq(name, "ExTryAcquirePushLockExclusiveEx") { return true }
-    if name_eq(name, "FsRtlIsNameInExpression") { return true }
-    if name_eq(name, "FsRtlLegalAnsiCharacterArray") { return true }
-    if name_eq(name, "FsRtlTeardownPerStreamContexts") { return true }
-    if name_eq(name, "IoAllocateController") { return true }
-    if name_eq(name, "IoCancelIrp") { return true }
-    if name_eq(name, "IoConnectInterrupt") { return true }
-    if name_eq(name, "IoCreateController") { return true }
-    if name_eq(name, "IoDeleteController") { return true }
-    if name_eq(name, "IoDisconnectInterrupt") { return true }
-    if name_eq(name, "IoFreeController") { return true }
-    if name_eq(name, "IoGetDeviceProperty") { return true }
-    if name_eq(name, "IoQueryDeviceDescription") { return true }
-    if name_eq(name, "IoSetCompletionRoutineEx") { return true }
-    if name_eq(name, "KdChangeOption") { return true }
-    if name_eq(name, "KdDebuggerEnabled") { return true }
-    if name_eq(name, "KdEnableDebugger") { return true }
-    if name_eq(name, "KdRefreshDebuggerNotPresent") { return true }
-    if name_eq(name, "KeBugCheckEx") { return true }
-    if name_eq(name, "KeCancelTimer") { return true }
-    if name_eq(name, "KeDelayExecutionThread") { return true }
-    if name_eq(name, "KeInitializeDpc") { return true }
-    if name_eq(name, "KeInitializeTimer") { return true }
-    if name_eq(name, "KeInitializeTimerEx") { return true }
-    if name_eq(name, "KeInsertQueueDpc") { return true }
-    if name_eq(name, "KeQueryDpcWatchdogInformation") { return true }
-    if name_eq(name, "KeQueryTimeIncrement") { return true }
-    if name_eq(name, "KeRemoveQueueDpc") { return true }
-    if name_eq(name, "KeSetTimer") { return true }
-    if name_eq(name, "KeSetTimerEx") { return true }
-    if name_eq(name, "KeStallExecutionProcessor") { return true }
-    if name_eq(name, "KeSynchronizeExecution") { return true }
-    if name_eq(name, "MmMapIoSpaceEx") { return true }
-    if name_eq(name, "MmMapLockedPagesSpecifyCache") { return true }
-    if name_eq(name, "MmProbeAndLockPages") { return true }
-    if name_eq(name, "MmUnmapIoSpace") { return true }
-    if name_eq(name, "MmUserProbeAddress") { return true }
-    if name_eq(name, "ObDereferenceSecurityDescriptor") { return true }
-    if name_eq(name, "ObLogSecurityDescriptor") { return true }
-    if name_eq(name, "ObReferenceObjectByHandleWithTag") { return true }
-    if name_eq(name, "ObReferenceSecurityDescriptor") { return true }
-    if name_eq(name, "ObfDereferenceObjectWithTag") { return true }
-    if name_eq(name, "ObfReferenceObjectWithTag") { return true }
-    if name_eq(name, "PoRequestPowerIrp") { return true }
-    if name_eq(name, "ProbeForWrite") { return true }
-    if name_eq(name, "PsChargeProcessPagedPoolQuota") { return true }
-    if name_eq(name, "PsDereferenceImpersonationToken") { return true }
-    if name_eq(name, "PsDereferencePrimaryToken") { return true }
-    if name_eq(name, "PsGetCurrentProcess") { return true }
-    if name_eq(name, "PsGetCurrentSilo") { return true }
-    if name_eq(name, "PsGetPermanentSiloContext") { return true }
-    if name_eq(name, "PsGetProcessId") { return true }
-    if name_eq(name, "PsGetProcessSessionId") { return true }
-    if name_eq(name, "PsGetSiloMonitorContextSlot") { return true }
-    if name_eq(name, "PsGetThreadProcessId") { return true }
-    if name_eq(name, "PsGetThreadSessionId") { return true }
-    if name_eq(name, "PsReferenceImpersonationToken") { return true }
-    if name_eq(name, "PsReferencePrimaryToken") { return true }
-    if name_eq(name, "PsRegisterSiloMonitor") { return true }
-    if name_eq(name, "PsReturnProcessPagedPoolQuota") { return true }
-    if name_eq(name, "PsStartSiloMonitor") { return true }
-    if name_eq(name, "RtlAbsoluteToSelfRelativeSD") { return true }
-    if name_eq(name, "RtlAppendUnicodeToString") { return true }
-    if name_eq(name, "RtlConvertSidToUnicodeString") { return true }
-    if name_eq(name, "RtlFindUnicodePrefix") { return true }
-    if name_eq(name, "RtlGetAppContainerParent") { return true }
-    if name_eq(name, "RtlGetAppContainerSidType") { return true }
-    if name_eq(name, "RtlInitializeUnicodePrefix") { return true }
-    if name_eq(name, "RtlInsertUnicodePrefix") { return true }
-    if name_eq(name, "RtlRemoveUnicodePrefix") { return true }
-    if name_eq(name, "RtlVerifyVersionInfo") { return true }
-    if name_eq(name, "SeAppendPrivileges") { return true }
-    if name_eq(name, "SeAssignSecurity") { return true }
-    if name_eq(name, "SeCreateAccessState") { return true }
-    if name_eq(name, "SeCreateClientSecurity") { return true }
-    if name_eq(name, "SeDeleteAccessState") { return true }
-    if name_eq(name, "SeDeleteClientSecurity") { return true }
-    if name_eq(name, "SeFreePrivileges") { return true }
-    if name_eq(name, "SeImpersonateClientEx") { return true }
-    if name_eq(name, "SeOpenObjectAuditAlarm") { return true }
-    if name_eq(name, "SePrivilegeCheck") { return true }
-    if name_eq(name, "SeQueryInformationToken") { return true }
-    if name_eq(name, "SeQuerySecurityDescriptorInfo") { return true }
-    if name_eq(name, "SeSetSecurityDescriptorInfo") { return true }
-    if name_eq(name, "SeSinglePrivilegeCheck") { return true }
-    if name_eq(name, "VerSetConditionMask") { return true }
-    if name_eq(name, "ZwPowerInformation") { return true }
-    if name_eq(name, "_stricmp") { return true }
-    if name_eq(name, "_wcsupr") { return true }
-    if name_eq(name, "ExInitializeResourceLite") { return true }
-    if name_eq(name, "ExDeleteResourceLite") { return true }
-    if name_eq(name, "ExAcquireResourceExclusiveLite") { return true }
-    if name_eq(name, "ExAcquireResourceSharedLite") { return true }
-    if name_eq(name, "ExAcquireSharedStarveExclusive") { return true }
-    if name_eq(name, "ExConvertExclusiveToSharedLite") { return true }
-    if name_eq(name, "ExReleaseResourceLite") { return true }
-    if name_eq(name, "ExReleaseResourceForThreadLite") { return true }
-    if name_eq(name, "FsRtlIsNtstatusExpected") { return true }
-    if name_eq(name, "FsRtlNormalizeNtstatus") { return true }
-    if name_eq(name, "FsRtlDoesNameContainWildCards") { return true }
-    if name_eq(name, "IoGetTopLevelIrp") { return true }
-    if name_eq(name, "IoSetTopLevelIrp") { return true }
-    if name_eq(name, "IoIsOperationSynchronous") { return true }
-    if name_eq(name, "IoWithinStackLimits") { return true }
-    if name_eq(name, "KeAreAllApcsDisabled") { return true }
-    if name_eq(name, "MmQuerySystemSize") { return true }
-    if name_eq(name, "CcInitializeCacheMap") { return true }
-    if name_eq(name, "CcUninitializeCacheMap") { return true }
-    if name_eq(name, "CcSetReadAheadGranularity") { return true }
-    // rt_core6.blood (100% cdfs + USBXHCI + Classpnp!)
-    if name_eq(name, "CcCopyRead") { return true }
-    if name_eq(name, "CcMapData") { return true }
-    if name_eq(name, "CcMdlRead") { return true }
-    if name_eq(name, "CcMdlReadComplete") { return true }
-    if name_eq(name, "CcPurgeCacheSection") { return true }
-    if name_eq(name, "CcSetFileSizes") { return true }
-    if name_eq(name, "CcUnpinData") { return true }
-    if name_eq(name, "CcWaitForCurrentLazyWriterActivity") { return true }
-    if name_eq(name, "DbgPrint") { return true }
-    if name_eq(name, "DbgPrintEx") { return true }
-    if name_eq(name, "DbgkWerCaptureLiveKernelDump") { return true }
-    if name_eq(name, "EtwActivityIdControl") { return true }
-    if name_eq(name, "EtwEventEnabled") { return true }
-    if name_eq(name, "ExAllocateCacheAwareRundownProtection") { return true }
-    if name_eq(name, "ExAllocateFromNPagedLookasideList") { return true }
-    if name_eq(name, "ExAllocateTimer") { return true }
-    if name_eq(name, "ExCancelTimer") { return true }
-    if name_eq(name, "ExDeleteNPagedLookasideList") { return true }
-    if name_eq(name, "ExDeleteTimer") { return true }
-    if name_eq(name, "ExFreeCacheAwareRundownProtection") { return true }
-    if name_eq(name, "ExFreeToNPagedLookasideList") { return true }
-    if name_eq(name, "ExInitializeNPagedLookasideList") { return true }
-    if name_eq(name, "ExInterlockedInsertTailList") { return true }
-    if name_eq(name, "ExQueryDepthSList") { return true }
-    if name_eq(name, "ExSetResourceOwnerPointer") { return true }
-    if name_eq(name, "ExSystemTimeToLocalTime") { return true }
-    if name_eq(name, "ExpInterlockedFlushSList") { return true }
-    if name_eq(name, "FsRtlAllocateFileLock") { return true }
-    if name_eq(name, "FsRtlAreThereCurrentOrInProgressFileLocks") { return true }
-    if name_eq(name, "FsRtlCheckLockForReadAccess") { return true }
-    if name_eq(name, "FsRtlCheckOplock") { return true }
-    if name_eq(name, "FsRtlCopyRead") { return true }
-    if name_eq(name, "FsRtlCurrentBatchOplock") { return true }
-    if name_eq(name, "FsRtlDismountComplete") { return true }
-    if name_eq(name, "FsRtlFastCheckLockForRead") { return true }
-    if name_eq(name, "FsRtlFastUnlockAll") { return true }
-    if name_eq(name, "FsRtlFastUnlockAllByKey") { return true }
-    if name_eq(name, "FsRtlFastUnlockSingle") { return true }
-    if name_eq(name, "FsRtlFreeFileLock") { return true }
-    if name_eq(name, "FsRtlGetSectorSizeInformation") { return true }
-    if name_eq(name, "FsRtlInitializeOplock") { return true }
-    if name_eq(name, "FsRtlIsFatDbcsLegal") { return true }
-    if name_eq(name, "FsRtlIsSystemPagingFile") { return true }
-    if name_eq(name, "FsRtlMdlReadCompleteDev") { return true }
-    if name_eq(name, "FsRtlMdlReadDev") { return true }
-    if name_eq(name, "FsRtlMdlWriteCompleteDev") { return true }
-    if name_eq(name, "FsRtlNotifyCleanup") { return true }
-    if name_eq(name, "FsRtlNotifyFullChangeDirectory") { return true }
-    if name_eq(name, "FsRtlNotifyInitializeSync") { return true }
-    if name_eq(name, "FsRtlNotifyUninitializeSync") { return true }
-    if name_eq(name, "FsRtlNotifyVolumeEvent") { return true }
-    if name_eq(name, "FsRtlOplockFsctrl") { return true }
-    if name_eq(name, "FsRtlOplockIsFastIoPossible") { return true }
-    if name_eq(name, "FsRtlPrepareMdlWriteDev") { return true }
-    if name_eq(name, "FsRtlPrivateLock") { return true }
-    if name_eq(name, "FsRtlProcessFileLock") { return true }
-    if name_eq(name, "FsRtlRegisterFileSystemFilterCallbacks") { return true }
-    if name_eq(name, "FsRtlUninitializeOplock") { return true }
-    if name_eq(name, "FsRtlVolumeDeviceToCorrelationId") { return true }
-    if name_eq(name, "InitializeSListHead") { return true }
-    if name_eq(name, "IoAllocateDriverObjectExtension") { return true }
-    if name_eq(name, "IoCheckShareAccess") { return true }
-    if name_eq(name, "IoClearActivityIdThread") { return true }
-    if name_eq(name, "IoCreateStreamFileObjectLite") { return true }
-    if name_eq(name, "IoEnumerateDeviceObjectList") { return true }
-    if name_eq(name, "IoGetActivityIdThread") { return true }
-    if name_eq(name, "IoGetCurrentProcess") { return true }
-    if name_eq(name, "IoGetDeviceToVerify") { return true }
-    if name_eq(name, "IoGetDriverObjectExtension") { return true }
-    if name_eq(name, "IoGetGenericIrpExtension") { return true }
-    if name_eq(name, "IoGetIoAttributionHandle") { return true }
-    if name_eq(name, "IoGetLowerDeviceObject") { return true }
-    if name_eq(name, "IoGetPagingIoPriority") { return true }
-    if name_eq(name, "IoInitializeIrp") { return true }
-    if name_eq(name, "IoPropagateActivityIdToThread") { return true }
-    if name_eq(name, "IoQueryFullDriverPath") { return true }
-    if name_eq(name, "IoRaiseHardError") { return true }
-    if name_eq(name, "IoReadPartitionTableEx") { return true }
-    if name_eq(name, "IoRecordIoAttribution") { return true }
-    if name_eq(name, "IoRegisterPriorityCallback") { return true }
-    if name_eq(name, "IoRemoveShareAccess") { return true }
-    if name_eq(name, "IoSetDeviceToVerify") { return true }
-    if name_eq(name, "IoSetGenericIrpExtension") { return true }
-    if name_eq(name, "IoSetShareAccess") { return true }
-    if name_eq(name, "IoUnregisterPriorityCallback") { return true }
-    if name_eq(name, "IoUpdateShareAccess") { return true }
-    if name_eq(name, "IoVerifyVolume") { return true }
-    if name_eq(name, "IoWMIDeviceObjectToProviderId") { return true }
-    if name_eq(name, "IoWMIWriteEvent") { return true }
-    if name_eq(name, "KdDebuggerNotPresent") { return true }
-    if name_eq(name, "KeAcquireGuardedMutex") { return true }
-    if name_eq(name, "KeBugCheck") { return true }
-    if name_eq(name, "KeCapturePersistentThreadState") { return true }
-    if name_eq(name, "KeDeregisterBugCheckReasonCallback") { return true }
-    if name_eq(name, "KeFlushQueuedDpcs") { return true }
-    if name_eq(name, "KeGetCurrentNodeNumber") { return true }
-    if name_eq(name, "KeGetCurrentProcessorNumberEx") { return true }
-    if name_eq(name, "KeInitializeGuardedMutex") { return true }
-    if name_eq(name, "KeQueryHighestNodeNumber") { return true }
-    if name_eq(name, "KeRegisterBugCheckReasonCallback") { return true }
-    if name_eq(name, "KeReleaseGuardedMutex") { return true }
-    if name_eq(name, "KeSetCoalescableTimer") { return true }
-    if name_eq(name, "MmAllocateMdlForIoSpace") { return true }
-    if name_eq(name, "MmFlushImageSection") { return true }
-    if name_eq(name, "MmIsAddressValid") { return true }
-    if name_eq(name, "MmUnmapLockedPages") { return true }
-    if name_eq(name, "NlsMbOemCodePageTag") { return true }
-    if name_eq(name, "NlsOemLeadByteInfo") { return true }
-    if name_eq(name, "NtBuildNumber") { return true }
-    if name_eq(name, "ObReferenceObjectByPointer") { return true }
-    if name_eq(name, "PcwCloseInstance") { return true }
-    if name_eq(name, "PcwCreateInstance") { return true }
-    if name_eq(name, "PcwRegister") { return true }
-    if name_eq(name, "PcwUnregister") { return true }
-    if name_eq(name, "PoDirectedDripsSetDeviceFlags") { return true }
-    if name_eq(name, "PoFxPowerControl") { return true }
-    if name_eq(name, "PoQueryWatchdogTime") { return true }
-    if name_eq(name, "PoRegisterPowerSettingCallback") { return true }
-    if name_eq(name, "PoSetHiberRange") { return true }
-    if name_eq(name, "PoUnregisterPowerSettingCallback") { return true }
-    if name_eq(name, "RtlCaptureContext") { return true }
-    if name_eq(name, "RtlDelete") { return true }
-    if name_eq(name, "RtlDeleteElementGenericTable") { return true }
-    if name_eq(name, "RtlEnumerateGenericTableWithoutSplaying") { return true }
-    if name_eq(name, "RtlFindMessage") { return true }
-    if name_eq(name, "RtlFreeAnsiString") { return true }
-    if name_eq(name, "RtlFreeOemString") { return true }
-    if name_eq(name, "RtlGenerate8dot3Name") { return true }
-    if name_eq(name, "RtlGetPersistedStateLocation") { return true }
-    if name_eq(name, "RtlInitializeGenericTable") { return true }
-    if name_eq(name, "RtlInsertElementGenericTable") { return true }
-    if name_eq(name, "RtlLengthRequiredSid") { return true }
-    if name_eq(name, "RtlLookupElementGenericTable") { return true }
-    if name_eq(name, "RtlOemStringToCountedUnicodeString") { return true }
-    if name_eq(name, "RtlOemToUnicodeN") { return true }
-    if name_eq(name, "RtlRandomEx") { return true }
-    if name_eq(name, "RtlRunOnceExecuteOnce") { return true }
-    if name_eq(name, "RtlSplay") { return true }
-    if name_eq(name, "RtlTimeFieldsToTime") { return true }
-    if name_eq(name, "RtlTimeToTimeFields") { return true }
-    if name_eq(name, "RtlUnicodeStringToAnsiString") { return true }
-    if name_eq(name, "RtlUnicodeStringToCountedOemString") { return true }
-    if name_eq(name, "RtlUnicodeStringToOemString") { return true }
-    if name_eq(name, "VslCreateSecureSection") { return true }
-    if name_eq(name, "VslDeleteSecureSection") { return true }
-    if name_eq(name, "ZwAlpcConnectPort") { return true }
-    if name_eq(name, "ZwAlpcSendWaitReceivePort") { return true }
-    if name_eq(name, "ZwDeleteKey") { return true }
-    if name_eq(name, "ZwNotifyChangeKey") { return true }
-    if name_eq(name, "ZwQueryKey") { return true }
-    if name_eq(name, "ZwQuerySystemInformation") { return true }
-    if name_eq(name, "ZwQueryWnfStateNameInformation") { return true }
-    if name_eq(name, "ZwUpdateWnfStateData") { return true }
-    if name_eq(name, "wcsncpy_s") { return true }
+    if name.len() == 0u64 { return false }
+    let found = match name[0u64] {
+        67u8 => { // 'C'
+            name_eq(name, "CcCopyRead") || name_eq(name, "CcInitializeCacheMap")
+            || name_eq(name, "CcMapData") || name_eq(name, "CcMdlRead")
+            || name_eq(name, "CcMdlReadComplete") || name_eq(name, "CcPurgeCacheSection")
+            || name_eq(name, "CcSetFileSizes") || name_eq(name, "CcSetReadAheadGranularity")
+            || name_eq(name, "CcUninitializeCacheMap") || name_eq(name, "CcUnpinData")
+            || name_eq(name, "CcWaitForCurrentLazyWriterActivity")
+        }
+        68u8 => { // 'D'
+            name_eq(name, "DbgBreakPointWithStatus") || name_eq(name, "DbgPrint")
+            || name_eq(name, "DbgPrintEx") || name_eq(name, "DbgkWerCaptureLiveKernelDump")
+        }
+        69u8 => { // 'E'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "EtwActivityIdControl") || name_eq(name, "EtwEventEnabled")
+                    || name_eq(name, "EtwRegister") || name_eq(name, "EtwSetInformation")
+                    || name_eq(name, "EtwUnregister") || name_eq(name, "EtwWrite")
+                    || name_eq(name, "EtwWriteTransfer")
+                }
+                120u8 => { // 'x'
+                    name_eq(name, "ExAcquireFastMutex") || name_eq(name, "ExAcquireFastMutexUnsafe")
+                    || name_eq(name, "ExAcquirePushLockExclusiveEx")
+                    || name_eq(name, "ExAcquirePushLockSharedEx")
+                    || name_eq(name, "ExAcquireResourceExclusiveLite")
+                    || name_eq(name, "ExAcquireResourceSharedLite")
+                    || name_eq(name, "ExAcquireRundownProtection")
+                    || name_eq(name, "ExAcquireRundownProtectionCacheAware")
+                    || name_eq(name, "ExAcquireSharedStarveExclusive")
+                    || name_eq(name, "ExAllocateCacheAwareRundownProtection")
+                    || name_eq(name, "ExAllocateFromNPagedLookasideList")
+                    || name_eq(name, "ExAllocatePool2") || name_eq(name, "ExAllocatePoolWithTag")
+                    || name_eq(name, "ExAllocateTimer") || name_eq(name, "ExCancelTimer")
+                    || name_eq(name, "ExConvertExclusiveToSharedLite")
+                    || name_eq(name, "ExDeleteNPagedLookasideList") || name_eq(name, "ExDeleteResourceLite")
+                    || name_eq(name, "ExDeleteTimer") || name_eq(name, "ExEventObjectType")
+                    || name_eq(name, "ExFreeCacheAwareRundownProtection") || name_eq(name, "ExFreePool")
+                    || name_eq(name, "ExFreePoolWithTag") || name_eq(name, "ExFreeToNPagedLookasideList")
+                    || name_eq(name, "ExInitializeNPagedLookasideList")
+                    || name_eq(name, "ExInitializeResourceLite")
+                    || name_eq(name, "ExInitializeRundownProtection")
+                    || name_eq(name, "ExInitializeRundownProtectionCacheAware")
+                    || name_eq(name, "ExInitializeSListHead")
+                    || name_eq(name, "ExInterlockedInsertTailList")
+                    || name_eq(name, "ExInterlockedPopEntryList")
+                    || name_eq(name, "ExInterlockedPushEntryList") || name_eq(name, "ExIsSoftBoot")
+                    || name_eq(name, "ExQueryDepthSList") || name_eq(name, "ExQueueWorkItem")
+                    || name_eq(name, "ExRaiseDatatypeMisalignment") || name_eq(name, "ExRaiseStatus")
+                    || name_eq(name, "ExReInitializeRundownProtectionCacheAware")
+                    || name_eq(name, "ExReleaseFastMutex") || name_eq(name, "ExReleaseFastMutexUnsafe")
+                    || name_eq(name, "ExReleasePushLockExclusiveEx")
+                    || name_eq(name, "ExReleasePushLockSharedEx")
+                    || name_eq(name, "ExReleaseResourceForThreadLite")
+                    || name_eq(name, "ExReleaseResourceLite") || name_eq(name, "ExReleaseRundownProtection")
+                    || name_eq(name, "ExReleaseRundownProtectionCacheAware")
+                    || name_eq(name, "ExRundownCompleted") || name_eq(name, "ExSetResourceOwnerPointer")
+                    || name_eq(name, "ExSetTimer") || name_eq(name, "ExSizeOfRundownProtectionCacheAware")
+                    || name_eq(name, "ExSystemTimeToLocalTime")
+                    || name_eq(name, "ExTryAcquirePushLockExclusiveEx") || name_eq(name, "ExUuidCreate")
+                    || name_eq(name, "ExWaitForRundownProtectionRelease")
+                    || name_eq(name, "ExWaitForRundownProtectionReleaseCacheAware")
+                    || name_eq(name, "ExpInterlockedFlushSList")
+                    || name_eq(name, "ExpInterlockedPopEntrySList")
+                    || name_eq(name, "ExpInterlockedPushEntrySList")
+                }
+                _ => false
+            }
+        }
+        70u8 => { // 'F'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                115u8 => { // 's'
+                    name_eq(name, "FsRtlAllocateFileLock")
+                    || name_eq(name, "FsRtlAreThereCurrentOrInProgressFileLocks")
+                    || name_eq(name, "FsRtlCheckLockForReadAccess") || name_eq(name, "FsRtlCheckOplock")
+                    || name_eq(name, "FsRtlCopyRead") || name_eq(name, "FsRtlCurrentBatchOplock")
+                    || name_eq(name, "FsRtlDismountComplete")
+                    || name_eq(name, "FsRtlDoesNameContainWildCards")
+                    || name_eq(name, "FsRtlFastCheckLockForRead") || name_eq(name, "FsRtlFastUnlockAll")
+                    || name_eq(name, "FsRtlFastUnlockAllByKey") || name_eq(name, "FsRtlFastUnlockSingle")
+                    || name_eq(name, "FsRtlFreeFileLock") || name_eq(name, "FsRtlGetSectorSizeInformation")
+                    || name_eq(name, "FsRtlGetVirtualDiskNestingLevel")
+                    || name_eq(name, "FsRtlInitializeOplock") || name_eq(name, "FsRtlIsFatDbcsLegal")
+                    || name_eq(name, "FsRtlIsNameInExpression") || name_eq(name, "FsRtlIsNtstatusExpected")
+                    || name_eq(name, "FsRtlIsSystemPagingFile")
+                    || name_eq(name, "FsRtlLegalAnsiCharacterArray")
+                    || name_eq(name, "FsRtlMdlReadCompleteDev") || name_eq(name, "FsRtlMdlReadDev")
+                    || name_eq(name, "FsRtlMdlWriteCompleteDev") || name_eq(name, "FsRtlNormalizeNtstatus")
+                    || name_eq(name, "FsRtlNotifyCleanup")
+                    || name_eq(name, "FsRtlNotifyFullChangeDirectory")
+                    || name_eq(name, "FsRtlNotifyInitializeSync")
+                    || name_eq(name, "FsRtlNotifyUninitializeSync")
+                    || name_eq(name, "FsRtlNotifyVolumeEvent") || name_eq(name, "FsRtlOplockFsctrl")
+                    || name_eq(name, "FsRtlOplockIsFastIoPossible")
+                    || name_eq(name, "FsRtlPrepareMdlWriteDev") || name_eq(name, "FsRtlPrivateLock")
+                    || name_eq(name, "FsRtlProcessFileLock")
+                    || name_eq(name, "FsRtlRegisterFileSystemFilterCallbacks")
+                    || name_eq(name, "FsRtlTeardownPerStreamContexts")
+                    || name_eq(name, "FsRtlUninitializeOplock")
+                    || name_eq(name, "FsRtlVolumeDeviceToCorrelationId")
+                }
+                _ => false
+            }
+        }
+        73u8 => { // 'I'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                110u8 => { // 'n'
+                    name_eq(name, "InitSafeBootMode") || name_eq(name, "InitializeSListHead")
+                }
+                111u8 => { // 'o'
+                    name_eq(name, "IoAcquireCancelSpinLock") || name_eq(name, "IoAcquireRemoveLockEx")
+                    || name_eq(name, "IoAcquireVpbSpinLock")
+                    || name_eq(name, "IoAdjustStackSizeForRedirection")
+                    || name_eq(name, "IoAllocateController")
+                    || name_eq(name, "IoAllocateDriverObjectExtension")
+                    || name_eq(name, "IoAllocateErrorLogEntry") || name_eq(name, "IoAllocateIrp")
+                    || name_eq(name, "IoAllocateMdl") || name_eq(name, "IoAllocateWorkItem")
+                    || name_eq(name, "IoAttachDeviceToDeviceStack")
+                    || name_eq(name, "IoBuildAsynchronousFsdRequest")
+                    || name_eq(name, "IoBuildDeviceIoControlRequest") || name_eq(name, "IoBuildPartialMdl")
+                    || name_eq(name, "IoBuildSynchronousFsdRequest") || name_eq(name, "IoCancelIrp")
+                    || name_eq(name, "IoCheckShareAccess") || name_eq(name, "IoClearActivityIdThread")
+                    || name_eq(name, "IoConnectInterrupt") || name_eq(name, "IoCreateArcName")
+                    || name_eq(name, "IoCreateController") || name_eq(name, "IoCreateDevice")
+                    || name_eq(name, "IoCreateFile") || name_eq(name, "IoCreateStreamFileObjectLite")
+                    || name_eq(name, "IoCreateSymbolicLink") || name_eq(name, "IoCreateSymbolicLink2")
+                    || name_eq(name, "IoCsqInitialize") || name_eq(name, "IoCsqInsertIrp")
+                    || name_eq(name, "IoCsqRemoveNextIrp") || name_eq(name, "IoDeleteController")
+                    || name_eq(name, "IoDeleteDevice") || name_eq(name, "IoDeleteSymbolicLink")
+                    || name_eq(name, "IoDetachDevice") || name_eq(name, "IoDisconnectInterrupt")
+                    || name_eq(name, "IoEnumerateDeviceObjectList") || name_eq(name, "IoFileObjectType")
+                    || name_eq(name, "IoForwardIrpSynchronously") || name_eq(name, "IoFreeController")
+                    || name_eq(name, "IoFreeIrp") || name_eq(name, "IoFreeMdl")
+                    || name_eq(name, "IoFreeWorkItem") || name_eq(name, "IoGetActivityIdIrp")
+                    || name_eq(name, "IoGetActivityIdThread")
+                    || name_eq(name, "IoGetAttachedDeviceReference")
+                    || name_eq(name, "IoGetBootDiskInformationLite")
+                    || name_eq(name, "IoGetConfigurationInformation")
+                    || name_eq(name, "IoGetCurrentProcess") || name_eq(name, "IoGetDeviceAttachmentBaseRef")
+                    || name_eq(name, "IoGetDeviceObjectPointer") || name_eq(name, "IoGetDeviceProperty")
+                    || name_eq(name, "IoGetDevicePropertyData") || name_eq(name, "IoGetDeviceToVerify")
+                    || name_eq(name, "IoGetDriverObjectExtension")
+                    || name_eq(name, "IoGetFileObjectGenericMapping")
+                    || name_eq(name, "IoGetGenericIrpExtension")
+                    || name_eq(name, "IoGetIoAttributionHandle") || name_eq(name, "IoGetIoPriorityHint")
+                    || name_eq(name, "IoGetLowerDeviceObject") || name_eq(name, "IoGetPagingIoPriority")
+                    || name_eq(name, "IoGetRequestorProcess") || name_eq(name, "IoGetRequestorSessionId")
+                    || name_eq(name, "IoGetStackLimits") || name_eq(name, "IoGetTopLevelIrp")
+                    || name_eq(name, "IoInitializeIrp") || name_eq(name, "IoInitializeRemoveLockEx")
+                    || name_eq(name, "IoInitializeWorkItem") || name_eq(name, "IoInvalidateDeviceRelations")
+                    || name_eq(name, "IoInvalidateDeviceState") || name_eq(name, "IoIs32bitProcess")
+                    || name_eq(name, "IoIsActivityTracingEnabled")
+                    || name_eq(name, "IoIsOperationSynchronous") || name_eq(name, "IoMakeAssociatedIrp")
+                    || name_eq(name, "IoOpenDeviceRegistryKey") || name_eq(name, "IoOpenDriverRegistryKey")
+                    || name_eq(name, "IoPropagateActivityIdToThread")
+                    || name_eq(name, "IoPropagateIrpExtensionEx")
+                    || name_eq(name, "IoQueryDeviceDescription") || name_eq(name, "IoQueryFullDriverPath")
+                    || name_eq(name, "IoQueueWorkItem") || name_eq(name, "IoQueueWorkItemEx")
+                    || name_eq(name, "IoRaiseHardError") || name_eq(name, "IoReadPartitionTableEx")
+                    || name_eq(name, "IoRecordIoAttribution")
+                    || name_eq(name, "IoRegisterBootDriverReinitialization")
+                    || name_eq(name, "IoRegisterDeviceInterface")
+                    || name_eq(name, "IoRegisterDriverReinitialization")
+                    || name_eq(name, "IoRegisterFileSystem")
+                    || name_eq(name, "IoRegisterLastChanceShutdownNotification")
+                    || name_eq(name, "IoRegisterPlugPlayNotification")
+                    || name_eq(name, "IoRegisterPriorityCallback")
+                    || name_eq(name, "IoRegisterShutdownNotification")
+                    || name_eq(name, "IoReleaseCancelSpinLock")
+                    || name_eq(name, "IoReleaseRemoveLockAndWaitEx")
+                    || name_eq(name, "IoReleaseRemoveLockEx") || name_eq(name, "IoReleaseVpbSpinLock")
+                    || name_eq(name, "IoRemoveShareAccess") || name_eq(name, "IoReportDetectedDevice")
+                    || name_eq(name, "IoReportTargetDeviceChangeAsynchronous")
+                    || name_eq(name, "IoReuseIrp") || name_eq(name, "IoSetActivityIdIrp")
+                    || name_eq(name, "IoSetCompletionRoutineEx")
+                    || name_eq(name, "IoSetDeviceInterfacePropertyData")
+                    || name_eq(name, "IoSetDeviceInterfaceState")
+                    || name_eq(name, "IoSetDevicePropertyData") || name_eq(name, "IoSetDeviceToVerify")
+                    || name_eq(name, "IoSetGenericIrpExtension")
+                    || name_eq(name, "IoSetHardErrorOrVerifyDevice")
+                    || name_eq(name, "IoSetMasterIrpStatus") || name_eq(name, "IoSetShareAccess")
+                    || name_eq(name, "IoSetStartIoAttributes") || name_eq(name, "IoSetThreadHardErrorMode")
+                    || name_eq(name, "IoSetTopLevelIrp") || name_eq(name, "IoSizeofWorkItem")
+                    || name_eq(name, "IoStartNextPacket") || name_eq(name, "IoStartPacket")
+                    || name_eq(name, "IoSynchronousCallDriver") || name_eq(name, "IoUninitializeWorkItem")
+                    || name_eq(name, "IoUnregisterFileSystem")
+                    || name_eq(name, "IoUnregisterPlugPlayNotification")
+                    || name_eq(name, "IoUnregisterPriorityCallback")
+                    || name_eq(name, "IoUnregisterShutdownNotification")
+                    || name_eq(name, "IoUpdateShareAccess") || name_eq(name, "IoVerifyVolume")
+                    || name_eq(name, "IoVolumeDeviceToDosName")
+                    || name_eq(name, "IoWMIDeviceObjectToProviderId")
+                    || name_eq(name, "IoWMIRegistrationControl") || name_eq(name, "IoWMIWriteEvent")
+                    || name_eq(name, "IoWithinStackLimits") || name_eq(name, "IoWriteErrorLogEntry")
+                    || name_eq(name, "IofCallDriver") || name_eq(name, "IofCompleteRequest")
+                }
+                _ => false
+            }
+        }
+        75u8 => { // 'K'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                100u8 => { // 'd'
+                    name_eq(name, "KdChangeOption") || name_eq(name, "KdDebuggerEnabled")
+                    || name_eq(name, "KdDebuggerNotPresent") || name_eq(name, "KdEnableDebugger")
+                    || name_eq(name, "KdRefreshDebuggerNotPresent")
+                }
+                101u8 => { // 'e'
+                    name_eq(name, "KeAcquireGuardedMutex")
+                    || name_eq(name, "KeAcquireInStackQueuedSpinLock")
+                    || name_eq(name, "KeAcquireSpinLockAtDpcLevel")
+                    || name_eq(name, "KeAcquireSpinLockRaiseToDpc") || name_eq(name, "KeAreAllApcsDisabled")
+                    || name_eq(name, "KeBugCheck") || name_eq(name, "KeBugCheckEx")
+                    || name_eq(name, "KeCancelTimer") || name_eq(name, "KeCapturePersistentThreadState")
+                    || name_eq(name, "KeClearEvent") || name_eq(name, "KeDelayExecutionThread")
+                    || name_eq(name, "KeDeregisterBugCheckReasonCallback")
+                    || name_eq(name, "KeEnterCriticalRegion")
+                    || name_eq(name, "KeExpandKernelStackAndCalloutEx") || name_eq(name, "KeFlushIoBuffers")
+                    || name_eq(name, "KeFlushQueuedDpcs") || name_eq(name, "KeGetCurrentIrql")
+                    || name_eq(name, "KeGetCurrentNodeNumber")
+                    || name_eq(name, "KeGetCurrentProcessorNumberEx") || name_eq(name, "KeInitializeDpc")
+                    || name_eq(name, "KeInitializeEvent") || name_eq(name, "KeInitializeGuardedMutex")
+                    || name_eq(name, "KeInitializeMutex") || name_eq(name, "KeInitializeSemaphore")
+                    || name_eq(name, "KeInitializeSpinLock") || name_eq(name, "KeInitializeTimer")
+                    || name_eq(name, "KeInitializeTimerEx") || name_eq(name, "KeInsertQueueDpc")
+                    || name_eq(name, "KeLeaveCriticalRegion") || name_eq(name, "KeLowerIrql")
+                    || name_eq(name, "KeQueryActiveProcessorCountEx")
+                    || name_eq(name, "KeQueryDpcWatchdogInformation")
+                    || name_eq(name, "KeQueryHighestNodeNumber")
+                    || name_eq(name, "KeQueryMaximumProcessorCountEx")
+                    || name_eq(name, "KeQueryPerformanceCounter") || name_eq(name, "KeQueryTimeIncrement")
+                    || name_eq(name, "KeQueryUnbiasedInterruptTime")
+                    || name_eq(name, "KeQueryUnbiasedInterruptTimePrecise")
+                    || name_eq(name, "KeReadStateEvent")
+                    || name_eq(name, "KeRegisterBugCheckReasonCallback")
+                    || name_eq(name, "KeReleaseGuardedMutex")
+                    || name_eq(name, "KeReleaseInStackQueuedSpinLock") || name_eq(name, "KeReleaseMutex")
+                    || name_eq(name, "KeReleaseSemaphore") || name_eq(name, "KeReleaseSpinLock")
+                    || name_eq(name, "KeReleaseSpinLockFromDpcLevel")
+                    || name_eq(name, "KeRemoveDeviceQueue") || name_eq(name, "KeRemoveEntryDeviceQueue")
+                    || name_eq(name, "KeRemoveQueueDpc") || name_eq(name, "KeResetEvent")
+                    || name_eq(name, "KeSetCoalescableTimer") || name_eq(name, "KeSetEvent")
+                    || name_eq(name, "KeSetTimer") || name_eq(name, "KeSetTimerEx")
+                    || name_eq(name, "KeStallExecutionProcessor") || name_eq(name, "KeSynchronizeExecution")
+                    || name_eq(name, "KeWaitForSingleObject")
+                }
+                102u8 => name_eq(name, "KfRaiseIrql") // 'f'
+                _ => false
+            }
+        }
+        77u8 => { // 'M'
+            name_eq(name, "MmAllocateMdlForIoSpace") || name_eq(name, "MmBuildMdlForNonPagedPool")
+            || name_eq(name, "MmFlushImageSection") || name_eq(name, "MmGetSystemRoutineAddress")
+            || name_eq(name, "MmIsAddressValid") || name_eq(name, "MmLockPagableDataSection")
+            || name_eq(name, "MmMapIoSpaceEx") || name_eq(name, "MmMapLockedPagesSpecifyCache")
+            || name_eq(name, "MmPageEntireDriver") || name_eq(name, "MmProbeAndLockPages")
+            || name_eq(name, "MmQuerySystemSize") || name_eq(name, "MmResetDriverPaging")
+            || name_eq(name, "MmUnlockPagableImageSection") || name_eq(name, "MmUnlockPages")
+            || name_eq(name, "MmUnmapIoSpace") || name_eq(name, "MmUnmapLockedPages")
+            || name_eq(name, "MmUserProbeAddress")
+        }
+        78u8 => { // 'N'
+            name_eq(name, "NlsMbOemCodePageTag") || name_eq(name, "NlsOemLeadByteInfo")
+            || name_eq(name, "NtBuildNumber")
+        }
+        79u8 => { // 'O'
+            name_eq(name, "ObDereferenceObjectDeferDelete")
+            || name_eq(name, "ObDereferenceSecurityDescriptor")
+            || name_eq(name, "ObIsDosDeviceLocallyMapped") || name_eq(name, "ObLogSecurityDescriptor")
+            || name_eq(name, "ObQueryNameString") || name_eq(name, "ObReferenceObjectByHandle")
+            || name_eq(name, "ObReferenceObjectByHandleWithTag")
+            || name_eq(name, "ObReferenceObjectByPointer") || name_eq(name, "ObReferenceObjectSafe")
+            || name_eq(name, "ObReferenceSecurityDescriptor")
+            || name_eq(name, "ObSetSecurityObjectByPointer") || name_eq(name, "ObfDereferenceObject")
+            || name_eq(name, "ObfDereferenceObjectWithTag") || name_eq(name, "ObfReferenceObject")
+            || name_eq(name, "ObfReferenceObjectWithTag")
+        }
+        80u8 => { // 'P'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                99u8 => { // 'c'
+                    name_eq(name, "PcwCloseInstance") || name_eq(name, "PcwCreateInstance")
+                    || name_eq(name, "PcwRegister") || name_eq(name, "PcwUnregister")
+                }
+                111u8 => { // 'o'
+                    name_eq(name, "PoCallDriver") || name_eq(name, "PoDirectedDripsSetDeviceFlags")
+                    || name_eq(name, "PoEnergyEstimationEnabled") || name_eq(name, "PoFxPowerControl")
+                    || name_eq(name, "PoQueryWatchdogTime")
+                    || name_eq(name, "PoRegisterPowerSettingCallback") || name_eq(name, "PoRequestPowerIrp")
+                    || name_eq(name, "PoSetHiberRange") || name_eq(name, "PoSetPowerState")
+                    || name_eq(name, "PoStartNextPowerIrp")
+                    || name_eq(name, "PoUnregisterPowerSettingCallback")
+                }
+                114u8 => name_eq(name, "ProbeForWrite") // 'r'
+                115u8 => { // 's'
+                    name_eq(name, "PsAllocSiloContextSlot") || name_eq(name, "PsAttachSiloToCurrentThread")
+                    || name_eq(name, "PsChargeProcessPagedPoolQuota")
+                    || name_eq(name, "PsCreateSiloContext")
+                    || name_eq(name, "PsDereferenceImpersonationToken")
+                    || name_eq(name, "PsDereferencePrimaryToken")
+                    || name_eq(name, "PsDereferenceSiloContext")
+                    || name_eq(name, "PsDetachSiloFromCurrentThread")
+                    || name_eq(name, "PsFreeSiloContextSlot") || name_eq(name, "PsGetCurrentProcess")
+                    || name_eq(name, "PsGetCurrentProcessId") || name_eq(name, "PsGetCurrentSilo")
+                    || name_eq(name, "PsGetCurrentThreadId") || name_eq(name, "PsGetHostSilo")
+                    || name_eq(name, "PsGetJobSilo") || name_eq(name, "PsGetPermanentSiloContext")
+                    || name_eq(name, "PsGetProcessId") || name_eq(name, "PsGetProcessSessionId")
+                    || name_eq(name, "PsGetSiloMonitorContextSlot")
+                    || name_eq(name, "PsGetThreadHardErrorsAreDisabled")
+                    || name_eq(name, "PsGetThreadProcessId") || name_eq(name, "PsGetThreadSessionId")
+                    || name_eq(name, "PsInsertPermanentSiloContext") || name_eq(name, "PsIsHostSilo")
+                    || name_eq(name, "PsJobType") || name_eq(name, "PsReferenceImpersonationToken")
+                    || name_eq(name, "PsReferencePrimaryToken") || name_eq(name, "PsRegisterSiloMonitor")
+                    || name_eq(name, "PsReturnProcessPagedPoolQuota")
+                    || name_eq(name, "PsSetThreadHardErrorsAreDisabled")
+                    || name_eq(name, "PsStartSiloMonitor") || name_eq(name, "PsUpdateComponentPower")
+                }
+                _ => false
+            }
+        }
+        82u8 => { // 'R'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                116u8 => { // 't'
+                    name_eq(name, "RtlAbsoluteToSelfRelativeSD") || name_eq(name, "RtlAddAccessAllowedAce")
+                    || name_eq(name, "RtlAddMandatoryAce") || name_eq(name, "RtlAddProcessTrustLabelAce")
+                    || name_eq(name, "RtlAnsiStringToUnicodeString")
+                    || name_eq(name, "RtlAppendUnicodeStringToString")
+                    || name_eq(name, "RtlAppendUnicodeToString") || name_eq(name, "RtlAreBitsSet")
+                    || name_eq(name, "RtlArmFeatureUsageProviderFlushNotification")
+                    || name_eq(name, "RtlCaptureContext")
+                    || name_eq(name, "RtlCheckPortableOperatingSystem")
+                    || name_eq(name, "RtlCheckRegistryKey") || name_eq(name, "RtlClearBits")
+                    || name_eq(name, "RtlCompareMemory") || name_eq(name, "RtlCompareUnicodeString")
+                    || name_eq(name, "RtlCompareUnicodeStrings") || name_eq(name, "RtlComputeCrc32")
+                    || name_eq(name, "RtlConvertSidToUnicodeString") || name_eq(name, "RtlCopyMemory")
+                    || name_eq(name, "RtlCopySid") || name_eq(name, "RtlCopyUnicodeString")
+                    || name_eq(name, "RtlCreateAcl") || name_eq(name, "RtlCreateRegistryKey")
+                    || name_eq(name, "RtlCreateSecurityDescriptor")
+                    || name_eq(name, "RtlCreateSystemVolumeInformationFolder") || name_eq(name, "RtlDelete")
+                    || name_eq(name, "RtlDeleteElementGenericTable")
+                    || name_eq(name, "RtlDeleteElementGenericTableAvl")
+                    || name_eq(name, "RtlDeleteRegistryValue") || name_eq(name, "RtlDowncaseUnicodeChar")
+                    || name_eq(name, "RtlDuplicateUnicodeString")
+                    || name_eq(name, "RtlEnumerateGenericTableWithoutSplaying")
+                    || name_eq(name, "RtlEqualSid") || name_eq(name, "RtlEqualString")
+                    || name_eq(name, "RtlEqualUnicodeString") || name_eq(name, "RtlFillMemory")
+                    || name_eq(name, "RtlFindClearBits") || name_eq(name, "RtlFindMessage")
+                    || name_eq(name, "RtlFindUnicodePrefix") || name_eq(name, "RtlFreeAnsiString")
+                    || name_eq(name, "RtlFreeOemString") || name_eq(name, "RtlFreeUnicodeString")
+                    || name_eq(name, "RtlGUIDFromString") || name_eq(name, "RtlGenerate8dot3Name")
+                    || name_eq(name, "RtlGetAppContainerParent")
+                    || name_eq(name, "RtlGetAppContainerSidType")
+                    || name_eq(name, "RtlGetDaclSecurityDescriptor")
+                    || name_eq(name, "RtlGetPersistedStateLocation") || name_eq(name, "RtlGetVersion")
+                    || name_eq(name, "RtlHashUnicodeString") || name_eq(name, "RtlInitAnsiString")
+                    || name_eq(name, "RtlInitString") || name_eq(name, "RtlInitUnicodeString")
+                    || name_eq(name, "RtlInitializeGenericTable")
+                    || name_eq(name, "RtlInitializeGenericTableAvl") || name_eq(name, "RtlInitializeSid")
+                    || name_eq(name, "RtlInitializeUnicodePrefix")
+                    || name_eq(name, "RtlInsertElementGenericTable")
+                    || name_eq(name, "RtlInsertElementGenericTableAvl")
+                    || name_eq(name, "RtlInsertUnicodePrefix") || name_eq(name, "RtlIntegerToUnicodeString")
+                    || name_eq(name, "RtlLengthRequiredSid") || name_eq(name, "RtlLengthSid")
+                    || name_eq(name, "RtlLookupElementGenericTable")
+                    || name_eq(name, "RtlLookupElementGenericTableAvl") || name_eq(name, "RtlMoveMemory")
+                    || name_eq(name, "RtlNotifyFeatureUsage") || name_eq(name, "RtlNtStatusToDosError")
+                    || name_eq(name, "RtlOemStringToCountedUnicodeString")
+                    || name_eq(name, "RtlOemToUnicodeN") || name_eq(name, "RtlPrefixUnicodeString")
+                    || name_eq(name, "RtlQueryFeatureConfiguration")
+                    || name_eq(name, "RtlQueryFeatureConfigurationChangeStamp")
+                    || name_eq(name, "RtlQueryRegistryValues") || name_eq(name, "RtlQueryRegistryValuesEx")
+                    || name_eq(name, "RtlRandomEx") || name_eq(name, "RtlRecordFeatureUsage")
+                    || name_eq(name, "RtlRegisterFeatureConfigurationChangeNotification")
+                    || name_eq(name, "RtlRegisterFeatureUsageProvider")
+                    || name_eq(name, "RtlRemoveUnicodePrefix") || name_eq(name, "RtlRunOnceExecuteOnce")
+                    || name_eq(name, "RtlSetBits") || name_eq(name, "RtlSetDaclSecurityDescriptor")
+                    || name_eq(name, "RtlSetGroupSecurityDescriptor")
+                    || name_eq(name, "RtlSetOwnerSecurityDescriptor")
+                    || name_eq(name, "RtlSetSaclSecurityDescriptor") || name_eq(name, "RtlSplay")
+                    || name_eq(name, "RtlStringFromGUID") || name_eq(name, "RtlSubAuthoritySid")
+                    || name_eq(name, "RtlTimeFieldsToTime") || name_eq(name, "RtlTimeToTimeFields")
+                    || name_eq(name, "RtlUnicodeStringToAnsiSize")
+                    || name_eq(name, "RtlUnicodeStringToAnsiString")
+                    || name_eq(name, "RtlUnicodeStringToCountedOemString")
+                    || name_eq(name, "RtlUnicodeStringToInteger")
+                    || name_eq(name, "RtlUnicodeStringToOemString")
+                    || name_eq(name, "RtlUnregisterFeatureConfigurationChangeNotification")
+                    || name_eq(name, "RtlUnregisterFeatureUsageProvider")
+                    || name_eq(name, "RtlUpcaseUnicodeChar") || name_eq(name, "RtlUpcaseUnicodeString")
+                    || name_eq(name, "RtlValidSecurityDescriptor") || name_eq(name, "RtlValidSid")
+                    || name_eq(name, "RtlValidateUnicodeString") || name_eq(name, "RtlVerifyVersionInfo")
+                    || name_eq(name, "RtlWriteRegistryValue") || name_eq(name, "RtlZeroMemory")
+                    || name_eq(name, "RtlxAnsiStringToUnicodeSize")
+                }
+                _ => false
+            }
+        }
+        83u8 => { // 'S'
+            name_eq(name, "SeAccessCheck") || name_eq(name, "SeAppendPrivileges")
+            || name_eq(name, "SeAssignSecurity") || name_eq(name, "SeCaptureSubjectContext")
+            || name_eq(name, "SeCreateAccessState") || name_eq(name, "SeCreateClientSecurity")
+            || name_eq(name, "SeDeleteAccessState") || name_eq(name, "SeDeleteClientSecurity")
+            || name_eq(name, "SeExports") || name_eq(name, "SeFreePrivileges")
+            || name_eq(name, "SeImpersonateClientEx") || name_eq(name, "SeLockSubjectContext")
+            || name_eq(name, "SeOpenObjectAuditAlarm") || name_eq(name, "SePrivilegeCheck")
+            || name_eq(name, "SeQueryInformationToken") || name_eq(name, "SeQuerySecurityDescriptorInfo")
+            || name_eq(name, "SeReleaseSubjectContext") || name_eq(name, "SeSetSecurityDescriptorInfo")
+            || name_eq(name, "SeSinglePrivilegeCheck") || name_eq(name, "SeUnlockSubjectContext")
+        }
+        86u8 => { // 'V'
+            name_eq(name, "VerSetConditionMask") || name_eq(name, "VslCreateSecureSection")
+            || name_eq(name, "VslDeleteSecureSection")
+        }
+        90u8 => { // 'Z'
+            if name.len() < 2u64 { return false }
+            match name[1u64] {
+                119u8 => { // 'w'
+                    name_eq(name, "ZwAlpcConnectPort") || name_eq(name, "ZwAlpcSendWaitReceivePort")
+                    || name_eq(name, "ZwClose") || name_eq(name, "ZwCreateDirectoryObject")
+                    || name_eq(name, "ZwCreateFile") || name_eq(name, "ZwCreateKey")
+                    || name_eq(name, "ZwDeleteKey") || name_eq(name, "ZwFlushKey")
+                    || name_eq(name, "ZwFsControlFile") || name_eq(name, "ZwLoadDriver")
+                    || name_eq(name, "ZwMakeTemporaryObject") || name_eq(name, "ZwNotifyChangeKey")
+                    || name_eq(name, "ZwOpenEvent") || name_eq(name, "ZwOpenFile")
+                    || name_eq(name, "ZwOpenKey") || name_eq(name, "ZwOpenSymbolicLinkObject")
+                    || name_eq(name, "ZwPowerInformation") || name_eq(name, "ZwQueryDirectoryFile")
+                    || name_eq(name, "ZwQueryInformationFile") || name_eq(name, "ZwQueryKey")
+                    || name_eq(name, "ZwQuerySymbolicLinkObject")
+                    || name_eq(name, "ZwQuerySystemInformation") || name_eq(name, "ZwQueryValueKey")
+                    || name_eq(name, "ZwQueryVolumeInformationFile")
+                    || name_eq(name, "ZwQueryWnfStateNameInformation") || name_eq(name, "ZwReadFile")
+                    || name_eq(name, "ZwSetInformationFile") || name_eq(name, "ZwSetValueKey")
+                    || name_eq(name, "ZwUpdateWnfStateData") || name_eq(name, "ZwWaitForSingleObject")
+                    || name_eq(name, "ZwWriteFile")
+                }
+                _ => false
+            }
+        }
+        95u8 => { // '_'
+            name_eq(name, "__C_specific_handler") || name_eq(name, "_itow_s") || name_eq(name, "_purecall")
+            || name_eq(name, "_stricmp") || name_eq(name, "_vsnprintf") || name_eq(name, "_vsnwprintf")
+            || name_eq(name, "_wcsicmp") || name_eq(name, "_wcsupr")
+        }
+        105u8 => name_eq(name, "isspace") // 'i'
+        109u8 => { // 'm'
+            name_eq(name, "memcmp") || name_eq(name, "memcpy") || name_eq(name, "memset")
+        }
+        115u8 => { // 's'
+            name_eq(name, "sprintf_s") || name_eq(name, "strlen") || name_eq(name, "strncmp")
+        }
+        119u8 => { // 'w'
+            name_eq(name, "wcscpy_s") || name_eq(name, "wcslen") || name_eq(name, "wcsncmp")
+            || name_eq(name, "wcsncpy_s")
+        }
+        _ => false
+    }
+    if found { return true }
     if has_callable_body_7(name) { return true }
     if has_callable_body_8(name) { return true }
     if has_callable_body_9(name) { return true }

@@ -23,15 +23,33 @@ struct PoolBlock {
 }
 
 impl PoolBlock {
+    const EMPTY: Self = Self {
+        offset: 0,
+        size: 0,
+        allocated: false,
+    };
+
+    #[inline]
     fn end(self) -> Option<usize> {
         self.offset.checked_add(self.size)
     }
 }
 
+/// Offset-sorted fixed-capacity pool allocator.
+///
+/// Keeping `blocks[..block_count]` sorted by `offset` gives O(log B)
+/// deallocation lookup, O(1) neighbor coalescing (at most left and right),
+/// and O(1) accounting queries (`free_bytes`, `allocation_count`, and
+/// amortized O(1) `largest_free_block`).
 #[repr(align(16))]
 pub struct PoolAllocator<const SIZE: usize, const BLOCKS: usize> {
     storage: [u8; SIZE],
-    blocks: [Option<PoolBlock>; BLOCKS],
+    blocks: [PoolBlock; BLOCKS],
+    block_count: usize,
+    allocated_count: usize,
+    free_bytes: usize,
+    largest_free: usize,
+    largest_free_dirty: bool,
 }
 
 impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
@@ -39,15 +57,20 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
         if SIZE == 0 || BLOCKS == 0 {
             return Err(PoolError::InvalidSize);
         }
-        let mut blocks = [None; BLOCKS];
-        blocks[0] = Some(PoolBlock {
+        let mut blocks = [PoolBlock::EMPTY; BLOCKS];
+        blocks[0] = PoolBlock {
             offset: 0,
             size: SIZE,
             allocated: false,
-        });
+        };
         Ok(Self {
             storage: [0; SIZE],
             blocks,
+            block_count: 1,
+            allocated_count: 0,
+            free_bytes: SIZE,
+            largest_free: SIZE,
+            largest_free_dirty: false,
         })
     }
 
@@ -58,21 +81,24 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
         if align == 0 || !align.is_power_of_two() {
             return Err(PoolError::InvalidAlignment);
         }
+        if size > self.free_bytes {
+            return Err(PoolError::OutOfSpace);
+        }
         let base = self.storage.as_ptr() as usize;
+        let align_mask = align - 1;
         let mut selected = None;
-        for (index, candidate) in self.blocks.iter().enumerate() {
-            let Some(block) = candidate else { continue };
-            if block.allocated {
+        for (index, &block) in self.blocks[..self.block_count].iter().enumerate() {
+            if block.allocated || block.size < size {
                 continue;
             }
             let start_address = base.saturating_add(block.offset);
-            let aligned_address = start_address.wrapping_add(align - 1) & !(align - 1);
+            let aligned_address = start_address.wrapping_add(align_mask) & !align_mask;
             if aligned_address < start_address {
                 continue;
             }
             let padding = aligned_address - start_address;
             if padding <= block.size && size <= block.size - padding {
-                selected = Some((index, *block, aligned_address - base, padding));
+                selected = Some((index, block, aligned_address - base, padding));
                 break;
             }
         }
@@ -81,31 +107,44 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
         };
         let after_offset = aligned_offset + size;
         let block_end = block.end().ok_or(PoolError::OutOfSpace)?;
-        let before = (padding != 0).then_some(PoolBlock {
-            offset: block.offset,
-            size: padding,
-            allocated: false,
-        });
-        let after = (block_end != after_offset).then_some(PoolBlock {
-            offset: after_offset,
-            size: block_end - after_offset,
-            allocated: false,
-        });
-        let extra_slots = usize::from(before.is_some()) + usize::from(after.is_some());
-        if self.blocks.iter().filter(|slot| slot.is_none()).count() < extra_slots {
+        let has_before = padding != 0;
+        let has_after = block_end != after_offset;
+        let extra_slots = usize::from(has_before) + usize::from(has_after);
+        if BLOCKS - self.block_count < extra_slots {
             return Err(PoolError::TableFull);
         }
 
-        self.blocks[index] = Some(PoolBlock {
+        if extra_slots != 0 {
+            self.blocks
+                .copy_within(index + 1..self.block_count, index + 1 + extra_slots);
+            self.block_count += extra_slots;
+        }
+        let mut write = index;
+        if has_before {
+            self.blocks[write] = PoolBlock {
+                offset: block.offset,
+                size: padding,
+                allocated: false,
+            };
+            write += 1;
+        }
+        self.blocks[write] = PoolBlock {
             offset: aligned_offset,
             size,
             allocated: true,
-        });
-        if let Some(before) = before {
-            Self::insert(&mut self.blocks, before)?;
+        };
+        write += 1;
+        if has_after {
+            self.blocks[write] = PoolBlock {
+                offset: after_offset,
+                size: block_end - after_offset,
+                allocated: false,
+            };
         }
-        if let Some(after) = after {
-            Self::insert(&mut self.blocks, after)?;
+        self.allocated_count += 1;
+        self.free_bytes -= size;
+        if !self.largest_free_dirty && block.size == self.largest_free {
+            self.largest_free_dirty = true;
         }
         NonNull::new((base + aligned_offset) as *mut u8).ok_or(PoolError::OutOfSpace)
     }
@@ -128,40 +167,68 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
         if offset >= SIZE {
             return Err(PoolError::AllocationNotFound);
         }
-        let Some(index) = self.blocks.iter().position(|candidate| {
-            *candidate
-                == Some(PoolBlock {
-                    offset,
-                    size,
-                    allocated: true,
-                })
-        }) else {
+        let Ok(mut index) =
+            self.blocks[..self.block_count].binary_search_by_key(&offset, |block| block.offset)
+        else {
             return Err(PoolError::AllocationNotFound);
         };
-        self.blocks[index] = Some(PoolBlock {
-            offset,
-            size,
-            allocated: false,
-        });
-        self.coalesce_free_blocks();
+        let block = self.blocks[index];
+        if !block.allocated || block.size != size {
+            return Err(PoolError::AllocationNotFound);
+        }
+
+        self.blocks[index].allocated = false;
+        self.allocated_count -= 1;
+        self.free_bytes += size;
+
+        // Coalesce with immediate right and left neighbors in O(1) checks.
+        let mut merged_size = size;
+        let mut remove_start = index + 1;
+        let mut remove_end = index + 1;
+
+        if index + 1 < self.block_count {
+            let right = self.blocks[index + 1];
+            if !right.allocated && self.blocks[index].end() == Some(right.offset) {
+                merged_size += right.size;
+                self.blocks[index].size = merged_size;
+                remove_end = index + 2;
+            }
+        }
+        if index > 0 {
+            let left = self.blocks[index - 1];
+            if !left.allocated && left.end() == Some(self.blocks[index].offset) {
+                merged_size += left.size;
+                self.blocks[index - 1].size = merged_size;
+                remove_start = index;
+                index -= 1;
+            }
+        }
+        let removed = remove_end - remove_start;
+        if removed != 0 {
+            self.blocks
+                .copy_within(remove_end..self.block_count, remove_start);
+            self.block_count -= removed;
+        }
+        let _ = index;
+        if !self.largest_free_dirty && merged_size > self.largest_free {
+            self.largest_free = merged_size;
+        }
         Ok(())
     }
 
     #[must_use]
-    pub fn free_bytes(&self) -> usize {
-        self.blocks
-            .iter()
-            .flatten()
-            .filter(|block| !block.allocated)
-            .map(|block| block.size)
-            .sum()
+    #[inline]
+    pub const fn free_bytes(&self) -> usize {
+        self.free_bytes
     }
 
     #[must_use]
     pub fn largest_free_block(&self) -> usize {
-        self.blocks
+        if !self.largest_free_dirty {
+            return self.largest_free;
+        }
+        self.blocks[..self.block_count]
             .iter()
-            .flatten()
             .filter(|block| !block.allocated)
             .map(|block| block.size)
             .max()
@@ -169,74 +236,9 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
     }
 
     #[must_use]
-    pub fn allocation_count(&self) -> usize {
-        self.blocks
-            .iter()
-            .flatten()
-            .filter(|block| block.allocated)
-            .count()
-    }
-
-    fn insert(blocks: &mut [Option<PoolBlock>; BLOCKS], block: PoolBlock) -> Result<(), PoolError> {
-        let Some(slot) = blocks.iter_mut().find(|slot| slot.is_none()) else {
-            return Err(PoolError::TableFull);
-        };
-        *slot = Some(block);
-        Ok(())
-    }
-
-    fn coalesce_free_blocks(&mut self) {
-        loop {
-            let mut merge = None;
-            'search: for (first_index, first_slot) in self.blocks.iter().enumerate() {
-                let Some(first) = *first_slot else {
-                    continue;
-                };
-                if first.allocated {
-                    continue;
-                }
-                for (second_index, second_slot) in self.blocks.iter().enumerate() {
-                    if first_index == second_index {
-                        continue;
-                    }
-                    let Some(second) = *second_slot else {
-                        continue;
-                    };
-                    if second.allocated {
-                        continue;
-                    }
-                    if first.end() == Some(second.offset) {
-                        merge = Some((
-                            first_index,
-                            second_index,
-                            PoolBlock {
-                                offset: first.offset,
-                                size: first.size + second.size,
-                                allocated: false,
-                            },
-                        ));
-                        break 'search;
-                    }
-                    if second.end() == Some(first.offset) {
-                        merge = Some((
-                            first_index,
-                            second_index,
-                            PoolBlock {
-                                offset: second.offset,
-                                size: second.size + first.size,
-                                allocated: false,
-                            },
-                        ));
-                        break 'search;
-                    }
-                }
-            }
-            let Some((keep, discard, merged)) = merge else {
-                break;
-            };
-            self.blocks[keep] = Some(merged);
-            self.blocks[discard] = None;
-        }
+    #[inline]
+    pub const fn allocation_count(&self) -> usize {
+        self.allocated_count
     }
 }
 

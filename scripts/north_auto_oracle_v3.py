@@ -41,80 +41,18 @@ KEY_ALL_ACCESS = 0x000F_003F
 OBJ_CASE_INSENSITIVE = 0x0000_0040
 PAGE_READWRITE = 0x04
 SEC_COMMIT = 0x0800_0000
+from _win_oracle_common import (
+    LARGE_INTEGER,
+    OBJECT_ATTRIBUTES,
+    RTL_OSVERSIONINFOW,
+    UNICODE_STRING,
+    get_windows_version,
+    make_object_attributes as make_oa,
+    make_unicode_string as make_us,
+    u32_hex,
+)
+
 TEMP_REG_SUBKEY = r"Software\ProjectNorthAutoOracleV3"
-
-
-class UNICODE_STRING(ctypes.Structure):
-    _fields_ = [
-        ("Length", wintypes.USHORT),
-        ("MaximumLength", wintypes.USHORT),
-        ("Buffer", wintypes.LPWSTR),
-    ]
-
-
-class OBJECT_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [
-        ("Length", wintypes.ULONG),
-        ("RootDirectory", wintypes.HANDLE),
-        ("ObjectName", ctypes.POINTER(UNICODE_STRING)),
-        ("Attributes", wintypes.ULONG),
-        ("SecurityDescriptor", ctypes.c_void_p),
-        ("SecurityQualityOfService", ctypes.c_void_p),
-    ]
-
-
-class LARGE_INTEGER(ctypes.Structure):
-    _fields_ = [("QuadPart", ctypes.c_int64)]
-
-
-class RTL_OSVERSIONINFOW(ctypes.Structure):
-    _fields_ = [
-        ("dwOSVersionInfoSize", wintypes.ULONG),
-        ("dwMajorVersion", wintypes.ULONG),
-        ("dwMinorVersion", wintypes.ULONG),
-        ("dwBuildNumber", wintypes.ULONG),
-        ("dwPlatformId", wintypes.ULONG),
-        ("szCSDVersion", wintypes.WCHAR * 128),
-    ]
-
-
-def u32_hex(val: int) -> str:
-    return f"0x{val & 0xFFFF_FFFF:08x}"
-
-
-def make_us(text: str) -> tuple[UNICODE_STRING, ctypes.Array]:
-    buf = ctypes.create_unicode_buffer(text)
-    us = UNICODE_STRING()
-    byte_len = len(text) * 2
-    us.Length = byte_len
-    us.MaximumLength = byte_len + 2
-    us.Buffer = ctypes.cast(buf, wintypes.LPWSTR)
-    return us, buf
-
-
-def make_oa(us: UNICODE_STRING | None = None, root: int | None = None, attrs: int = 0) -> OBJECT_ATTRIBUTES:
-    oa = OBJECT_ATTRIBUTES()
-    oa.Length = ctypes.sizeof(OBJECT_ATTRIBUTES)
-    oa.RootDirectory = root
-    oa.ObjectName = ctypes.pointer(us) if us is not None else None
-    oa.Attributes = attrs
-    return oa
-
-
-def get_windows_version(ntdll: ctypes.WinDLL) -> dict[str, object]:
-    info = RTL_OSVERSIONINFOW()
-    info.dwOSVersionInfoSize = ctypes.sizeof(info)
-    ntdll.RtlGetVersion.argtypes = [ctypes.POINTER(RTL_OSVERSIONINFOW)]
-    ntdll.RtlGetVersion.restype = wintypes.LONG
-    if ntdll.RtlGetVersion(ctypes.byref(info)) == 0:
-        return {
-            "major": int(info.dwMajorVersion),
-            "minor": int(info.dwMinorVersion),
-            "build": int(info.dwBuildNumber),
-            "string": f"{info.dwMajorVersion}.{info.dwMinorVersion}.{info.dwBuildNumber}",
-        }
-    v = sys.getwindowsversion()
-    return {"major": v.major, "minor": v.minor, "build": v.build, "string": f"{v.major}.{v.minor}.{v.build}"}
 
 
 def setup_signatures(ntdll: ctypes.WinDLL) -> None:

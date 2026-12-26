@@ -183,7 +183,9 @@ mod tests {
         // The NT table must hold at least every inventory entry; the 489-entry
         // inventory lives in north-abi (SERVICE_NUMBER_FACT_COUNT).
         const INVENTORY_ENTRIES: u32 = 489;
-        assert!(INVENTORY_ENTRIES <= SERVICE_INDEX_MASK + 1);
+        const {
+            assert!(INVENTORY_ENTRIES <= SERVICE_INDEX_MASK + 1);
+        }
         let handlers = [Some(success as SystemServiceHandler); INVENTORY_ENTRIES as usize];
         let table = SystemServiceTable {
             kind: SystemServiceTableKind::Nt,

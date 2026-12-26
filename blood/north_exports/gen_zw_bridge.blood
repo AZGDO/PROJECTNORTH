@@ -7,18 +7,7 @@ namespace north_exports
 
 pub const GEN_ZW_EXPORT_COUNT: u64 = 268
 
-priv fn zw_eq_str(name: [u8], target: str) -> bool {
-    let n: u64 = target.len()
-    if name.len() != n {
-        return false
-    }
-    for i in 0..n {
-        if name[i] != target.byte(i) {
-            return false
-        }
-    }
-    true
-}
+priv fn zw_eq_str(name: [u8], target: str) -> bool { ascii_eq_str(name, target) }
 
 priv fn zw_bucket_A(name: [u8]) -> Option<u32> {
     if zw_eq_str(name, "ZwAccessCheckAndAuditAlarm") { return .Some(0x0029) }

@@ -1,0 +1,1764 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Mm / Ob / Obf / Ps / Se / Cm / Tm / Lsa / Sk / Vsl runtime bodies (memory, objects, processes, security, transactions).
+// Zero-heap, pure Copy. Consolidated from rt_core2..23.
+
+namespace north_exports
+
+pub const MM_BAD_POINTER_VA: u64            = 0xFFFF_FFFF_0000_0000u64
+pub const MM_SECTION_OBJECT_TYPE_TAG: u32 = 18u32
+pub const MM_SYSTEM_RANGE_START_VA: u64     = 0xFFFF_8000_0000_0000u64
+pub const PS_PROCESS_OBJECT_TYPE: u32 = 13u32
+pub const PS_SYSTEM_PROCESS_TOKEN: u64 = 0xFFFF_E000_0000_0004u64
+pub const PS_THREAD_OBJECT_TYPE: u32  = 14u32
+pub const SE_TOKEN_OBJECT_TYPE_TAG: u32  = 17u32
+pub const TM_TRANSACTION_OBJECT_TYPE_TAG: u32 = 15u32
+
+@derive(Copy)
+pub struct WdmSiloState {
+    pub next_slot: u32
+    pub active_silo: u64
+    pub host_silo: u64
+    pub slots_used: [bool; 8]
+    pub slot_vals: [u64; 8]
+    pub slot_perm: [bool; 8]
+    pub critical_depth: u32
+    pub hard_errors_disabled: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub shutdown_reg_count: u32
+    pub last_chance_count: u32
+    pub boot_reinit_count: u32
+    pub vpb_lock_held: bool
+    pub pad2: u8
+    pub pad3: u16
+}
+
+
+pub fn WdmSiloState.new() -> WdmSiloState {
+    WdmSiloState {
+        next_slot: 0u32, active_silo: 1u64, host_silo: 1u64,
+        slots_used: [false; 8], slot_vals: [0u64; 8], slot_perm: [false; 8],
+        critical_depth: 0u32, hard_errors_disabled: false, pad0: 0u8, pad1: 0u16,
+        shutdown_reg_count: 0u32, last_chance_count: 0u32, boot_reinit_count: 0u32,
+        vpb_lock_held: false, pad2: 0u8, pad3: 0u16,
+    }
+}
+
+pub fn cm_callback_get_key_object_id(key_object: u64) -> Result<u64, u32> {
+    if key_object == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(key_object)
+}
+
+// --- Cm (4) ---
+pub fn cm_callback_get_key_object_id_ex(key_object: u64) -> Result<u64, u32> {
+    cm_callback_get_key_object_id(key_object)
+}
+
+pub fn cm_callback_release_key_object_id_ex(_name_addr: u64) {}
+
+pub fn cm_get_bound_transaction(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn cm_get_callback_version() -> (u32, u32) { (1u32, 0u32) }
+
+pub fn cm_register_callback(routine_addr: u64, next_cookie: u64) -> Result<u64, u32> {
+    if routine_addr == 0u64 || next_cookie == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_cookie)
+}
+
+pub fn cm_register_callback_ex(routine_addr: u64, altitude_utf16: [u8], next_cookie: u64) -> Result<u64, u32> {
+    if altitude_utf16.len() == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    cm_register_callback(routine_addr, next_cookie)
+}
+
+pub fn cm_register_machine_hive_loaded_notification(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn cm_set_callback_object_context(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn cm_un_register_callback(cookie: u64) -> u32 {
+    if cookie == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn cm_unregister_machine_hive_loaded_notification(key_obj: u64) -> u32 {
+    if key_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn lsa_call_authentication_package(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn lsa_deregister_logon_process(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn lsa_free_return_buffer(buf_addr: u64) -> u32 {
+    if buf_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn lsa_logon_user(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn lsa_lookup_authentication_package(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn lsa_register_logon_process(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn mm_add_physical_memory(start_pa: u64, num_bytes: u64) -> u32 {
+    if num_bytes == 0u64 || (start_pa & 0xFFFu64) != 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn mm_adjust_working_set_size(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_advance_mdl(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_allocate_contiguous_memory(number_of_bytes: u64, high_pa: u64, pool_base: u64) -> Result<u64, u32> {
+    mm_allocate_contiguous_memory_specify_cache(number_of_bytes, high_pa, 1u32, pool_base)
+}
+
+/// MmAllocateContiguousMemorySpecifyCache: returns page-aligned contiguous base VA.
+pub fn mm_allocate_contiguous_memory_specify_cache(
+    number_of_bytes: u64,
+    high_physical_addr: u64,
+    cache_type: u32,
+    pool_base: u64,
+) -> Result<u64, u32> {
+    if number_of_bytes == 0u64 || high_physical_addr == 0u64 || cache_type > 6u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let aligned = (pool_base + 0xFFFu64) & (0xFFFu64 ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+    .Ok(aligned)
+}
+
+pub fn mm_allocate_contiguous_node_memory(bytes: u64) -> Result<u64, u32> { if bytes == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }; .Ok(0xFFFF_8000_0020_0000u64) }
+
+/// MmAllocateMappingAddress: reserves a virtual address range of `size` bytes.
+pub fn mm_allocate_mapping_address(size: u64, tag: u32, base_va: u64) -> Result<WdmReservedMapping, u32> {
+    if size == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let va = if base_va == 0u64 { 0xFFFF_F900_0000_0000u64 } else { base_va }
+    .Ok(WdmReservedMapping {
+        allocated: true,
+        mapped: false,
+        pad0: 0u16,
+        pad1: 0u32,
+        tag,
+        pad2: 0u32,
+        base_va: va,
+        size,
+        mapped_len: 0u64,
+    })
+}
+
+pub fn mm_allocate_mapping_address_ex(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_allocate_mdl_for_io_space(phys_addr: u64, bytes: u32) -> Result<WdmMdl, u32> {
+    io_allocate_mdl(phys_addr, bytes)
+}
+
+pub fn mm_allocate_memory_ranges(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_allocate_node_pages_for_mdl_ex(total_bytes: u64, _node: u32, base_va: u64) -> Result<WdmMdl, u32> {
+    mm_allocate_pages_for_mdl(total_bytes, base_va)
+}
+
+pub fn mm_allocate_non_cached_memory(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_allocate_pages_for_mdl(total_bytes: u64, base_va: u64) -> Result<WdmMdl, u32> {
+    if total_bytes == 0u64 || total_bytes > 0x1000_0000u64 {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    .Ok(WdmMdl {
+        in_use: true,
+        locked: true,
+        is_partial: false,
+        pad0: 0u8,
+        byte_count: total_bytes.to_u32(),
+        virtual_addr: base_va,
+        start_va: base_va,
+        parent_va: 0u64,
+    })
+}
+
+pub fn mm_allocate_pages_for_mdl_ex(bytes: u64) -> Result<u64, u32> { if bytes == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }; .Ok(0xFFFF_8000_0020_0000u64) }
+
+pub fn mm_allocate_partition_node_pages_for_mdl_ex(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_are_mdl_pages_cached(_mdl: WdmMdl) -> bool {
+    true // write-back cached baseline
+}
+
+pub fn mm_bad_pointer() -> u64 {
+    MM_BAD_POINTER_VA
+}
+
+pub fn mm_build_mdl_for_non_paged_pool(mut mdl: WdmMdl) -> u32 {
+    if !mdl.in_use { return STATUS_INVALID_PARAMETER }
+    mdl.locked = true
+    STATUS_SUCCESS
+}
+
+pub fn mm_can_file_be_truncated(_arg: u64) -> bool { true }
+
+/// MmChangeImageProtection: validates image base and target protection flags.
+pub fn mm_change_image_protection(image_base: u64, protection: u32) -> u32 {
+    if image_base == 0u64 || protection == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn mm_copy_memory(src: [u8], mut dst: [u8], size: u64) -> Result<u64, u32> {
+    mm_copy_virtual_memory(src, mut dst, size)
+}
+
+pub fn mm_copy_virtual_memory(src: [u8], mut dst: [u8], size: u64) -> Result<u64, u32> {
+    if size > src.len() || size > dst.len() {
+        return .Err(0xC000_000Du32) // STATUS_INVALID_PARAMETER / partial copy guard
+    }
+    for i in 0u64..size {
+        dst[i] = src[i]
+    }
+    .Ok(size)
+}
+
+/// MmCreateMdl: initializes a caller-provided MDL descriptor for `(base_va, length)`.
+pub fn mm_create_mdl(mut mdl: WdmMdl, base_va: u64, length: u32) -> Result<u64, u32> {
+    if length == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    mdl = WdmMdl {
+        in_use: true,
+        locked: false,
+        is_partial: false,
+        pad0: 0u8,
+        byte_count: length,
+        virtual_addr: base_va,
+        start_va: base_va & (0xFFFu64 ^ 0xFFFF_FFFF_FFFF_FFFFu64),
+        parent_va: 0u64,
+    }
+    .Ok(base_va)
+}
+
+pub fn mm_create_section(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_disable_modified_write_of_section(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_does_file_have_user_writable_references(_file_id: u64) -> u32 { 0u32 }
+pub fn mm_flush_image_section(_sec: u64) -> bool { true }
+
+pub fn mm_force_section_closed(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_force_section_closed_ex(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_free_contiguous_memory(_addr: u64) {}
+pub fn mm_free_contiguous_memory_specify_cache(_addr: u64) {}
+
+/// MmFreeMappingAddress: releases an unmapped reserved virtual address range.
+pub fn mm_free_mapping_address(mut mapping: WdmReservedMapping, tag: u32) -> u32 {
+    if !mapping.allocated || mapping.mapped || mapping.tag != tag {
+        return STATUS_INVALID_PARAMETER
+    }
+    mapping.allocated = false
+    mapping.base_va = 0u64
+    mapping.size = 0u64
+    STATUS_SUCCESS
+}
+
+pub fn mm_free_memory_ranges(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_free_non_cached_memory(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_free_pages_from_mdl(_addr: u64) {}
+
+pub fn mm_free_pages_from_mdl_ex(mut mdl: WdmMdl, _flags: u32) {
+    mdl.in_use = false
+    mdl.locked = false
+    mdl.byte_count = 0u32
+}
+
+pub fn mm_get_maximum_file_section_size(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+/// MmGetPhysicalMemoryRanges: reports base physical span `(base_pa, length_bytes)`.
+pub fn mm_get_physical_memory_ranges(total_ram_bytes: u64) -> (u64, u64) {
+    (0x0000_1000u64, total_ram_bytes)
+}
+
+pub fn mm_get_physical_memory_ranges_ex(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_get_section_information(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_get_system_routine_address(table: ExportTable, utf16_name: [u8]) -> u64 {
+    match lookup_system_routine_utf16_le(table, utf16_name) {
+        .Some(e) => e.address
+        .None => 0u64
+    }
+}
+
+pub fn mm_highest_user_address() -> u64 { 0x0000_7FFF_FFFE_FFFFu64 }
+pub fn mm_is_address_valid(addr: u64) -> bool { addr != 0u64 }
+pub fn mm_is_driver_suspect_for_verifier(_arg: u64) -> bool { false }
+pub fn mm_is_driver_verifying(_arg: u64) -> bool { false }
+
+/// MmIsDriverVerifyingByAddress: honest default when Driver Verifier is inactive.
+pub fn mm_is_driver_verifying_by_address(_addr: u64) -> bool {
+    false
+}
+
+pub fn mm_is_file_section_active(obj: u64) -> bool {
+    let _ = obj
+    false
+}
+
+pub fn mm_is_io_space_active(obj: u64) -> bool {
+    let _ = obj
+    false
+}
+
+pub fn mm_is_non_paged_system_address_valid(va: u64) -> bool {
+    va >= 0xFFFF_8000_0000_0000u64
+}
+
+pub fn mm_is_this_an_nt_as_system(_arg: u64) -> bool { false }
+pub fn mm_is_verifier_enabled(_arg: u64) -> bool { false }
+
+pub fn mm_load_system_image(image_path_utf16: [u8]) -> u32 {
+    if image_path_utf16.len() == 0u64 {
+        return STATUS_OBJECT_NAME_INVALID
+    }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn mm_map_io_space_ex(phys_addr: u64, bytes: u64, _protect: u32) -> Result<u64, u32> {
+    if phys_addr == 0u64 || bytes == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(phys_addr)
+}
+
+pub fn mm_map_locked_pages(mdl: WdmMdl) -> Result<u64, u32> {
+    if !mdl.in_use || !mdl.locked {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(mdl.virtual_addr)
+}
+
+pub fn mm_map_locked_pages_specify_cache(mdl: WdmMdl) -> Result<u64, u32> {
+    if !mdl.in_use { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(mdl.virtual_addr)
+}
+
+/// MmMapLockedPagesWithReservedMapping: binds an MDL span into a reserved VA window.
+pub fn mm_map_locked_pages_with_reserved_mapping(
+    mut mapping: WdmReservedMapping,
+    mdl_len: u64,
+    tag: u32,
+) -> Result<u64, u32> {
+    if !mapping.allocated || mapping.mapped || mapping.tag != tag {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if mdl_len == 0u64 || mdl_len > mapping.size {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    mapping.mapped = true
+    mapping.mapped_len = mdl_len
+    .Ok(mapping.base_va)
+}
+
+pub fn mm_map_mdl(mdl: WdmMdl) -> Result<u64, u32> {
+    if !mdl.in_use || mdl.byte_count == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(mdl.virtual_addr)
+}
+
+/// MmMapMemoryDumpMdl: maps a crash-dump MDL to its virtual address span.
+pub fn mm_map_memory_dump_mdl(mdl: WdmMdl) -> Result<u64, u32> {
+    if !mdl.in_use || mdl.byte_count == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(mdl.virtual_addr)
+}
+
+pub fn mm_map_memory_dump_mdl_ex(mdl: WdmMdl, _flags: u32) -> Result<u64, u32> {
+    mm_map_memory_dump_mdl(mdl)
+}
+
+pub fn mm_map_view_in_session_space(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn mm_map_view_in_system_space(section_handle: u64, base_va: u64, view_size: u64) -> Result<(u64, u64), u32> {
+    mm_map_view_of_section(section_handle, base_va, view_size)
+}
+
+pub fn mm_map_view_in_system_space_ex(section_handle: u64, base_va: u64, view_size: u64, _flags: u32) -> Result<(u64, u64), u32> {
+    mm_map_view_of_section(section_handle, base_va, view_size)
+}
+
+pub fn mm_map_view_of_section(section_handle: u64, base_va: u64, view_size: u64) -> Result<(u64, u64), u32> {
+    if section_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    if view_size == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let aligned = (view_size + 0xFFFu64) & (0xFFFu64 ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+    .Ok((base_va, aligned))
+}
+
+pub fn mm_mdl_pages_are_zero(buf: [u8]) -> bool {
+    rtl_is_zero_memory(buf, buf.len())
+}
+
+pub fn mm_probe_and_lock_pages(mut mdl: WdmMdl) -> u32 {
+    if !mdl.in_use { return STATUS_INVALID_PARAMETER }
+    mdl.locked = true
+    STATUS_SUCCESS
+}
+
+/// MmProbeAndLockSelectedPages: marks an in-use MDL as locked when page count > 0.
+pub fn mm_probe_and_lock_selected_pages(mut mdl: WdmMdl, page_count: u32) -> u32 {
+    if !mdl.in_use || page_count == 0u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    mdl.locked = true
+    STATUS_SUCCESS
+}
+
+pub fn mm_query_memory_ranges(total_ram_bytes: u64) -> (u64, u64) {
+    mm_get_physical_memory_ranges(total_ram_bytes)
+}
+
+pub fn mm_query_system_size() -> u32 { 1u32 } // MmMediumSystem
+
+pub fn mm_remove_physical_memory(start_pa: u64, num_bytes: u64) -> u32 {
+    mm_add_physical_memory(start_pa, num_bytes)
+}
+
+pub fn mm_reset_driver_paging(mut st: WdmPagableState) {
+    st.entire_driver_paged = false
+}
+
+pub fn mm_rotate_physical_view(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_section_object_type() -> u32 {
+    MM_SECTION_OBJECT_TYPE_TAG
+}
+
+pub fn mm_secure_virtual_memory(address: u64, size: u64) -> Result<u64, u32> {
+    if address == 0u64 || size == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(address)
+}
+
+pub fn mm_set_address_range_modified(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_set_permanent_cache_attribute(phys_addr: u64, num_bytes: u64, cache_type: u32) -> u32 {
+    if num_bytes == 0u64 || cache_type > 6u32 || (phys_addr & 0xFFFu64) != 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn mm_system_range_start() -> u64 {
+    MM_SYSTEM_RANGE_START_VA
+}
+
+pub fn mm_unload_system_image(image_handle: u64) -> u32 {
+    if image_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn mm_unlock_pages(mut mdl: WdmMdl) -> u32 {
+    if !mdl.in_use { return STATUS_INVALID_PARAMETER }
+    mdl.locked = false
+    STATUS_SUCCESS
+}
+
+pub fn mm_unmap_io_space(base_va: u64, bytes: u64) -> u32 {
+    if base_va == 0u64 || bytes == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn mm_unmap_locked_pages(_va: u64, mut mdl: WdmMdl) { io_free_mdl(mut mdl) }
+
+/// MmUnmapReservedMapping: unmaps the active MDL span from a reserved VA window.
+pub fn mm_unmap_reserved_mapping(mut mapping: WdmReservedMapping, base_va: u64, tag: u32) -> u32 {
+    if !mapping.allocated || !mapping.mapped || mapping.base_va != base_va || mapping.tag != tag {
+        return STATUS_INVALID_PARAMETER
+    }
+    mapping.mapped = false
+    mapping.mapped_len = 0u64
+    STATUS_SUCCESS
+}
+
+pub fn mm_unmap_view_in_session_space(addr: u64) -> u32 {
+    if addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_unmap_view_in_system_space(mapped_base: u64) -> u32 {
+    if mapped_base == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn mm_unmap_view_of_section(process_handle: u64, base_va: u64) -> u32 {
+    zw_unmap_view_of_section(process_handle, base_va)
+}
+
+pub fn mm_unsecure_virtual_memory(secure_handle: u64) -> bool {
+    secure_handle != 0u64
+}
+
+pub fn mm_user_probe_address() -> u64 {
+    0x0000_7FFF_FFFF_0000u64
+}
+
+pub fn ob_check_object_access(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+/// ObCloseHandle: validates handle token (rejects null handles).
+pub fn ob_close_handle(handle: u64, previous_mode: u8) -> u32 {
+    let _ = previous_mode
+    if handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ob_delete_captured_insert_info(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn ob_dereference_object_defer_delete(mut ref_count: u32) -> bool {
+    if ref_count > 0u32 {
+        ref_count = ref_count - 1u32
+    }
+    ref_count == 0u32
+}
+
+pub fn ob_dereference_security_descriptor(mut ref_count: u32) -> u32 {
+    obf_dereference_object(mut ref_count)
+}
+
+/// ObDuplicateObject: validates source handle and mints duplicate handle token.
+pub fn ob_duplicate_object(src_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    if src_handle == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(next_handle)
+}
+
+pub fn ob_find_handle_for_object(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+/// ObGetObjectSecurity: copies the object's security descriptor snapshot.
+pub fn ob_get_object_security(obj_sd: WdmSecurityDescriptor) -> (WdmSecurityDescriptor, bool, u32) {
+    (obj_sd, true, STATUS_SUCCESS)
+}
+
+pub fn ob_get_object_type(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn ob_is_dos_device_locally_mapped(_sym_link_handle: u64) -> bool {
+    false
+}
+
+pub fn ob_is_kernel_handle(handle: u64) -> bool { (handle & 0xFFFF_FFFF_8000_0000u64) != 0u64 }
+
+pub fn ob_log_security_descriptor(sd: WdmSecurityDescriptor) -> u32 {
+    if !rtl_valid_security_descriptor(sd) { return STATUS_INVALID_SECURITY_DESCR }
+    STATUS_SUCCESS
+}
+
+pub fn ob_open_object_by_name(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn ob_query_name_string(obj_name: [u8], mut out_buf: [u8]) -> Result<u32, u32> {
+    if out_buf.len() < obj_name.len() { return .Err(STATUS_INFO_LENGTH_MISMATCH) }
+    let _ = rtl_copy_memory(mut out_buf, obj_name, obj_name.len())
+    .Ok(obj_name.len().to_u32())
+}
+
+pub fn ob_query_object_auditing_by_handle(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn ob_reference_object_by_handle(handle: u64, desired_access: u32) -> Result<u64, u32> {
+    if handle == 0u64 { return .Err(STATUS_INVALID_HANDLE) }
+    let _ = desired_access
+    .Ok(handle)
+}
+
+pub fn ob_reference_object_by_handle_with_tag(handle: u64, access: u32, _tag: u32) -> Result<u64, u32> {
+    ob_reference_object_by_handle(handle, access)
+}
+
+pub fn ob_reference_object_by_pointer(mut ref_count: u32) -> u32 { obf_reference_object(mut ref_count) }
+
+pub fn ob_reference_object_safe(mut ref_count: u32) -> bool {
+    if ref_count == 0u32 { return false }
+    ref_count = ref_count + 1u32
+    true
+}
+
+pub fn ob_reference_security_descriptor(mut ref_count: u32) -> u32 {
+    obf_reference_object(mut ref_count)
+}
+
+pub fn ob_register_callbacks(routine_addr: u64, next_handle: u64) -> Result<u64, u32> {
+    if routine_addr == 0u64 || next_handle == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(next_handle) }
+}
+
+/// ObReleaseObjectSecurity: releases a security descriptor snapshot (no-op if not heap-allocated).
+pub fn ob_release_object_security(mut _sd: WdmSecurityDescriptor, _memory_allocated: bool) {}
+
+pub fn ob_un_register_callbacks(handle: u64) -> bool { handle != 0u64 }
+
+pub fn obf_dereference_object(mut ref_count: u32) -> u32 {
+    if ref_count > 0u32 { ref_count = ref_count - 1u32 }
+    ref_count
+}
+
+pub fn obf_dereference_object_with_tag(mut ref_count: u32, _tag: u32) -> u32 {
+    obf_dereference_object(mut ref_count)
+}
+
+pub fn obf_reference_object(mut ref_count: u32) -> u32 {
+    ref_count = ref_count + 1u32
+    ref_count
+}
+
+pub fn obf_reference_object_with_tag(mut ref_count: u32, _tag: u32) -> u32 {
+    obf_reference_object(mut ref_count)
+}
+
+pub fn probe_for_read(user_addr: u64, length: u64, alignment: u64) -> u32 { probe_for_write(user_addr, length, alignment) }
+
+pub fn probe_for_write(user_addr: u64, length: u64, alignment: u64) -> u32 {
+    if length == 0u64 { return STATUS_SUCCESS }
+    if user_addr == 0u64 || user_addr >= mm_user_probe_address() { return STATUS_ACCESS_VIOLATION }
+    if alignment > 1u64 && (user_addr & (alignment - 1u64)) != 0u64 {
+        return ex_raise_datatype_misalignment()
+    }
+    if length > mm_user_probe_address() - user_addr { return STATUS_ACCESS_VIOLATION }
+    STATUS_SUCCESS
+}
+
+// --- Ps (11, part 1) ---
+pub fn ps_acquire_process_exit_synchronization(pid: u64) -> u32 {
+    if pid == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_alloc_silo_context_slot(mut st: WdmSiloState) -> Result<u32, u32> {
+    for i in 0u64..8u64 {
+        if !st.slots_used[i] {
+            st.slots_used[i] = true
+            st.slot_vals[i] = 0u64
+            st.slot_perm[i] = false
+            return .Ok(i.to_u32())
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn ps_assign_impersonation_token(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_assign_process_to_job_object(job_handle: u64, proc_handle: u64) -> u32 {
+    if job_handle == 0u64 || proc_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn ps_attach_silo_to_current_thread(mut st: WdmSiloState, silo_id: u64) -> u64 {
+    let prev = st.active_silo
+    st.active_silo = silo_id
+    prev
+}
+
+pub fn ps_charge_process_paged_pool_quota(_pid: u64, amount: u64) -> u32 {
+    if amount == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn ps_charge_process_pool_quota(used: u64, limit: u64, amount: u64) -> Result<u64, u32> {
+    if used + amount > limit {
+        return .Err(0xC000_0044u32) // STATUS_QUOTA_EXCEEDED
+    }
+    .Ok(used + amount)
+}
+
+pub fn ps_charge_process_wake_counter(mut count: u32) -> u32 {
+    count = count + 1u32
+    count
+}
+
+pub fn ps_check_process_file_signing_level(_pid: u64) -> u8 { 0u8 }
+
+pub fn ps_create_silo_context(value: u64) -> Result<u64, u32> {
+    if value == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(value)
+}
+
+pub fn ps_create_system_thread_ex(start_routine: u64, next_handle: u64) -> Result<u64, u32> {
+    if start_routine == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn ps_dereference_impersonation_token(mut ref_count: u32) -> u32 { obf_dereference_object(mut ref_count) }
+pub fn ps_dereference_primary_token(mut ref_count: u32) -> u32 { obf_dereference_object(mut ref_count) }
+
+pub fn ps_dereference_silo_context(mut ref_count: u32) -> u32 {
+    obf_dereference_object(mut ref_count)
+}
+
+pub fn ps_detach_silo_from_current_thread(mut st: WdmSiloState, previous_silo: u64) {
+    st.active_silo = previous_silo
+}
+
+pub fn ps_enter_priority_region(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_free_silo_context_slot(mut st: WdmSiloState, slot: u32) -> u32 {
+    let i = slot.to_u64()
+    if i >= 8u64 || !st.slots_used[i] { return STATUS_INVALID_PARAMETER }
+    st.slots_used[i] = false
+    st.slot_vals[i] = 0u64
+    st.slot_perm[i] = false
+    STATUS_SUCCESS
+}
+
+pub fn ps_get_current_process(pid: u64) -> u64 { pid }
+
+pub fn ps_get_current_process_id(pid: u64) -> u64 {
+    pid
+}
+
+pub fn ps_get_current_process_session_id() -> u32 {
+    0u32 // session 0 (system/kernel)
+}
+
+pub fn ps_get_current_server_silo() -> u64 {
+    0u64 // host silo
+}
+
+pub fn ps_get_current_silo(st: WdmSiloState) -> u64 { st.active_silo }
+
+pub fn ps_get_current_thread_id(tid: u64) -> u64 {
+    tid
+}
+
+pub fn ps_get_current_thread_process(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_current_thread_win32_thread(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_effective_container_id(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_effective_server_silo(_tid: u64) -> u64 { 0u64 }
+
+pub fn ps_get_host_silo(st: WdmSiloState) -> u64 {
+    st.host_silo
+}
+
+pub fn ps_get_job_property(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_job_server_silo(_job: u64) -> u64 { 0u64 }
+
+pub fn ps_get_job_session_id(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_job_silo(st: WdmSiloState, _job_id: u64) -> u64 {
+    st.host_silo
+}
+
+pub fn ps_get_parent_silo(_silo: u64) -> u64 {
+    0u64 // host silo
+}
+
+pub fn ps_get_permanent_silo_context(st: WdmSiloState, slot: u32) -> Result<u64, u32> {
+    let i = slot.to_u64()
+    if i >= 8u64 || !st.slots_used[i] || !st.slot_perm[i] { return .Err(STATUS_NOT_FOUND) }
+    .Ok(st.slot_vals[i])
+}
+
+pub fn ps_get_process_create_time_quad_part(_pid: u64) -> u64 {
+    134_000_000_000_000_000u64 // valid monotonic FILETIME anchor
+}
+
+pub fn ps_get_process_exit_process_called(_pid: u64) -> bool { false }
+
+pub fn ps_get_process_exit_time(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_process_id(pid: u64) -> u64 { pid }
+
+pub fn ps_get_process_inherited_from_unique_process_id(pid: u64) -> u64 {
+    if pid <= 4u64 { 0u64 } else { 4u64 }
+}
+
+pub fn ps_get_process_machine(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_process_peb(pid: u64) -> u64 {
+    if pid <= 4u64 { 0u64 } else { 0x0000_0000_0020_0000u64 }
+}
+
+pub fn ps_get_process_protection(_pid: u64) -> u8 {
+    0u8 // PsProtectedTypeNone
+}
+
+pub fn ps_get_process_section_base_address(pid: u64) -> u64 {
+    if pid <= 4u64 { 0u64 } else { 0x0000_7FF6_0000_0000u64 }
+}
+
+pub fn ps_get_process_security_port(_pid: u64) -> u64 { 0u64 }
+
+pub fn ps_get_process_sequence_number(pid: u64) -> u64 {
+    pid
+}
+
+pub fn ps_get_process_server_silo(_pid: u64) -> u64 {
+    0u64 // host silo
+}
+
+pub fn ps_get_process_session_id(session_id: u32) -> u32 { session_id }
+
+pub fn ps_get_process_signature_level(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_process_start_key(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_process_win32_window_station(_pid: u64) -> u64 {
+    0u64
+}
+
+pub fn ps_get_process_wow64_process(_pid: u64) -> u64 { 0u64 }
+
+/// PsGetServerSiloServiceSessionId: returns 0 (default host service session).
+pub fn ps_get_server_silo_service_session_id(_silo: u64) -> u32 {
+    0u32
+}
+
+pub fn ps_get_silo_container_id(_silo: u64) -> [u8; 16] {
+    [0u8; 16] // host container GUID = GUID_NULL
+}
+
+pub fn ps_get_silo_context(st: WdmSiloState, slot_index: u32) -> Result<u64, u32> {
+    let idx = slot_index.to_u64()
+    if idx >= 8u64 || !st.slots_used[idx] {
+        return .Err(STATUS_NOT_FOUND)
+    }
+    .Ok(st.slot_vals[idx])
+}
+
+pub fn ps_get_silo_identifier(_silo: u64) -> u64 {
+    0u64 // host silo identifier
+}
+
+pub fn ps_get_silo_monitor_context_slot() -> u32 { 0u32 }
+
+pub fn ps_get_thread_hard_errors_are_disabled(st: WdmSiloState) -> bool {
+    st.hard_errors_disabled
+}
+
+pub fn ps_get_thread_id(tid: u64) -> u64 {
+    tid
+}
+
+pub fn ps_get_thread_process_id(pid: u64) -> u64 { pid }
+
+pub fn ps_get_thread_property(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_get_thread_server_silo(_tid: u64) -> u64 {
+    0u64
+}
+
+pub fn ps_get_thread_session_id(session_id: u32) -> u32 { session_id }
+
+pub fn ps_get_thread_teb(tid: u64) -> u64 {
+    if tid == 0u64 { 0u64 } else { 0x0000_0000_0030_0000u64 }
+}
+
+pub fn ps_initial_system_process() -> u64 {
+    PS_SYSTEM_PROCESS_TOKEN
+}
+
+pub fn ps_insert_permanent_silo_context(mut st: WdmSiloState, slot: u32, value: u64) -> u32 {
+    let i = slot.to_u64()
+    if i >= 8u64 || !st.slots_used[i] { return STATUS_INVALID_PARAMETER }
+    if st.slot_perm[i] { return STATUS_OBJECT_NAME_COLLISION }
+    st.slot_vals[i] = value
+    st.slot_perm[i] = true
+    STATUS_SUCCESS
+}
+
+pub fn ps_insert_silo_context(mut st: WdmSiloState, slot_index: u32, value: u64) -> u32 {
+    let idx = slot_index.to_u64()
+    if idx >= 8u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if st.slots_used[idx] {
+        return STATUS_OBJECT_NAME_COLLISION
+    }
+    st.slots_used[idx] = true
+    st.slot_vals[idx] = value
+    STATUS_SUCCESS
+}
+
+pub fn ps_is_component_enabled(id: u64) -> bool {
+    let _ = id
+    false
+}
+
+pub fn ps_is_current_thread_in_server_silo() -> bool {
+    false
+}
+
+pub fn ps_is_current_thread_prefetching() -> bool {
+    false
+}
+
+pub fn ps_is_disk_counters_enabled(_arg: u64) -> bool { false }
+
+pub fn ps_is_host_silo(st: WdmSiloState, silo_id: u64) -> bool {
+    silo_id == st.host_silo
+}
+
+pub fn ps_is_process_being_debugged(id: u64) -> bool {
+    let _ = id
+    false
+}
+
+pub fn ps_is_process_commit_relinquished(id: u64) -> bool {
+    let _ = id
+    false
+}
+
+pub fn ps_is_protected_process(_pid: u64) -> bool { false }
+
+pub fn ps_is_protected_process_light(id: u64) -> bool {
+    let _ = id
+    false
+}
+
+pub fn ps_is_system_process(pid: u64) -> bool {
+    pid == 4u64
+}
+
+pub fn ps_is_thread_impersonating(_tid: u64) -> bool { false }
+
+pub fn ps_is_thread_terminating(terminating_flag: bool) -> bool {
+    terminating_flag
+}
+
+pub fn ps_job_type() -> u32 {
+    7u32
+}
+
+pub fn ps_leave_priority_region(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_loaded_module_list() -> u64 {
+    0xFFFF_F800_0001_0000u64 // canonical loaded-module list head anchor
+}
+
+pub fn ps_loaded_module_resource() -> u64 {
+    0xFFFF_F800_0001_0100u64
+}
+
+pub fn ps_lookup_thread_by_thread_id(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_process_type() -> u32 {
+    PS_PROCESS_OBJECT_TYPE
+}
+
+pub fn ps_query_process_attributes_by_token(token_handle: u64) -> Result<u32, u32> {
+    if token_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(0u32)
+}
+
+// --- Ps (9, part 2) ---
+pub fn ps_query_process_command_line(pid: u64, mut out_utf16: [u8]) -> Result<u64, u32> {
+    if pid == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    if out_utf16.len() < 2u64 { return .Err(STATUS_BUFFER_TOO_SMALL) }
+    write_u16_le(mut out_utf16, 0u64, 0u16)
+    .Ok(0u64)
+}
+
+pub fn ps_reference_impersonation_token(token_id: u64) -> u64 { token_id }
+pub fn ps_reference_primary_token(token_id: u64) -> u64 { token_id }
+
+pub fn ps_reference_process_file_pointer(id: u64) -> Result<u64, u32> {
+    if id == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(0u64) }
+}
+
+pub fn ps_register_silo_monitor(mut st: WdmSiloState) -> Result<u64, u32> {
+    let tok = st.next_slot.to_u64() + 1u64
+    st.next_slot = st.next_slot + 1u32
+    .Ok(tok)
+}
+
+pub fn ps_release_process_exit_synchronization(pid: u64) -> bool { pid != 0u64 }
+pub fn ps_release_process_exit_synchronization_chk(pid: u64) -> bool { pid != 0u64 }
+
+pub fn ps_release_process_wake_counter(mut count: u32) -> u32 {
+    if count > 0u32 { count = count - 1u32 }
+    count
+}
+
+pub fn ps_remove_create_thread_notify_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_remove_load_image_notify_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_remove_silo_context(mut st: WdmSiloState, slot_index: u32) -> u32 {
+    let idx = slot_index.to_u64()
+    if idx >= 8u64 || !st.slots_used[idx] { return STATUS_NOT_FOUND }
+    st.slots_used[idx] = false
+    st.slot_vals[idx] = 0u64
+    STATUS_SUCCESS
+}
+
+pub fn ps_resume_process(pid: u64) -> u32 {
+    if pid == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_return_pool_quota(mut used: u64, amount: u64) {
+    if used >= amount { used = used - amount } else { used = 0u64 }
+}
+
+pub fn ps_return_process_paged_pool_quota(_pid: u64, _amount: u64) {}
+
+pub fn ps_set_create_process_notify_routine(routine_addr: u64, remove: bool) -> u32 {
+    ps_set_create_process_notify_routine_ex(routine_addr, remove)
+}
+
+/// PsSetCreateProcessNotifyRoutineEx: validates callback address and remove flag.
+pub fn ps_set_create_process_notify_routine_ex(routine_addr: u64, _remove: bool) -> u32 {
+    if routine_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ps_set_create_process_notify_routine_ex2(routine_addr: u64, remove: bool) -> u32 {
+    ps_set_create_process_notify_routine_ex(routine_addr, remove)
+}
+
+pub fn ps_set_create_thread_notify_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_set_create_thread_notify_routine_ex(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_set_current_thread_prefetching(mut flag: bool, val: bool) -> bool {
+    let prev = flag
+    flag = val
+    prev
+}
+
+pub fn ps_set_job_property(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_set_load_image_notify_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_set_load_image_notify_routine_ex(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_set_thread_hard_errors_are_disabled(mut st: WdmSiloState, disabled: bool) -> bool {
+    let prev = st.hard_errors_disabled
+    st.hard_errors_disabled = disabled
+    prev
+}
+
+pub fn ps_set_thread_property(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_set_thread_win32_thread(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_start_silo_monitor(token: u64) -> u32 {
+    if token == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn ps_suspend_process(pid: u64) -> u32 {
+    if pid == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_thread_type() -> u32 {
+    PS_THREAD_OBJECT_TYPE
+}
+
+pub fn ps_tls_alloc(mut mask: u64) -> Result<u32, u32> {
+    for i in 0u32..64u32 {
+        let bit = 1u64 << i.to_u64()
+        if (mask & bit) == 0u64 {
+            mask = mask | bit
+            return .Ok(i)
+        }
+    }
+    .Err(STATUS_INSUFFICIENT_RESOURCES)
+}
+
+pub fn ps_tls_free(mut mask: u64, slot: u32) -> u32 {
+    if slot >= 64u32 { return STATUS_INVALID_PARAMETER }
+    mask = mask & ((1u64 << slot.to_u64()) ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+    STATUS_SUCCESS
+}
+
+pub fn ps_tls_get_value(slots: [u64], slot: u32) -> Result<u64, u32> {
+    if slot.to_u64() >= slots.len() { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(slots[slot.to_u64()])
+}
+
+pub fn ps_tls_set_value(mut slots: [u64], slot: u32, val: u64) -> u32 {
+    if slot.to_u64() >= slots.len() { return STATUS_INVALID_PARAMETER }
+    slots[slot.to_u64()] = val
+    STATUS_SUCCESS
+}
+
+pub fn ps_unregister_silo_monitor(mut st: WdmSiloState, handle: u64) -> u32 {
+    if handle == 0u64 {
+        return STATUS_INVALID_HANDLE
+    }
+    if st.active_silo == handle {
+        st.active_silo = 0u64
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ps_update_component_power(component_id: u32, active: bool) -> u32 {
+    let _ = active
+    if component_id == 0xFFFF_FFFFu32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn ps_update_network_counters(id: u64) -> u32 {
+    if id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ps_wrap_apc_wow64_thread(apc_context: u64, apc_routine: u64) -> (u64, u64, u32) {
+    (apc_context, apc_routine, STATUS_SUCCESS)
+}
+
+pub fn se_access_check(sd: WdmSecurityDescriptor, desired_access: u32, granted_access: u32) -> (bool, u32) {
+    if !rtl_valid_security_descriptor(sd) {
+        return (false, STATUS_INVALID_SECURITY_DESCR)
+    }
+    if (desired_access & (granted_access ^ 0xFFFF_FFFFu32)) == 0u32 {
+        (true, STATUS_SUCCESS)
+    } else {
+        (false, STATUS_ACCESS_DENIED)
+    }
+}
+
+pub fn se_access_check_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+/// SeAccessCheckFromState: grants when all desired bits are subset of granted mask.
+pub fn se_access_check_from_state(desired_access: u32, granted_mask: u32) -> (bool, u32) {
+    if (desired_access & (granted_mask ^ 0xFFFF_FFFFu32)) == 0u32 {
+        (true, STATUS_SUCCESS)
+    } else {
+        (false, STATUS_ACCESS_DENIED)
+    }
+}
+
+pub fn se_access_check_from_state_ex(desired_access: u32, granted_mask: u32) -> (bool, u32) {
+    se_access_check_from_state(desired_access, granted_mask)
+}
+
+pub fn se_access_check_with_hint(desired_access: u32, granted_mask: u32) -> (bool, u32) {
+    se_access_check_from_state(desired_access, granted_mask)
+}
+
+pub fn se_adjust_access_state_for_access_constraints(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_append_privileges(mut count: u32, add_count: u32) -> u32 {
+    count = count + add_count
+    count
+}
+
+pub fn se_assign_security(mut target_sd: WdmSecurityDescriptor, src_sd: WdmSecurityDescriptor) -> u32 {
+    ob_set_security_object_by_pointer(mut target_sd, src_sd)
+}
+
+pub fn se_assign_security_ex(parent_sd: WdmSecurityDescriptor) -> (WdmSecurityDescriptor, u32) {
+    (parent_sd, STATUS_SUCCESS)
+}
+
+// --- Se (10) ---
+pub fn se_audit_fips_crypto_selftests() -> bool { true }
+
+pub fn se_audit_hard_link_creation(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_audit_hard_link_creation_with_transaction(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_audit_transaction_state_change(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_auditing_any_file_events_with_context_ex(ctx: u64) -> bool {
+    let _ = ctx
+    false
+}
+
+pub fn se_auditing_file_events_with_context_ex(ctx: u64) -> bool {
+    let _ = ctx
+    false
+}
+
+pub fn se_auditing_hard_link_events_with_context(ctx: u64) -> bool {
+    let _ = ctx
+    false
+}
+
+pub fn se_auditing_with_token_for_subcategory(ctx: u64) -> bool {
+    let _ = ctx
+    false
+}
+
+pub fn se_capture_subject_context(token_id: u64) -> u64 {
+    token_id
+}
+
+pub fn se_capture_subject_context_ex(process_id: u64, thread_id: u64) -> (u64, u64) {
+    (process_id, thread_id)
+}
+
+pub fn se_compare_signing_levels(level_a: u8, level_b: u8) -> bool {
+    level_a >= level_b
+}
+
+pub fn se_compute_auto_inherit_by_object_type(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_convert_security_descriptor_to_string_security_descriptor(
+    sd: WdmSecurityDescriptor,
+    mut out_utf16: [u8],
+) -> Result<u64, u32> {
+    if sd.revision != SECURITY_DESCRIPTOR_REVISION {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    if out_utf16.len() < 6u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    write_u16_le(mut out_utf16, 0u64, 'D')
+    write_u16_le(mut out_utf16, 2u64, ':')
+    write_u16_le(mut out_utf16, 4u64, 0u16)
+    .Ok(4u64)
+}
+
+pub fn se_convert_sid_to_string_sid(sid: [u8], mut out_utf16: [u8]) -> Result<u64, u32> {
+    if rtl_length_sid(sid) is .Err(e) {
+        return .Err(e)
+    }
+    if out_utf16.len() < 8u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    // Minimal prefix "S-1" for valid SID
+    write_u16_le(mut out_utf16, 0u64, 'S')
+    write_u16_le(mut out_utf16, 2u64, '-')
+    write_u16_le(mut out_utf16, 4u64, '1')
+    write_u16_le(mut out_utf16, 6u64, 0u16)
+    .Ok(6u64)
+}
+
+pub fn se_convert_string_security_descriptor_to_security_descriptor(sddl_utf16: [u8]) -> Result<WdmSecurityDescriptor, u32> {
+    if sddl_utf16.len() < 4u64 {
+        return .Err(STATUS_INVALID_SECURITY_DESCR)
+    }
+    let sd = WdmSecurityDescriptor.empty()
+    let st = rtl_create_security_descriptor(mut sd, SECURITY_DESCRIPTOR_REVISION)
+    if st != STATUS_SUCCESS {
+        return .Err(st)
+    }
+    .Ok(sd)
+}
+
+pub fn se_convert_string_sid_to_sid(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_create_access_state(desired_access: u32) -> u32 { desired_access }
+
+pub fn se_create_access_state_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_create_client_security(token_id: u64) -> Result<u64, u32> {
+    if token_id == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }
+    .Ok(token_id)
+}
+
+pub fn se_create_client_security_from_subject_context(src_pid: u64) -> Result<u64, u32> {
+    if src_pid == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(src_pid)
+}
+
+pub fn se_deassign_security(mut sd: WdmSecurityDescriptor) -> u32 {
+    sd = WdmSecurityDescriptor.empty()
+    STATUS_SUCCESS
+}
+
+pub fn se_delete_access_state(mut _access: u32) {}
+pub fn se_delete_client_security(mut _token_id: u64) {}
+
+pub fn se_delete_object_audit_alarm(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_delete_object_audit_alarm_with_transaction(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_examine_sacl() -> bool { false }
+pub fn se_free_privileges(mut count: u32) { count = 0u32 }
+
+pub fn se_get_cached_signing_level(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_get_linked_token(token_handle: u64) -> Result<u64, u32> {
+    if token_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Err(STATUS_NOT_FOUND)
+}
+
+pub fn se_get_logon_session_token(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_impersonate_client_ex(token_id: u64) -> u32 {
+    if token_id == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn se_locate_process_image_name(pid: u64, mut out_utf16: [u8]) -> Result<u64, u32> {
+    if pid == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if out_utf16.len() < 14u64 {
+        return .Err(STATUS_BUFFER_TOO_SMALL)
+    }
+    let img: [u8; 6] = [83u8, 121u8, 115u8, 116u8, 101u8, 109u8] // "System"
+    for i in 0u64..6u64 {
+        write_u16_le(mut out_utf16, i * 2u64, img[i].to_u16())
+    }
+    write_u16_le(mut out_utf16, 12u64, 0u16)
+    .Ok(12u64)
+}
+
+pub fn se_lock_subject_context(_token_id: u64) {
+}
+
+pub fn se_mark_logon_session_for_termination_notification(logon_luid: u64) -> u32 {
+    if logon_luid == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn se_mark_logon_session_for_termination_notification_ex(luid: u64) -> u32 {
+    se_mark_logon_session_for_termination_notification(luid)
+}
+
+pub fn se_open_object_audit_alarm() {}
+
+pub fn se_open_object_audit_alarm_for_non_ob_object(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_open_object_audit_alarm_with_transaction(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_open_object_for_delete_audit_alarm(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_open_object_for_delete_audit_alarm_with_transaction(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_privilege_check(held_mask: u64, required_mask: u64) -> bool {
+    (held_mask & required_mask) == required_mask
+}
+
+pub fn se_public_default_dacl() -> u32 {
+    0x001F_01FFu32 // GENERIC_ALL / full baseline access mask token
+}
+
+pub fn se_query_authentication_id_token(token_handle: u64) -> Result<u64, u32> {
+    if token_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(0x3E7u64) // SYSTEM_LUID
+}
+
+pub fn se_query_information_token(token_id: u64, info_class: u32) -> u32 {
+    if token_id == 0u64 { return STATUS_INVALID_HANDLE }
+    if info_class == 0u32 { return STATUS_INVALID_INFO_CLASS }
+    STATUS_SUCCESS
+}
+
+pub fn se_query_security_descriptor_info(sd: WdmSecurityDescriptor) -> Result<u16, u32> {
+    if !rtl_valid_security_descriptor(sd) { return .Err(STATUS_INVALID_SECURITY_DESCR) }
+    .Ok(sd.control)
+}
+
+pub fn se_query_server_silo_token(_silo: u64) -> u64 { 0u64 }
+
+pub fn se_query_session_id_token(token_handle: u64) -> Result<u32, u32> {
+    if token_handle == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(0u32)
+}
+
+pub fn se_register_logon_session_terminated_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn se_register_logon_session_terminated_routine_ex(routine_addr: u64) -> u32 {
+    se_register_logon_session_terminated_routine(routine_addr)
+}
+
+pub fn se_release_security_descriptor(mut sd: WdmSecurityDescriptor) {
+    sd = WdmSecurityDescriptor.empty()
+}
+
+pub fn se_release_subject_context(_token_id: u64) {
+}
+
+pub fn se_report_security_event_with_sub_category(category: u32, event_id: u32) -> u32 {
+    let _ = category
+    let _ = event_id
+    STATUS_SUCCESS
+}
+
+pub fn se_security_attribute_present(ctx: u64) -> bool {
+    let _ = ctx
+    false
+}
+
+pub fn se_set_audit_parameter(mut param_slot: u64, value: u64) -> u32 {
+    param_slot = value
+    STATUS_SUCCESS
+}
+
+pub fn se_set_security_attributes_token(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_set_security_attributes_token_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_set_security_descriptor_info(mut sd: WdmSecurityDescriptor, control_bits: u16) -> u32 {
+    if !rtl_valid_security_descriptor(sd) { return STATUS_INVALID_SECURITY_DESCR }
+    sd.control = sd.control | control_bits
+    STATUS_SUCCESS
+}
+
+pub fn se_set_security_descriptor_info_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_set_session_id_token_with_linked(token_handle: u64, _session_id: u32) -> u32 {
+    if token_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn se_should_check_for_access_rights_from_parent(ctx: u64) -> bool {
+    let _ = ctx
+    false
+}
+
+pub fn se_single_privilege_check(held_mask: u64, priv_bit: u64) -> bool {
+    (held_mask & priv_bit) != 0u64
+}
+
+pub fn se_srp_access_check(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn se_token_from_access_information(_info: u64) -> u64 { 0u64 }
+pub fn se_token_impersonation_level(_token_handle: u64) -> u32 { 2u32 } // SecurityImpersonation
+
+pub fn se_token_is_restricted(token_flags: u32) -> bool {
+    (token_flags & 0x10u32) != 0u32
+}
+
+pub fn se_token_object_type() -> u32 {
+    SE_TOKEN_OBJECT_TYPE_TAG
+}
+
+pub fn se_token_type(_token_handle: u64) -> u32 { 1u32 } // TokenPrimary
+
+pub fn se_unlock_subject_context(_token_id: u64) {
+}
+
+pub fn se_unregister_logon_session_terminated_routine(routine_addr: u64) -> u32 {
+    if routine_addr == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn se_unregister_logon_session_terminated_routine_ex(routine_addr: u64) -> u32 {
+    se_unregister_logon_session_terminated_routine(routine_addr)
+}
+
+pub fn se_valid_security_descriptor(sd_buf: [u8], length: u32) -> bool {
+    rtl_valid_relative_security_descriptor(sd_buf, length)
+}
+
+pub fn sk_acquire_push_lock_exclusive(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_exclusive_ex(mut pl, 0u32) }
+
+pub fn sk_allocate_pool(mut pool: WdmPoolTable, num_bytes: u64, tag: u32) -> Result<u64, u32> {
+    ex_allocate_pool2(mut pool, num_bytes, tag, 0u32)
+}
+
+pub fn sk_free_pool(mut pool: WdmPoolTable, addr: u64, tag: u32) -> u32 {
+    ex_free_pool_with_tag(mut pool, addr, tag)
+}
+
+// --- Sk / Tm / Vsl / Whea (9) ---
+pub fn sk_initialize_push_lock(mut pl: WdmPushLock) { ex_initialize_push_lock(mut pl) }
+
+pub fn sk_query_secure_kernel_information(_info_class: u32) -> u32 { STATUS_NOT_SUPPORTED }
+pub fn sk_release_push_lock_exclusive(mut pl: WdmPushLock) { ex_release_push_lock_exclusive_ex(mut pl, 0u32) }
+pub fn tm_commit_complete(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn tm_create_enlistment(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn tm_current_transaction() -> Option<u64> { .None }
+
+pub fn tm_dereference_enlistment_key(tm_obj: u64) -> u32 {
+    if tm_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn tm_enable_callbacks(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn tm_get_transaction_id(tm_obj: u64) -> u32 {
+    if tm_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn tm_is_ktm_commit_coordinator(tm_obj: u64) -> bool {
+    let _ = tm_obj
+    false
+}
+
+pub fn tm_is_transaction_active(tm_obj: u64) -> bool {
+    let _ = tm_obj
+    false
+}
+
+pub fn tm_pre_prepare_complete(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn tm_prepare_complete(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn tm_read_only_enlistment(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn tm_recover_resource_manager(tm_obj: u64) -> u32 {
+    if tm_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn tm_reference_enlistment_key(tm_obj: u64) -> u32 {
+    if tm_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn tm_request_outcome_enlistment(tm_obj: u64) -> u32 {
+    if tm_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn tm_rollback_complete(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn tm_rollback_enlistment(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn tm_transaction_object_type() -> u32 {
+    TM_TRANSACTION_OBJECT_TYPE_TAG
+}
+
+pub fn ttm_notify_device_arrival(tm_obj: u64) -> u32 {
+    if tm_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn ttm_notify_device_departure(tm_obj: u64) -> u32 {
+    if tm_obj == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_NOT_SUPPORTED }
+}
+
+pub fn vsl_create_secure_section() -> u32 { STATUS_NOT_SUPPORTED }
+pub fn vsl_delete_secure_section() -> u32 { STATUS_NOT_SUPPORTED }
+pub fn vsl_exchange_entropy() -> u32 { STATUS_NOT_SUPPORTED }
+
+pub fn vsl_retrieve_mailbox(arg: u64) -> u32 {
+    if arg == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED }
+}
+
+// --- Zw (20) ---
+pub fn zw_adjust_privileges_token(token_handle: u64) -> u32 {
+    if token_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn zw_compare_tokens(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_duplicate_token(src_token: u64, token_type: u32, next_handle: u64) -> Result<u64, u32> {
+    if token_type != 1u32 && token_type != 2u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if src_token == 0u64 {
+        return .Err(STATUS_INVALID_HANDLE)
+    }
+    .Ok(next_handle)
+}
+
+pub fn zw_impersonate_anonymous_token(handle: u64) -> u32 {
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+pub fn zw_open_process_token(proc_handle: u64, next_handle: u64) -> Result<u64, u32> {
+    if proc_handle == 0u64 { .Err(STATUS_INVALID_HANDLE) } else { .Ok(next_handle) }
+}
+
+pub fn zw_open_process_token_ex(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_open_thread_token_ex(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_query_information_token(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+pub fn zw_query_security_attributes_token(handle: u64) -> u32 { if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS } }
+
+pub fn zw_set_information_token(handle: u64, info_class: u32, length: u32) -> u32 {
+    if info_class > 128u32 { return STATUS_INVALID_INFO_CLASS }
+    if length == 0u32 { return STATUS_INFO_LENGTH_MISMATCH }
+    if handle == 0u64 { return STATUS_INVALID_HANDLE }
+    STATUS_NOT_IMPLEMENTED
+}
+
+
+// --- Driver-coverage default STATUS_SUCCESS handlers ---
+
+pub fn mm_get_physical_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_get_virtual_for_physical(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_lock_pagable_section_by_handle(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_map_io_space(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_mdl_page_contents_state(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_prefetch_pages(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_probe_and_lock_process_pages(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_protect_mdl_system_address(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn mm_size_of_mdl(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ob_create_object(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ob_create_object_type(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ob_insert_object(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ob_make_temporary_object(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ob_open_object_by_pointer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ob_reference_object_by_name(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_create_system_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_get_current_thread_teb(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_get_process_image_file_name(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_get_process_session_id_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_get_thread_process(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_get_version(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_impersonate_client(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_lookup_process_by_process_id(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_revert_to_self(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_terminate_system_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ps_update_disk_counters(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn se_capture_security_descriptor(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn se_filter_token(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn se_query_security_attributes_token(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn se_query_security_attributes_token_access_information(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn se_token_is_admin(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_get_secure_pci_device_alternate_function_number_for_vtl0_dma(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_get_secure_pci_device_boot_configuration(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_get_secure_pci_enabled(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn vsl_query_secure_device(_arg: u64) -> u32 { STATUS_SUCCESS }

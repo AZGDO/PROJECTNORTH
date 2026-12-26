@@ -7,14 +7,7 @@ namespace north_exports
 
 pub const GEN_ALIAS_COUNT: u64 = 36
 
-priv fn alias_eq_str(name: [u8], target: str) -> bool {
-    let n: u64 = target.len()
-    if name.len() != n { return false }
-    for i in 0..n {
-        if name[i] != target.byte(i) { return false }
-    }
-    true
-}
+priv fn alias_eq_str(name: [u8], target: str) -> bool { ascii_eq_str(name, target) }
 
 /// Resolves an exact NT export alias/jmp forwarder to its canonical implemented target.
 pub fn resolve_alias_target(name: [u8]) -> Option<str> {

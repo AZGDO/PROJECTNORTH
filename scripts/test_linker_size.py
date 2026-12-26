@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT OR Apache-2.0
+"""Focused unit & PE32+ roundtrip tests for flex_pe_link, build_flex_kernel,
+build_blood_efi, and win11_parallel_probe."""
+
+from __future__ import annotations
+
+import pathlib
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPTS_DIR = pathlib.Path(__file__).resolve().parent
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import build_blood_efi as bbe
+import build_flex_kernel as bfk
+import flex_pe_link as fpl
+import north_toolchain as nt
+import win11_parallel_probe as wpp
+
+REAL_NTOSKRNL = pathlib.Path("/tmp/flex-corpus/ntoskrnl.exe")
+
+
+def _build_synthetic_pe(
+    *,
+    image_base: int,
+    sections: list[tuple[str, int, int, bytes, int]],
+    sec_align: int = 0x1000,
+    file_align: int = 0x1000,
+    exports: dict[str, int] | None = None,
+    relocs: list[tuple[int, int]] | None = None,
+    pdata: list[tuple[int, int, int]] | None = None,
+    include_load_config: bool = False,
+    append_sig: bytes = b"",
+) -> bytes:
+    """Build a minimal valid PE32+ image for linker unit tests."""
+    e_lfanew = 0x80
+    opt_size = 0xF0
+    size_hdrs = 0x1000
+    sec_tbl = e_lfanew + 24 + opt_size
+    buf = bytearray(size_hdrs)
+    buf[0:2] = b"MZ"
+    struct.pack_into("<I", buf, 0x3C, e_lfanew)
+    buf[e_lfanew : e_lfanew + 4] = b"PE\x00\x00"
+    struct.pack_into("<HHIIIHH", buf, e_lfanew + 4, 0x8664, len(sections), 0, 0, 0, opt_size, 0x22)
+    opt = e_lfanew + 24
+    struct.pack_into("<H", buf, opt, 0x20B)
+    struct.pack_into("<Q", buf, opt + 24, image_base)
+    struct.pack_into("<II", buf, opt + 32, sec_align, file_align)
+    struct.pack_into("<H", buf, opt + 68, 1)  # IMAGE_SUBSYSTEM_NATIVE
+    struct.pack_into("<I", buf, opt + 108, 16)
+    struct.pack_into("<I", buf, opt + 60, size_hdrs)
+
+    max_end_va = size_hdrs
+    for idx, (name, va, vsize, data, chars) in enumerate(sections):
+        rptr = fpl.align_up(len(buf), file_align) if data else 0
+        if data:
+            if len(buf) < rptr:
+                buf.extend(b"\x00" * (rptr - len(buf)))
+            padded = data + b"\x00" * (fpl.align_up(len(data), file_align) - len(data))
+            rsize = len(padded)
+            buf.extend(padded)
+        else:
+            rsize = 0
+        eff_vsz = max(vsize, len(data))
+        max_end_va = max(max_end_va, fpl.align_up(va + eff_vsz, sec_align))
+        struct.pack_into(
+            "<8sIIIIIIHHI",
+            buf,
+            sec_tbl + idx * 40,
+            name.encode("ascii")[:8].ljust(8, b"\x00"),
+            eff_vsz, va, rsize, rptr, 0, 0, 0, 0, chars,
+        )
+
+    def _va_to_off(target_va: int) -> int:
+        for name, va, vsize, data, _ in sections:
+            if va <= target_va < va + max(vsize, len(data)):
+                # Find written header
+                for i in range(len(sections)):
+                    so = sec_tbl + i * 40
+                    if buf[so : so + 8].rstrip(b"\x00").decode("ascii") == name:
+                        rp = struct.unpack_from("<I", buf, so + 20)[0]
+                        return rp + (target_va - va)
+        raise AssertionError(f"unmapped VA 0x{target_va:x}")
+
+    if exports:
+        exp_va = sections[-1][1]
+        exp_off = _va_to_off(exp_va)
+        names = sorted(exports)
+        n = len(names)
+        funcs_va = exp_va + 40
+        names_va = funcs_va + n * 4
+        ords_va = names_va + n * 4
+        str_va = ords_va + n * 2
+        struct.pack_into("<IIIII", buf, exp_off + 20, n, n, funcs_va, names_va, ords_va)
+        cur_str_va = str_va
+        for i, nm in enumerate(names):
+            struct.pack_into("<I", buf, _va_to_off(funcs_va) + i * 4, exports[nm])
+            struct.pack_into("<I", buf, _va_to_off(names_va) + i * 4, cur_str_va)
+            struct.pack_into("<H", buf, _va_to_off(ords_va) + i * 2, i)
+            raw_nm = nm.encode("ascii") + b"\x00"
+            so = _va_to_off(cur_str_va)
+            buf[so : so + len(raw_nm)] = raw_nm
+            cur_str_va += len(raw_nm)
+        struct.pack_into("<II", buf, opt + 112 + 0 * 8, exp_va, cur_str_va - exp_va)
+
+    if relocs:
+        rel_bytes = fpl.encode_pe_relocs(relocs)
+        rel_sec_va = next(va for nm, va, _, _, _ in sections if nm == ".reloc")
+        ro = _va_to_off(rel_sec_va)
+        buf[ro : ro + len(rel_bytes)] = rel_bytes
+        struct.pack_into("<II", buf, opt + 112 + 5 * 8, rel_sec_va, len(rel_bytes))
+
+    if pdata:
+        pd_sec_va = next(va for nm, va, _, _, _ in sections if nm == ".pdata")
+        po = _va_to_off(pd_sec_va)
+        for i, (b, e, u) in enumerate(pdata):
+            struct.pack_into("<III", buf, po + i * 12, b, e, u)
+        struct.pack_into("<II", buf, opt + 112 + 3 * 8, pd_sec_va, len(pdata) * 12)
+
+    if include_load_config:
+        rd_va = next(va for nm, va, _, _, _ in sections if nm == ".rdata")
+        lc_off = _va_to_off(rd_va)
+        struct.pack_into("<I", buf, lc_off, 0x100)
+        struct.pack_into("<QQ", buf, lc_off + 0x80, image_base + 0x2000, 1)
+        struct.pack_into("<I", buf, lc_off + 0x90, 0x0000C500)
+        struct.pack_into("<I", buf, lc_off + 0xE0, 0x40)
+        struct.pack_into("<H", buf, lc_off + 0xE4, 2)
+        struct.pack_into("<II", buf, opt + 112 + 10 * 8, rd_va, 0x100)
+
+    if append_sig:
+        sig_off = len(buf)
+        buf.extend(append_sig)
+        struct.pack_into("<II", buf, opt + 112 + 4 * 8, sig_off, len(append_sig))
+
+    struct.pack_into("<I", buf, opt + 56, max_end_va)
+    struct.pack_into("<I", buf, opt + 64, fpl.pe_checksum(buf, opt + 64))
+    return bytes(buf)
+
+
+def _assert_mi_init_nucleus_ok(raw: bytes) -> dict:
+    pe = fpl.parse_pe(raw)
+    assert fpl.pe_checksum(raw, pe["opt"] + 64) == pe["checksum"], "CheckSum mismatch"
+    assert pe["dds"][4] == (0, 0), "SECURITY directory not zeroed"
+    expected_va = pe["secs"][0].va
+    prev_rwx = pe["secs"][0].chars & fpl.RWX_MASK
+    saw_disc = False
+    prev_rptr = 0
+    for s in pe["secs"]:
+        assert s.va == expected_va, f"VA gap/overlap at {s.name}: 0x{s.va:x} != 0x{expected_va:x}"
+        span = max(s.vsize, s.rsize)
+        assert span > 0, f"zero-span section {s.name}"
+        rwx = s.chars & fpl.RWX_MASK
+        if rwx != prev_rwx:
+            assert (s.va & 0x1FFFFF) == 0, f"RWX change at non-2MiB boundary: {s.name} @ 0x{s.va:x}"
+            prev_rwx = rwx
+            saw_disc = False
+        elif (s.va & 0x1FFFFF) == 0:
+            saw_disc = False
+        if s.chars & fpl.IMAGE_SCN_MEM_DISCARDABLE:
+            saw_disc = True
+        else:
+            assert not saw_disc, f"non-discardable after discardable: {s.name} @ 0x{s.va:x}"
+        if s.rsize > 0:
+            assert s.rptr >= prev_rptr, f"non-monotonic file offset at {s.name}: {s.rptr} < {prev_rptr}"
+            prev_rptr = s.rptr + s.rsize
+        expected_va = fpl.align_up(s.va + span, pe["sec_align"])
+    pdata = fpl.parse_pe_pdata(raw, pe)
+    for i in range(1, len(pdata)):
+        assert pdata[i][0] >= pdata[i - 1][1], f"unsorted/overlapping pdata at {i}"
+    return pe
+
+
+class TestLinkerSize(unittest.TestCase):
+    def test_reloc_roundtrip_dedup_and_sort(self) -> None:
+        raw_relocs = [(0x5010, 10), (0x1004, 10), (0x1004, 10), (0x1020, 3), (0x2000, 0), (0x1000, 10)]
+        encoded = fpl.encode_pe_relocs(raw_relocs)
+        # Verify block header size alignment (multiple of 4 bytes).
+        self.assertEqual(len(encoded) % 4, 0)
+        pe_bytes = _build_synthetic_pe(
+            image_base=0x140000000,
+            sections=[(".reloc", 0x1000, 0x1000, bytearray(0x1000), fpl.IMAGE_SCN_MEM_READ)],
+            relocs=raw_relocs,
+        )
+        pe = fpl.parse_pe(pe_bytes)
+        parsed = fpl.parse_pe_relocs(pe_bytes, pe)
+        self.assertEqual(parsed, [(0x1000, 10), (0x1004, 10), (0x1020, 3), (0x5010, 10)])
+
+    def test_synthetic_merge_icf_packing_and_compact_bthnk(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            nt_base = 0x140000000
+            pay_base = 0x140000000
+
+            nt_text = bytearray(0x1000)
+            nt_text[0:16] = b"\xC3" * 16
+            nt_text[0x100:0x110] = b"\x90" * 16
+            nt_text[0x200:0x210] = b"\x90" * 16
+            nt_text[0x300:0x310] = b"\x90" * 16
+            nt_bytes = _build_synthetic_pe(
+                image_base=nt_base,
+                sections=[
+                    (".text", 0x1000, 0x1000, bytes(nt_text), fpl.IMAGE_SCN_CNT_CODE | fpl.IMAGE_SCN_MEM_EXECUTE | fpl.IMAGE_SCN_MEM_READ),
+                    ("Pad0", 0x2000, 0x1FE000, b"", fpl.IMAGE_SCN_CNT_UNINITIALIZED_DATA | fpl.IMAGE_SCN_MEM_EXECUTE | fpl.IMAGE_SCN_MEM_READ),
+                    (".rdata", 0x200000, 0x1000, b"\x00" * 0x1000, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+                    (".pdata", 0x201000, 0x1000, b"\x00" * 0x1000, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+                    (".reloc", 0x202000, 0x1000, b"\x00" * 0x1000, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ | fpl.IMAGE_SCN_MEM_DISCARDABLE),
+                ],
+                relocs=[(0x200080, 10)],
+                pdata=[(0x1000, 0x1010, 0x200100)],
+                include_load_config=True,
+                append_sig=b"FAKESIG!",
+            )
+            nt_path = td_p / "ntos.exe"
+            nt_path.write_bytes(nt_bytes)
+
+            pay_data = bytearray(0x1000)
+            struct.pack_into("<Q", pay_data, 0x0, pay_base)  # g_flex_image_base
+            struct.pack_into("<Q", pay_data, 0x10, pay_base + 0x200000)  # pointer into .text
+            pay_bytes = _build_synthetic_pe(
+                image_base=pay_base,
+                sections=[
+                    (".text", 0x200000, 0x1000, b"\xC3" * 0x1000, fpl.IMAGE_SCN_CNT_CODE | fpl.IMAGE_SCN_MEM_EXECUTE | fpl.IMAGE_SCN_MEM_READ),
+                    (".rdata", 0x400000, 0x1000, b"\x00" * 0x1000, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+                    (".data", 0x600000, 0x1000, bytes(pay_data), fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ | fpl.IMAGE_SCN_MEM_WRITE),
+                    (".pdata", 0x800000, 0x1000, b"\x00" * 0x1000, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+                    (".reloc", 0x801000, 0x1000, b"\x00" * 0x1000, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+                    (".edata", 0x802000, 0x1000, b"\x00" * 0x1000, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+                ],
+                exports={
+                    "g_flex_image_base": 0x600000,
+                    "g_flex_native_trap_count": 0x600020,
+                    "g_flex_native_last_trap_kind": 0x600028,
+                    "g_flex_native_p0_hooks": 0x600030,
+                    "flex_nb_a": 0x200000,
+                    "flex_nb_b": 0x200040,
+                },
+                relocs=[(0x600000, 10), (0x600010, 10)],
+                pdata=[(0x200000, 0x200020, 0x400000), (0x200040, 0x200060, 0x400010)],
+            )
+            pay_path = td_p / "payload.dll"
+            pay_path.write_bytes(pay_bytes)
+
+            # Entries 0x1100 and 0x1200 share target flex_nb_a (preserve_rax=False) -> ICF folds 1 stub!
+            entries = [
+                fpl.ManifestEntry(0x1100, 16, "fn_a1", "flex_nb_a", "flex_nb_a", 1, ""),
+                fpl.ManifestEntry(0x1200, 16, "fn_a2", "flex_nb_a", "flex_nb_a", 1, ""),
+                fpl.ManifestEntry(0x1300, 16, "fn_b", "flex_nb_b", "flex_nb_b", 1, "", preserve_rax=1),
+            ]
+
+            results = {}
+            for label, mode, pack in [
+                ("inline_unpacked", "inline", False),
+                ("inline_packed", "inline", True),
+                ("compact_packed", "compact", True),
+            ]:
+                out_p = td_p / f"{label}.exe"
+                info = fpl.merge_pe_dropin(
+                    base_ntoskrnl=nt_path,
+                    payload_dll=pay_path,
+                    selected_entries=entries,
+                    out_path=out_p,
+                    ltcg_preserve_regs=True,
+                    bthnk_mode=mode,
+                    icf_thunks=True,
+                    pack_bthnk=pack,
+                )
+                raw = out_p.read_bytes()
+                pe = _assert_mi_init_nucleus_ok(raw)
+                self.assertEqual(info["bthnk_unique_stubs"], 2)
+                self.assertEqual(info["bthnk_folded_stubs"], 1)
+                relocs = fpl.parse_pe_relocs(raw, pe)
+                self.assertIn((info["g_flex_image_base_rva"], 10), set(relocs))
+                self.assertFalse(any(r == 0x200080 for r, _ in relocs))
+                # Verify both ICF-folded E9 sites point to the exact same .bthnk stub RVA.
+                t1 = 0x1100 + 5 + struct.unpack_from("<i", raw, fpl.rva_to_off(pe["secs"], 0x1101, len(raw)))[0]
+                t2 = 0x1200 + 5 + struct.unpack_from("<i", raw, fpl.rva_to_off(pe["secs"], 0x1201, len(raw)))[0]
+                self.assertEqual(t1, t2)
+                # Verify symbolizer resolves both .bthnk and .btext cleanly.
+                sym = wpp._build_symbolizer(nt_path, pay_path, out_p, entries, ltcg_preserve_regs=True)
+                self.assertIn("flex_nb_a", sym(t1) or "")
+                self.assertIn("flex_nb_a", sym(info["btext_rva"]) or "")
+                results[label] = (info, out_p, pe)
+
+            # Packing eliminates 2 x 2 MiB RWX regions (4 MiB virtual VA here!).
+            self.assertLess(
+                results["inline_packed"][0]["size_of_image"],
+                results["inline_unpacked"][0]["size_of_image"],
+            )
+            self.assertTrue(results["inline_packed"][0]["bthnk_packed_in_btext_gap"])
+            self.assertTrue(results["compact_packed"][0]["bthnk_packed_in_btext_gap"])
+
+            # Verify compact stub encoding math and UNWIND_INFO v1 sizes.
+            c_info, c_path, c_pe = results["compact_packed"]
+            c_raw = c_path.read_bytes()
+            bmeta_sec = next(s for s in c_pe["secs"] if s.name == ".bmeta")
+            self.assertEqual(bmeta_sec.vsize, fpl.BMETA_COMPACT_SIZE)
+            bthnk_sec = next(s for s in c_pe["secs"] if s.name == ".bthnk")
+            self.assertEqual(bthnk_sec.vsize, 103 + 105 + 2 * 10)
+            # First compact stub must decode to flex_nb_a RVA.
+            stub0_off = bthnk_sec.rptr + 103 + 105
+            self.assertEqual(c_raw[stub0_off], 0x68)
+            delta32 = struct.unpack_from("<i", c_raw, stub0_off + 1)[0]
+            self.assertEqual(bthnk_sec.va + delta32, c_info["btext_rva"])
+
+    def test_nrdt_safe_trailing_zero_trim(self) -> None:
+        if not REAL_NTOSKRNL.is_file():
+            self.skipTest(f"{REAL_NTOSKRNL} not present")
+        with tempfile.TemporaryDirectory() as td:
+            raw_p = pathlib.Path(td) / "raw.bin"
+            trim_p = pathlib.Path(td) / "trim.bin"
+            n1, s1 = bfk.emit_nrdt_bundle(
+                REAL_NTOSKRNL, raw_p, bfk.DEFAULT_BASE,
+                sections=bfk.FULL_BOOT_RDATA_SECTIONS, include_pe_header=True,
+                trim_trailing_zeros=False,
+            )
+            n2, s2 = bfk.emit_nrdt_bundle(
+                REAL_NTOSKRNL, trim_p, bfk.DEFAULT_BASE,
+                sections=bfk.FULL_BOOT_RDATA_SECTIONS, include_pe_header=True,
+                trim_trailing_zeros=True,
+            )
+            self.assertEqual(n1, n2)
+            self.assertLessEqual(s2, s1)
+            blob = trim_p.read_bytes()
+            magic, count = struct.unpack_from("<II", blob, 0)
+            self.assertEqual(magic, 0x5444524E)
+            self.assertEqual(count, n2)
+
+    def test_ir_blob_hardlink_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cache = pathlib.Path(td) / "cache"
+            d1 = cache / "k1"
+            d2 = cache / "k2"
+            d1.mkdir(parents=True)
+            d2.mkdir(parents=True)
+            payload = b"define void @f() { ret void }\n"
+            import hashlib
+            h = hashlib.sha256(payload).hexdigest()
+            f1 = d1 / "a.ll"
+            f2 = d2 / "b.ll"
+            f1.write_bytes(payload)
+            f2.write_bytes(payload)
+            bbe._dedup_cache_file(f1, h, cache)
+            bbe._dedup_cache_file(f2, h, cache)
+            self.assertEqual(f1.stat().st_ino, f2.stat().st_ino)
+            man_p = d1 / "manifest.json"
+            import json
+            man_p.write_text(json.dumps({
+                "version": "v_test",
+                "kept_files": [{"name": "a.ll", "size": len(payload), "sha256": h}],
+            }))
+            loaded = bbe._load_ir_cache_manifest(man_p, d1, "v_test")
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded[0], [f1])
+
+    def test_real_ntoskrnl_clang_lld_roundtrip(self) -> None:
+        if not REAL_NTOSKRNL.is_file():
+            self.skipTest(f"{REAL_NTOSKRNL} not present")
+        if not (nt.find_clang() and nt.find_lld_link() and nt.find_llvm_readobj()):
+            self.skipTest("clang/lld-link/llvm-readobj unavailable")
+        with tempfile.TemporaryDirectory() as td:
+            td_p = pathlib.Path(td)
+            manifest = td_p / "fear_native_manifest.tsv"
+            nt_raw = REAL_NTOSKRNL.read_bytes()
+            nt_pe = fpl.parse_pe(nt_raw)
+            nt_exports = fpl.parse_pe_exports(nt_raw, nt_pe)
+            # Pick a clean leaf export whose first 5 bytes have no reloc or DVRT overlap.
+            rel_bytes: set[int] = set()
+            for rva, rt in fpl.parse_pe_relocs(nt_raw, nt_pe):
+                rel_bytes.update(range(rva, rva + (8 if rt == 10 else 4)))
+            dvrt_bytes = fpl.parse_pe_dvrt_bytes(nt_raw, nt_pe)
+            picked_rva = None
+            picked_name = None
+            for nm in ("RtlCopyMemory", "KeGetCurrentIrql", "RtlComputeCrc32", "RtlUpperChar"):
+                rva = nt_exports.get(nm)
+                if rva and not any(b in rel_bytes or b in dvrt_bytes for b in range(rva, rva + 5)):
+                    picked_rva, picked_name = rva, nm
+                    break
+            self.assertIsNotNone(picked_rva)
+            assert picked_rva is not None and picked_name is not None
+            extra_c = td_p / "stub_fn.c"
+            extra_c.write_text(f"unsigned long long flex_nb_test(void) {{ return 0ULL; }}\n")
+            manifest.write_text(
+                "rva\tsize\tname\texport_sym\tnative_sym\tsafe\treason\n"
+                f"0x{picked_rva:x}\t16\t{picked_name}\tflex_nb_test\tflex_nb_test\t1\t\n"
+            )
+            pay_dll, _, _ = fpl.build_payload_dll(
+                flex_native_dir=None,
+                rt_dir=fpl.DEFAULT_RT_DIR,
+                extra_c_sources=[extra_c],
+                export_syms=["flex_nb_test"],
+                build_dir=td_p / "build",
+                cache_dir=td_p / "cache",
+                opt="s",
+                flex_opt="z",
+                workers=2,
+            )
+            entries = fpl.parse_native_manifest(manifest)
+            out_unpacked = td_p / "unpacked.exe"
+            out_compact = td_p / "compact.exe"
+            info_u = fpl.merge_pe_dropin(
+                base_ntoskrnl=REAL_NTOSKRNL,
+                payload_dll=pay_dll,
+                selected_entries=entries,
+                out_path=out_unpacked,
+                bpdata_option2=True,
+                ltcg_preserve_regs=True,
+                bthnk_mode="inline",
+                pack_bthnk=False,
+            )
+            info_c = fpl.merge_pe_dropin(
+                base_ntoskrnl=REAL_NTOSKRNL,
+                payload_dll=pay_dll,
+                selected_entries=entries,
+                out_path=out_compact,
+                bpdata_option2=True,
+                ltcg_preserve_regs=True,
+                bthnk_mode="compact",
+                pack_bthnk=True,
+            )
+            fpl.validate_dropin_pe(out_unpacked, info_u, base_ntoskrnl=REAL_NTOSKRNL)
+            fpl.validate_dropin_pe(out_compact, info_c, base_ntoskrnl=REAL_NTOSKRNL)
+            self.assertTrue(info_c["bthnk_packed_in_btext_gap"])
+            self.assertLess(info_c["size_of_image"], info_u["size_of_image"])
+
+    def test_cli_help_compatibility(self) -> None:
+        checks = {
+            "flex_pe_link.py": [
+                "--base-ntoskrnl", "--flex-native-dir", "--bpdata-option2", "--ltcg-preserve-regs",
+                "--link-all-safe", "--blood-range", "--bthnk-mode", "--no-icf-thunks",
+                "--no-pack-bthnk", "--size-opt", "--no-force-boot-export",
+            ],
+            "build_flex_kernel.py": [
+                "--profile", "--rdata-tier", "--skip-flex-export", "--size-opt", "--strip-nrdt-zeros",
+            ],
+            "build_blood_efi.py": [
+                "--flex-kernel-dir", "--fast", "--size-opt", "--opt", "--flex-opt", "--full-disasm",
+            ],
+        }
+        for script, flags in checks.items():
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPTS_DIR / script), "--help"],
+                capture_output=True, text=True, check=True,
+            )
+            for flag in flags:
+                self.assertIn(flag, proc.stdout, f"{script} missing CLI flag {flag}")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

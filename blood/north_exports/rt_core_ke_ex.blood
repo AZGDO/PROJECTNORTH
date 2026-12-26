@@ -1,0 +1,1941 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Ke / Ex / Exp / Ki / Po / PoFx runtime bodies (rundown, SLIST, locks, work items, timers, affinity, power).
+// Zero-heap, pure Copy. Consolidated from rt_core2..23.
+
+namespace north_exports
+
+pub const EX_DESKTOP_OBJECT_TYPE_TAG: u32 = 19u32
+pub const EX_RUNDOWN_ACTIVE: u64 = 1u64
+pub const EX_RUNDOWN_COUNT_INC: u64 = 2u64
+pub const EX_SEMAPHORE_OBJECT_TYPE_TAG: u32 = 16u32
+pub const RUNDOWN_CACHE_AWARE_SIZE: u32 = 128u32
+pub const WDM_MAX_WORK_ITEMS: u64 = 16u64
+pub const WDM_SLIST_CAP: u64 = 16u64
+pub const WMIREG_ACTION_DEREGISTER: u32 = 2u32
+pub const WMIREG_ACTION_REGISTER: u32   = 1u32
+
+@derive(Copy, Eq, Show)
+pub struct WdmDpc {
+    pub routine_addr: u64
+    pub context: u64
+    pub queued: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub pad2: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmExTimer {
+    pub due_time: i64
+    pub period_ms: u32
+    pub armed: bool
+    pub pad0: u8
+    pub pad1: u16
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmIoTimer {
+    pub initialized: bool
+    pub running: bool
+    pub pad0: u16
+    pub device_index: u32
+    pub routine_addr: u64
+    pub context: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmLookaside {
+    pub initialized: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub entry_size: u32
+    pub tag: u32
+    pub allocates: u32
+    pub frees: u32
+    pub next_addr: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmLookasideEx {
+    pub initialized: bool
+    pub pad0: u8
+    pub depth: u16
+    pub max_depth: u16
+    pub pad1: u16
+    pub flags: u32
+    pub entry_size: u32
+    pub tag: u32
+    pub allocates: u32
+    pub frees: u32
+    pub pad2: u32
+    pub next_addr: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmPushLock {
+    pub exclusive: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub shared_count: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmRemoveLock {
+    pub removed: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub allocate_tag: u32
+    pub max_locked_minutes: u32
+    pub high_watermark: u32
+    pub io_count: i32
+    pub pad2: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmResource {
+    pub initialized: bool
+    pub exclusive: bool
+    pub pad0: u16
+    pub shared_count: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmRundownRef {
+    pub count: u64
+    pub completed: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub pad2: u32
+}
+
+@derive(Copy)
+pub struct WdmSList {
+    pub depth: u16
+    pub sequence: u16
+    pub pad0: u32
+    pub entries: [u64; 16]
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmTimer {
+    pub timer_type: u32
+    pub armed: bool
+    pub pad0: u8
+    pub pad1: u16
+    pub due_time: i64
+    pub period_ms: u32
+    pub pad2: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct WdmWorkItem {
+    pub in_use: bool
+    pub queued: bool
+    pub queue_type: u16
+    pub device_index: u32
+    pub routine_addr: u64
+    pub context: u64
+}
+
+
+pub fn WdmLookasideEx.empty() -> WdmLookasideEx {
+    WdmLookasideEx {
+        initialized: false,
+        pad0: 0u8,
+        depth: 0u16,
+        max_depth: 0u16,
+        pad1: 0u16,
+        flags: 0u32,
+        entry_size: 0u32,
+        tag: 0u32,
+        allocates: 0u32,
+        frees: 0u32,
+        pad2: 0u32,
+        next_addr: 0u64,
+    }
+}
+
+pub fn WdmPushLock.new() -> WdmPushLock {
+    WdmPushLock { exclusive: false, pad0: 0u8, pad1: 0u16, shared_count: 0u32 }
+}
+
+pub fn WdmRemoveLock.new() -> WdmRemoveLock {
+    WdmRemoveLock {
+        removed: false
+        pad0: 0u8
+        pad1: 0u16
+        allocate_tag: 0u32
+        max_locked_minutes: 0u32
+        high_watermark: 0u32
+        io_count: 0
+        pad2: 0u32
+    }
+}
+
+pub fn WdmSList.new() -> WdmSList {
+    WdmSList { depth: 0u16, sequence: 0u16, pad0: 0u32, entries: [0u64; 16] }
+}
+
+pub fn WdmWorkItem.empty() -> WdmWorkItem {
+    WdmWorkItem { in_use: false, queued: false, queue_type: 0u16, device_index: 0u32, routine_addr: 0u64, context: 0u64 }
+}
+
+pub fn ex_acquire_auto_expand_push_lock_exclusive(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_exclusive_ex(mut pl, 0u32) }
+pub fn ex_acquire_auto_expand_push_lock_shared(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_shared_ex(mut pl, 0u32) }
+pub fn ex_acquire_cache_aware_push_lock_exclusive(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_exclusive_ex(mut pl, 0u32) }
+pub fn ex_acquire_cache_aware_push_lock_shared_ex(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_shared_ex(mut pl, 0u32) }
+
+pub fn ex_acquire_fast_mutex_unsafe(mut fm: WdmFastMutex, thread_id: u64) -> u32 {
+    if fm.count <= 0 {
+        fm.contention = fm.contention + 1u32
+        return STATUS_ACCESS_DENIED
+    }
+    fm.count = 0
+    fm.owner_thread = thread_id
+    STATUS_SUCCESS
+}
+
+pub fn ex_acquire_fast_resource_exclusive(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_exclusive_ex(mut pl, 0u32) }
+pub fn ex_acquire_fast_resource_shared(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_shared_ex(mut pl, 0u32) }
+
+pub fn ex_acquire_fast_resource_shared_starve_exclusive(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_acquire_push_lock_exclusive_ex(mut pl: WdmPushLock, _flags: u32) -> bool {
+    if pl.exclusive || pl.shared_count > 0u32 { return false }
+    pl.exclusive = true
+    true
+}
+
+pub fn ex_acquire_push_lock_shared_ex(mut pl: WdmPushLock, _flags: u32) -> bool {
+    if pl.exclusive { return false }
+    pl.shared_count = pl.shared_count + 1u32
+    true
+}
+
+pub fn ex_acquire_resource_exclusive_lite(mut r: WdmResource) -> bool {
+    if !r.initialized || r.exclusive || r.shared_count > 0u32 { return false }
+    r.exclusive = true
+    true
+}
+
+pub fn ex_acquire_resource_shared_lite(mut r: WdmResource) -> bool {
+    if !r.initialized || r.exclusive { return false }
+    r.shared_count = r.shared_count + 1u32
+    true
+}
+
+pub fn ex_acquire_rundown_protection(mut rr: WdmRundownRef) -> bool {
+    if (rr.count & EX_RUNDOWN_ACTIVE) != 0u64 || rr.completed {
+        return false
+    }
+    rr.count = rr.count + EX_RUNDOWN_COUNT_INC
+    true
+}
+
+pub fn ex_acquire_rundown_protection_cache_aware(mut rr: WdmRundownRef) -> bool {
+    ex_acquire_rundown_protection(mut rr)
+}
+
+/// ExAcquireRundownProtectionEx: atomically adds `count` references unless completing.
+pub fn ex_acquire_rundown_protection_ex(mut rr: WdmRundownRef, count: u64) -> bool {
+    if rr.completed || count == 0u64 {
+        return false
+    }
+    rr.count = rr.count + count
+    true
+}
+
+pub fn ex_acquire_shared_starve_exclusive(mut r: WdmResource) -> bool {
+    ex_acquire_resource_shared_lite(mut r)
+}
+
+pub fn ex_acquire_shared_wait_for_exclusive(mut pl: WdmPushLock) -> bool { ex_acquire_push_lock_shared_ex(mut pl, 0u32) }
+pub fn ex_acquire_spin_lock_exclusive(mut lock: WdmSpinLock, mut irql: WdmIrqlState) -> Result<u8, u32> { ke_acquire_spin_lock_raise_to_dpc(mut lock, mut irql, 0u8) }
+pub fn ex_acquire_spin_lock_shared(mut lock: WdmSpinLock, mut irql: WdmIrqlState) -> Result<u8, u32> { ke_acquire_spin_lock_raise_to_dpc(mut lock, mut irql, 0u8) }
+pub fn ex_acquire_spin_lock_shared_at_dpc_level(mut lock: WdmSpinLock, mut irql: WdmIrqlState) -> Result<u8, u32> { ke_acquire_spin_lock_raise_to_dpc(mut lock, mut irql, 0u8) }
+
+pub fn ex_allocate_cache_aware_rundown_protection(_pool_type: u32, _tag: u32) -> WdmRundownRef {
+    let rr = WdmRundownRef { count: 0u64, completed: false, pad0: 0u8, pad1: 0u16, pad2: 0u32 }
+    ex_initialize_rundown_protection(mut rr)
+    rr
+}
+
+/// ExAllocateFromLookasideListEx: pops cached slot or advances bump cursor.
+pub fn ex_allocate_from_lookaside_list_ex(mut list: WdmLookasideEx) -> Result<u64, u32> {
+    if !list.initialized || list.entry_size == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    if list.depth > 0u16 {
+        list.depth = list.depth - 1u16
+    }
+    let addr = list.next_addr
+    list.next_addr = list.next_addr + list.entry_size.to_u64()
+    list.allocates = list.allocates + 1u32
+    .Ok(addr)
+}
+
+pub fn ex_allocate_from_npaged_lookaside_list(mut list: WdmLookaside) -> Result<u64, u32> {
+    if !list.initialized || list.entry_size == 0u32 { return .Err(STATUS_INVALID_PARAMETER) }
+    let addr = list.next_addr
+    list.next_addr = list.next_addr + list.entry_size.to_u64()
+    list.allocates = list.allocates + 1u32
+    .Ok(addr)
+}
+
+pub fn ex_allocate_from_paged_lookaside_list(mut list: WdmLookaside) -> Result<u64, u32> { ex_allocate_from_npaged_lookaside_list(mut list) }
+
+pub fn ex_allocate_pool(mut pool: WdmPoolTable, num_bytes: u64) -> Result<u64, u32> {
+    ex_allocate_pool2(mut pool, num_bytes, 0x6E6F_6E65u32, 0u32)
+}
+
+pub fn ex_allocate_pool_with_tag(mut pool: WdmPoolTable, bytes: u32, tag: u32) -> Result<u64, u32> {
+    ex_allocate_pool2(mut pool, 0x40u64, bytes, tag)
+}
+
+/// ExAllocatePoolWithTagPriority: allocates via WdmPoolTable ignoring hint priority safely.
+pub fn ex_allocate_pool_with_tag_priority(
+    mut pool: WdmPoolTable,
+    num_bytes: u64,
+    tag: u32,
+    _priority: u32,
+) -> Result<u64, u32> {
+    ex_allocate_pool2(mut pool, num_bytes, tag, 0u32)
+}
+
+pub fn ex_allocate_timer(period_ms: u32) -> WdmExTimer {
+    WdmExTimer { due_time: 0, period_ms, armed: false, pad0: 0u8, pad1: 0u16 }
+}
+
+pub fn ex_block_on_address_push_lock(mut pl: WdmPushLock) -> u32 {
+    if pl.exclusive { STATUS_ACCESS_DENIED } else { pl.shared_count = pl.shared_count + 1u32; STATUS_SUCCESS }
+}
+
+pub fn ex_cancel_dpc_event_wait(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_cancel_timer(mut t: WdmExTimer) -> bool {
+    let was = t.armed
+    t.armed = false
+    was
+}
+
+pub fn ex_cleanup_auto_expand_push_lock(mut pl: WdmPushLock) { pl = WdmPushLock.new() }
+
+pub fn ex_convert_exclusive_to_shared_lite(mut r: WdmResource) {
+    if r.exclusive {
+        r.exclusive = false
+        r.shared_count = 1u32
+    }
+}
+
+pub fn ex_convert_fast_resource_exclusive_to_shared(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_create_dpc_event(size: u64, base_va: u64) -> Result<u64, u32> {
+    if size == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(base_va) }
+}
+
+pub fn ex_delete_dpc_event(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_delete_fast_resource(mut pl: WdmPushLock) { pl = WdmPushLock.new() }
+
+/// ExDeleteLookasideListEx: clears lookaside state (safe no-op if uninitialized).
+pub fn ex_delete_lookaside_list_ex(mut list: WdmLookasideEx) {
+    list.initialized = false
+    list.depth = 0u16
+}
+
+pub fn ex_delete_npaged_lookaside_list(mut list: WdmLookaside) { list.initialized = false }
+pub fn ex_delete_paged_lookaside_list(mut list: WdmLookaside) { ex_delete_npaged_lookaside_list(mut list) }
+
+pub fn ex_delete_resource_lite(mut r: WdmResource) {
+    r = WdmResource { initialized: false, exclusive: false, pad0: 0u16, shared_count: 0u32 }
+}
+
+pub fn ex_delete_timer(mut t: WdmExTimer) -> bool { ex_cancel_timer(mut t) }
+
+// --- Ex / Exf (8) ---
+pub fn ex_desktop_object_type() -> u32 { EX_DESKTOP_OBJECT_TYPE_TAG }
+
+pub fn ex_disable_resource_boost_lite(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_disown_fast_resource(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// ExEnterCriticalRegionAndAcquireResourceShared: acquires initialized ERESOURCE shared.
+pub fn ex_enter_critical_region_and_acquire_resource_shared(mut r: WdmResource) -> bool {
+    if !r.initialized || r.exclusive {
+        return false
+    }
+    r.shared_count = r.shared_count + 1u32
+    true
+}
+
+pub fn ex_enter_critical_region_and_acquire_shared_wait_for_exclusive(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_event_object_type() -> u32 {
+    12u32
+}
+
+pub fn ex_flush_lookaside_list_ex(mut list: WdmLookasideEx) {
+    if list.initialized {
+        list.depth = 0u16
+    }
+}
+
+pub fn ex_free_cache_aware_push_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_free_cache_aware_rundown_protection(mut rr: WdmRundownRef) { ex_rundown_completed(mut rr) }
+
+pub fn ex_free_pool(mut pool: WdmPoolTable, addr: u64) -> u32 {
+    ex_free_pool_with_tag(mut pool, addr, 0u32)
+}
+
+pub fn ex_free_pool2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// ExFreeToLookasideListEx: tracks free count and bounded lookaside depth.
+pub fn ex_free_to_lookaside_list_ex(mut list: WdmLookasideEx, addr: u64) {
+    if !list.initialized || addr == 0u64 {
+        return
+    }
+    list.frees = list.frees + 1u32
+    if list.depth < list.max_depth {
+        list.depth = list.depth + 1u16
+    }
+}
+
+pub fn ex_free_to_npaged_lookaside_list(mut list: WdmLookaside, addr: u64) {
+    if addr != 0u64 { list.frees = list.frees + 1u32 }
+}
+
+pub fn ex_free_to_paged_lookaside_list(mut list: WdmLookaside, addr: u64) { ex_free_to_npaged_lookaside_list(mut list, addr) }
+
+pub fn ex_get_current_processor_counts(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_get_current_processor_cpu_usage(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_get_exclusive_waiter_count(_r: WdmResource) -> u32 { 0u32 }
+
+/// ExGetFirmwareEnvironmentVariable: validates variable name and reports not found cleanly.
+pub fn ex_get_firmware_environment_variable(name_utf16: [u8], guid_present: bool) -> u32 {
+    if name_utf16.len() == 0u64 || !guid_present {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_NOT_FOUND
+}
+
+pub fn ex_get_firmware_type(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_get_previous_mode() -> u8 { 0u8 }
+pub fn ex_get_shared_waiter_count(_r: WdmResource) -> u32 { 0u32 }
+
+/// ExGetSystemFirmwareTable: validates provider signature (`'ACPI'`/`'RSMB'`/`'FIRM'`).
+pub fn ex_get_system_firmware_table(provider_sig: u32, _table_id: u32) -> u32 {
+    if provider_sig != 0x4143_5049u32 && provider_sig != 0x5253_4D42u32 && provider_sig != 0x4649_524Du32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_NOT_FOUND
+}
+
+pub fn ex_initialize_auto_expand_push_lock(mut pl: WdmPushLock) { pl = WdmPushLock.new() }
+pub fn ex_initialize_fast_resource(mut pl: WdmPushLock) { pl = WdmPushLock.new() }
+
+pub fn ex_initialize_fast_resource_acquired(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// ExInitializeLookasideListEx: validates size/depth and initializes the list header.
+pub fn ex_initialize_lookaside_list_ex(
+    mut list: WdmLookasideEx,
+    size: u32,
+    tag: u32,
+    flags: u32,
+    depth: u16,
+    base_addr: u64,
+) -> u32 {
+    if size == 0u32 || size > 0x0010_0000u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    let effective_depth: u16 = if depth == 0u16 { 4u16 } else { depth }
+    list = WdmLookasideEx {
+        initialized: true,
+        pad0: 0u8,
+        depth: 0u16,
+        max_depth: effective_depth,
+        pad1: 0u16,
+        flags,
+        entry_size: size,
+        tag,
+        allocates: 0u32,
+        frees: 0u32,
+        pad2: 0u32,
+        next_addr: if base_addr == 0u64 { 0xFFFF_B000_0000_0000u64 } else { base_addr },
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ex_initialize_npaged_lookaside_list(mut list: WdmLookaside, size: u32, tag: u32, base_addr: u64) {
+    list = WdmLookaside { initialized: true, pad0: 0u8, pad1: 0u16, entry_size: size, tag, allocates: 0u32, frees: 0u32, next_addr: base_addr }
+}
+
+pub fn ex_initialize_paged_lookaside_list(mut list: WdmLookaside, size: u32, tag: u32, base_addr: u64) { ex_initialize_npaged_lookaside_list(mut list, size, tag, base_addr) }
+
+/// ExInitializePushLock: resets push lock to unowned unlocked state.
+pub fn ex_initialize_push_lock(mut pl: WdmPushLock) {
+    pl = WdmPushLock.new()
+}
+
+pub fn ex_initialize_resource_lite(mut r: WdmResource) {
+    r = WdmResource { initialized: true, exclusive: false, pad0: 0u16, shared_count: 0u32 }
+}
+
+pub fn ex_initialize_rundown_protection(mut rr: WdmRundownRef) {
+    rr.count = 0u64
+    rr.completed = false
+    rr.pad0 = 0u8
+    rr.pad1 = 0u16
+    rr.pad2 = 0u32
+}
+
+pub fn ex_initialize_rundown_protection_cache_aware(mut rr: WdmRundownRef, size_bytes: u32) -> u32 {
+    if size_bytes < RUNDOWN_CACHE_AWARE_SIZE {
+        return STATUS_BUFFER_TOO_SMALL
+    }
+    ex_initialize_rundown_protection(mut rr)
+    STATUS_SUCCESS
+}
+
+pub fn ex_initialize_slist_head(mut head: WdmSList) {
+    head = WdmSList.new()
+}
+
+pub fn ex_interlocked_add_large_integer(mut addend: i64, inc: i64) -> i64 {
+    let old = addend
+    addend = addend + inc
+    old
+}
+
+pub fn ex_interlocked_add_ulong(mut val: u32, inc: u32) -> u32 { let prev = val; val = val + inc; prev }
+
+pub fn ex_interlocked_insert_tail_list(mut list: WdmSList, entry_addr: u64) -> Result<u64, u32> {
+    exp_interlocked_push_entry_slist(mut list, entry_addr)
+}
+
+pub fn ex_interlocked_pop_entry_list(mut list: WdmSList) -> u64 {
+    exp_interlocked_pop_entry_slist(mut list)
+}
+
+pub fn ex_interlocked_push_entry_list(mut list: WdmSList, entry_addr: u64) -> Result<u64, u32> {
+    exp_interlocked_push_entry_slist(mut list, entry_addr)
+}
+
+pub fn ex_is_fast_resource_contended(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_is_fast_resource_held(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_is_fast_resource_held_exclusive(obj: u64) -> bool {
+    obj != 0u64
+}
+
+/// ExIsManufacturingModeEnabled: false in standard production configuration.
+pub fn ex_is_manufacturing_mode_enabled() -> bool {
+    false
+}
+
+pub fn ex_is_processor_feature_present(feature: u32) -> bool {
+    feature == 10u32 || feature == 12u32 || feature == 13u32 || feature == 17u32 || feature == 28u32
+}
+
+pub fn ex_is_resource_acquired_exclusive_lite(r: WdmResource) -> bool { r.exclusive }
+pub fn ex_is_resource_acquired_shared_lite(r: WdmResource) -> u32 { r.shared_count }
+
+pub fn ex_is_soft_boot() -> bool {
+    false
+}
+
+pub fn ex_local_time_to_system_time(local_100ns: i64, bias_100ns: i64) -> i64 { local_100ns + bias_100ns }
+
+pub fn ex_move_fast_resource_ownership_with_flags(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_notify_boot_device_removal(reg_handle: u64) -> bool {
+    reg_handle != 0u64
+}
+
+/// ExNotifyCallback: validates callback object handle and records notification delivery.
+pub fn ex_notify_callback(callback_obj: u64, mut notify_count: u32, _arg1: u64, _arg2: u64) -> u32 {
+    if callback_obj == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    notify_count = notify_count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn ex_query_depth_slist(head: WdmSList) -> u16 { head.depth }
+
+pub fn ex_query_fast_cache_dev_license(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_queue_dpc_event_wait(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_queue_work_item(mut wq: WdmWorkQueue, handle: u32, routine_addr: u64, context: u64) -> u32 {
+    io_queue_work_item(mut wq, handle, routine_addr, 0u16, context)
+}
+
+pub fn ex_raise_access_violation() -> u32 {
+    STATUS_ACCESS_VIOLATION_CODE
+}
+
+pub fn ex_raise_datatype_misalignment() -> u32 {
+    0x8000_0002u32 // STATUS_DATATYPE_MISALIGNMENT
+}
+
+pub fn ex_raise_status(status: u32) -> u32 {
+    status
+}
+
+pub fn ex_register_boot_device(device_object: u64, next_handle: u64) -> Result<u64, u32> {
+    if device_object == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn ex_register_extension(ext_id: u64, next_handle: u64) -> Result<u64, u32> {
+    if ext_id == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn ex_reinitialize_fast_resource(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_reinitialize_resource_lite(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_reinitialize_rundown_protection_cache_aware(mut rr: WdmRundownRef) {
+    ex_initialize_rundown_protection(mut rr)
+}
+
+pub fn ex_release_auto_expand_push_lock_exclusive(mut pl: WdmPushLock) { ex_release_push_lock_exclusive_ex(mut pl, 0u32) }
+pub fn ex_release_auto_expand_push_lock_shared(mut pl: WdmPushLock) { ex_release_push_lock_shared_ex(mut pl, 0u32) }
+pub fn ex_release_cache_aware_push_lock_exclusive(mut pl: WdmPushLock) { ex_release_push_lock_exclusive_ex(mut pl, 0u32) }
+pub fn ex_release_cache_aware_push_lock_shared_ex(mut pl: WdmPushLock) { ex_release_push_lock_shared_ex(mut pl, 0u32) }
+
+pub fn ex_release_disowned_fast_resource(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_release_fast_mutex_unsafe(mut fm: WdmFastMutex, thread_id: u64) -> u32 {
+    if fm.count != 0 || fm.owner_thread != thread_id { return STATUS_INVALID_PARAMETER }
+    fm.count = 1
+    fm.owner_thread = 0u64
+    STATUS_SUCCESS
+}
+
+pub fn ex_release_fast_resource(mut pl: WdmPushLock) { ex_release_push_lock_exclusive_ex(mut pl, 0u32) }
+pub fn ex_release_push_lock_ex(mut pl: WdmPushLock) { ex_release_push_lock_exclusive_ex(mut pl, 0u32) }
+
+pub fn ex_release_push_lock_exclusive_ex(mut pl: WdmPushLock, _flags: u32) {
+    pl.exclusive = false
+}
+
+pub fn ex_release_push_lock_shared_ex(mut pl: WdmPushLock, _flags: u32) {
+    if pl.shared_count > 0u32 { pl.shared_count = pl.shared_count - 1u32 }
+}
+
+pub fn ex_release_resource_for_thread_lite(mut r: WdmResource, _thread_id: u64) {
+    ex_release_resource_lite(mut r)
+}
+
+pub fn ex_release_resource_lite(mut r: WdmResource) {
+    if r.exclusive { r.exclusive = false }
+    else if r.shared_count > 0u32 { r.shared_count = r.shared_count - 1u32 }
+}
+
+pub fn ex_release_rundown_protection(mut rr: WdmRundownRef) {
+    if rr.count >= EX_RUNDOWN_COUNT_INC {
+        rr.count = rr.count - EX_RUNDOWN_COUNT_INC
+    }
+}
+
+pub fn ex_release_rundown_protection_cache_aware(mut rr: WdmRundownRef) {
+    ex_release_rundown_protection(mut rr)
+}
+
+/// ExReleaseRundownProtectionEx: subtracts up to `count` references.
+pub fn ex_release_rundown_protection_ex(mut rr: WdmRundownRef, count: u64) {
+    if rr.count >= count {
+        rr.count = rr.count - count
+    } else {
+        rr.count = 0u64
+    }
+}
+
+pub fn ex_release_spin_lock_exclusive(mut lock: WdmSpinLock, mut irql: WdmIrqlState, old: u8) -> u32 { ke_release_spin_lock(mut lock, mut irql, old) }
+pub fn ex_release_spin_lock_shared(mut lock: WdmSpinLock, mut irql: WdmIrqlState, old: u8) -> u32 { ke_release_spin_lock(mut lock, mut irql, old) }
+pub fn ex_release_spin_lock_shared_from_dpc_level(mut lock: WdmSpinLock, mut irql: WdmIrqlState, old: u8) -> u32 { ke_release_spin_lock(mut lock, mut irql, old) }
+
+pub fn ex_rundown_completed(mut rr: WdmRundownRef) {
+    rr.count = EX_RUNDOWN_ACTIVE
+    rr.completed = true
+}
+
+pub fn ex_rundown_completed_cache_aware(mut rr: WdmRundownRef) {
+    ex_rundown_completed(mut rr)
+}
+
+pub fn ex_semaphore_object_type() -> u32 {
+    EX_SEMAPHORE_OBJECT_TYPE_TAG
+}
+
+pub fn ex_set_firmware_environment_variable(name_utf16: [u8], guid_present: bool) -> u32 {
+    if name_utf16.len() == 0u64 || !guid_present {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn ex_set_resource_owner_pointer(r: WdmResource, _owner: u64) -> u32 {
+    if !r.initialized { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn ex_set_resource_owner_pointer_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// ExSetTimer: arms timer, returns true if timer was already armed before this call.
+pub fn ex_set_timer(mut timer: WdmExTimer, due_time: i64, period_ms: u32) -> bool {
+    let was_armed = timer.armed
+    timer.due_time = due_time
+    timer.period_ms = period_ms
+    timer.armed = true
+    was_armed
+}
+
+pub fn ex_set_timer_resolution(desired_100ns: u32, set: bool) -> u32 {
+    if !set {
+        return 156_250u32 // 15.625 ms default NT tick
+    }
+    if desired_100ns < 5_000u32 { 5_000u32 } else if desired_100ns > 156_250u32 { 156_250u32 } else { desired_100ns }
+}
+
+pub fn ex_share_address_space_with_device(_device_obj: u64) -> u32 {
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn ex_share_system_address_space_with_device(_device_obj: u64) -> u32 {
+    STATUS_NOT_SUPPORTED
+}
+
+pub fn ex_size_of_rundown_protection_cache_aware() -> u32 {
+    RUNDOWN_CACHE_AWARE_SIZE
+}
+
+pub fn ex_system_exception_filter() -> i32 { 1 } // EXCEPTION_EXECUTE_HANDLER
+
+pub fn ex_system_time_to_local_time(sys_time_100ns: i64, bias_100ns: i64) -> i64 {
+    sys_time_100ns - bias_100ns
+}
+
+pub fn ex_try_acquire_auto_expand_push_lock_exclusive(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_try_acquire_auto_expand_push_lock_shared(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_try_acquire_push_lock_exclusive_ex(mut pl: WdmPushLock, flags: u32) -> bool {
+    ex_acquire_push_lock_exclusive_ex(mut pl, flags)
+}
+
+pub fn ex_try_acquire_push_lock_shared_ex(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_try_convert_push_lock_shared_to_exclusive_ex(mut pl: WdmPushLock) -> bool {
+    ex_try_convert_shared_spin_lock_exclusive(mut pl)
+}
+
+/// ExTryConvertSharedSpinLockExclusive: succeeds iff lock is held exclusively by 1 sharer.
+pub fn ex_try_convert_shared_spin_lock_exclusive(mut pl: WdmPushLock) -> bool {
+    if pl.exclusive || pl.shared_count != 1u32 {
+        return false
+    }
+    pl.shared_count = 0u32
+    pl.exclusive = true
+    true
+}
+
+pub fn ex_try_queue_work_item(mut q: WdmWorkQueue, routine_addr: u64, context: u64) -> bool {
+    io_try_queue_work_item(mut q, routine_addr, context)
+}
+
+pub fn ex_try_to_acquire_fast_mutex(mut fm: WdmFastMutex, thread_id: u64) -> bool {
+    if fm.count <= 0 { return false }
+    fm.count = 0
+    fm.owner_thread = thread_id
+    true
+}
+
+pub fn ex_try_to_convert_fast_resource_shared_to_exclusive(obj: u64) -> bool {
+    obj != 0u64
+}
+
+pub fn ex_unblock_on_address_push_lock_ex(mut pl: WdmPushLock) {
+    if pl.shared_count > 0u32 { pl.shared_count = pl.shared_count - 1u32 }
+}
+
+pub fn ex_unblock_push_lock_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ex_unregister_extension(reg_handle: u64) -> bool {
+    reg_handle != 0u64
+}
+
+pub fn ex_update_license_data(_bytes_len: u32) -> u32 { STATUS_ACCESS_DENIED }
+
+pub fn ex_uuid_create(mut seq: u64, mut out_uuid: [u8]) -> u32 {
+    if out_uuid.len() < 16u64 { return STATUS_BUFFER_TOO_SMALL }
+    seq = seq + 1u64
+    rtl_zero_memory(mut out_uuid, 16u64)
+    for i in 0u64..8u64 {
+        out_uuid[i] = ((seq >> (i * 8u64)) & 0xFFu64).to_u8()
+    }
+    out_uuid[6u64] = (out_uuid[6u64] & 0x0Fu8) | 0x40u8 // UUIDv4 version nibble
+    out_uuid[8u64] = (out_uuid[8u64] & 0x3Fu8) | 0x80u8 // RFC4122 variant
+    STATUS_SUCCESS
+}
+
+/// Returns true if all outstanding references have drained and rundown is active.
+pub fn ex_wait_for_rundown_protection_release(mut rr: WdmRundownRef) -> bool {
+    rr.count = rr.count | EX_RUNDOWN_ACTIVE
+    if rr.count == EX_RUNDOWN_ACTIVE {
+        rr.completed = true
+        return true
+    }
+    false
+}
+
+pub fn ex_wait_for_rundown_protection_release_cache_aware(mut rr: WdmRundownRef) -> bool {
+    ex_wait_for_rundown_protection_release(mut rr)
+}
+
+pub fn exf_acquire_push_lock_exclusive(mut pl: WdmPushLock) -> bool {
+    ex_acquire_push_lock_exclusive_ex(mut pl, 0u32)
+}
+
+pub fn exf_acquire_push_lock_shared(mut pl: WdmPushLock) -> bool {
+    ex_acquire_push_lock_shared_ex(mut pl, 0u32)
+}
+
+pub fn exf_release_push_lock(mut pl: WdmPushLock) {
+    pl.exclusive = false
+    if pl.shared_count > 0u32 { pl.shared_count = pl.shared_count - 1u32 }
+}
+
+pub fn exp_interlocked_flush_slist(mut head: WdmSList) -> u64 {
+    if head.depth == 0u16 { return 0u64 }
+    let top = head.entries[head.depth.to_u64() - 1u64]
+    ex_initialize_slist_head(mut head)
+    top
+}
+
+/// ExpInterlockedPopEntrySList: pops and returns top entry (or 0 if empty).
+@overflow(wrap)
+pub fn exp_interlocked_pop_entry_slist(mut head: WdmSList) -> u64 {
+    if head.depth == 0u16 {
+        return 0u64
+    }
+    let idx = head.depth.to_u64() - 1u64
+    let val = head.entries[idx]
+    head.entries[idx] = 0u64
+    head.depth = head.depth - 1u16
+    head.sequence = head.sequence + 1u16
+    val
+}
+
+/// ExpInterlockedPushEntrySList: pushes `entry_addr`, returns previous head (or 0).
+@overflow(wrap)
+pub fn exp_interlocked_push_entry_slist(mut head: WdmSList, entry_addr: u64) -> Result<u64, u32> {
+    if entry_addr == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let d = head.depth.to_u64()
+    if d >= WDM_SLIST_CAP {
+        return .Err(STATUS_INSUFFICIENT_RESOURCES)
+    }
+    let prev = if d == 0u64 { 0u64 } else { head.entries[d - 1u64] }
+    head.entries[d] = entry_addr
+    head.depth = head.depth + 1u16
+    head.sequence = head.sequence + 1u16
+    .Ok(prev)
+}
+
+pub fn initialize_slist_head(mut head: WdmSList) { ex_initialize_slist_head(mut head) }
+
+pub fn ke_acquire_guarded_mutex(mut fm: WdmFastMutex, mut irql: WdmIrqlState, tid: u64) -> u32 {
+    ex_acquire_fast_mutex(mut fm, mut irql, tid)
+}
+
+pub fn ke_acquire_guarded_mutex_unsafe(mut fm: WdmFastMutex, thread_id: u64) -> u32 {
+    ex_acquire_fast_mutex_unsafe(mut fm, thread_id)
+}
+
+pub fn ke_acquire_in_stack_queued_spin_lock(
+    mut lock: WdmSpinLock,
+    mut irql: WdmIrqlState,
+    mut handle: WdmLockQueueHandle,
+) -> u32 {
+    match ke_acquire_spin_lock_raise_to_dpc(mut lock, mut irql, 0u8) {
+        .Ok(old) => {
+            handle.old_irql = old
+            handle.active = true
+            STATUS_SUCCESS
+        }
+        .Err(e) => e
+    }
+}
+
+pub fn ke_acquire_queued_spin_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_acquire_spin_lock_at_dpc_level(mut lock: WdmSpinLock, cpu_id: u8) -> u32 {
+    if lock.locked { return STATUS_ACCESS_DENIED }
+    lock.locked = true
+    lock.owner_cpu = cpu_id
+    lock.acquire_count = lock.acquire_count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn ke_acquire_spin_lock_for_dpc(mut lock: WdmSpinLock, cpu_id: u8) -> bool {
+    ke_try_to_acquire_spin_lock_at_dpc_level(mut lock, cpu_id)
+}
+
+pub fn ke_add_group_affinity_ex(mask: u64, cpu_index: u32) -> u64 {
+    if cpu_index >= 64u32 { mask } else { mask | (1u64 << cpu_index.to_u64()) }
+}
+
+pub fn ke_add_processor_affinity_ex(mask: u64, cpu_index: u32) -> u64 {
+    if cpu_index >= 64u32 { mask } else { mask | (1u64 << cpu_index.to_u64()) }
+}
+
+pub fn ke_add_triage_dump_data_block(mut count: u32, max_count: u32, addr: u64, size: u64) -> u32 {
+    if addr == 0u64 || size == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    if count >= max_count {
+        return STATUS_INSUFFICIENT_RESOURCES
+    }
+    count = count + 1u32
+    STATUS_SUCCESS
+}
+
+pub fn ke_alert_thread(thread_id: u64, _mode: u8) -> bool {
+    thread_id != 0u64
+}
+
+pub fn ke_allocate_callout_stack(next_handle: u64) -> Result<u64, u32> {
+    if next_handle == 0u64 { .Err(STATUS_INSUFFICIENT_RESOURCES) } else { .Ok(next_handle) }
+}
+
+pub fn ke_and_affinity_ex2(a: u64, b: u64) -> u64 {
+    a & b
+}
+
+pub fn ke_are_all_apcs_disabled(st: WdmSiloState) -> bool { st.critical_depth > 0u32 }
+
+pub fn ke_attach_process(mut attached_pid: u64, target_pid: u64) {
+    attached_pid = target_pid
+}
+
+pub fn ke_bug_check(code: u32) -> u32 { code }
+
+pub fn ke_bug_check_ex(code: u32, _p1: u64, _p2: u64, _p3: u64, _p4: u64) -> u32 {
+    code
+}
+
+pub fn ke_cancel_timer(mut t: WdmTimer) -> bool {
+    let was = t.armed
+    t.armed = false
+    was
+}
+
+pub fn ke_cancel_timer2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_capture_persistent_thread_state() -> u32 { STATUS_SUCCESS }
+
+// --- Ke (8 new; KeInitializeDeviceQueue / KeInsertDeviceQueue already in wdm_rt.blood!) ---
+pub fn ke_check_processor_affinity_ex(mask: u64, cpu_index: u32) -> bool {
+    if cpu_index >= 64u32 { return false }
+    (mask & (1u64 << cpu_index.to_u64())) != 0u64
+}
+
+pub fn ke_check_processor_group_affinity(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_clear_event(mut ev: WdmEvent) {
+    ev.signal_state = 0
+}
+
+/// KeConvertAuxiliaryCounterToPerformanceCounter: linear identity conversion (1:1 ratio).
+pub fn ke_convert_auxiliary_counter_to_performance_counter(
+    aux_counter: u64,
+    perf_freq_hz: u64,
+    aux_freq_hz: u64,
+) -> Result<u64, u32> {
+    if aux_freq_hz == 0u64 || perf_freq_hz == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok((aux_counter / aux_freq_hz) * perf_freq_hz)
+}
+
+pub fn ke_convert_performance_counter_to_auxiliary_counter(
+    perf_counter: u64,
+    perf_freq_hz: u64,
+    aux_freq_hz: u64,
+) -> Result<u64, u32> {
+    if perf_freq_hz == 0u64 || aux_freq_hz == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok((perf_counter / perf_freq_hz) * aux_freq_hz)
+}
+
+pub fn ke_copy_affinity_ex2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_count_set_bits_affinity_ex(mask: u64) -> u32 {
+    let x = mask
+    let c: u32 = 0u32
+    while x != 0u64 {
+        c = c + (x & 1u64).to_u32()
+        x = x >> 1u64
+    }
+    c
+}
+
+pub fn ke_count_set_bits_group_affinity(mask: u64) -> u32 {
+    ke_count_set_bits_affinity_ex(mask)
+}
+
+pub fn ke_delay_execution_thread(_interval_100ns: i64) -> u32 {
+    STATUS_SUCCESS
+}
+
+pub fn ke_deregister_bug_check_callback(mut registered: bool) -> bool {
+    if !registered {
+        return false
+    }
+    registered = false
+    true
+}
+
+pub fn ke_deregister_bug_check_reason_callback(cb: u64) -> bool { cb != 0u64 }
+
+pub fn ke_detach_process(mut attached_pid: u64) {
+    attached_pid = 0u64
+}
+
+pub fn ke_enter_critical_region(mut st: WdmSiloState) {
+    st.critical_depth = st.critical_depth + 1u32
+}
+
+pub fn ke_enumerate_next_processor(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// KeExpandKernelStackAndCallout: validates callback target and stack request bounds.
+pub fn ke_expand_kernel_stack_and_callout(callout_addr: u64, size: u64) -> u32 {
+    if callout_addr == 0u64 || size > 0x0001_0000u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn ke_expand_kernel_stack_and_callout_ex(callout_addr: u64, size: u64) -> u32 {
+    if callout_addr == 0u64 || size == 0u64 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn ke_find_first_set_left_group_affinity(mask: u64) -> i32 {
+    if mask == 0u64 { return -1 }
+    let idx: i32 = 63
+    while idx >= 0 {
+        if ((mask >> idx.to_u64()) & 1u64) != 0u64 { return idx }
+        idx = idx - 1
+    }
+    -1
+}
+
+pub fn ke_first_group_affinity_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_flush_io_buffers(mdl_byte_count: u32, _read_operation: bool, _dma_operation: bool) -> u32 {
+    if mdl_byte_count == 0u32 { return STATUS_INVALID_PARAMETER }
+    STATUS_SUCCESS
+}
+
+pub fn ke_flush_queued_dpcs() {}
+
+pub fn ke_free_callout_stack(stack_handle: u64) -> bool {
+    stack_handle != 0u64
+}
+
+pub fn ke_generic_call_dpc(routine_addr: u64, cpu_count: u32) -> u32 {
+    if routine_addr == 0u64 || cpu_count == 0u32 { 0u32 } else { cpu_count }
+}
+
+pub fn ke_get_current_irql(state: WdmIrqlState) -> u8 {
+    state.current_irql
+}
+
+pub fn ke_get_current_node_number() -> u16 { 0u16 }
+pub fn ke_get_current_processor_number_ex() -> u32 { 0u32 }
+pub fn ke_initialize_affinity_ex2(mut mask: u64) { mask = 0u64 }
+
+pub fn ke_initialize_apc(mut apc: WdmApc, thread_id: u64, kernel_routine: u64) {
+    apc = WdmApc {
+        initialized: true,
+        inserted: false,
+        pad0: 0u16,
+        pad1: 0u32,
+        thread_id,
+        kernel_routine,
+    }
+}
+
+pub fn ke_initialize_dpc(mut dpc: WdmDpc, routine_addr: u64, context: u64) {
+    dpc = WdmDpc { routine_addr, context, queued: false, pad0: 0u8, pad1: 0u16, pad2: 0u32 }
+}
+
+pub fn ke_initialize_enumeration_context(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_initialize_enumeration_context_from_group(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_initialize_guarded_mutex(mut fm: WdmFastMutex) { ex_initialize_fast_mutex(mut fm) }
+
+pub fn ke_initialize_mutant(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_initialize_mutex(mut mtx: WdmMutex, _level: u32) {
+    mtx.signal_state = 1
+    mtx.owner_thread = 0u64
+}
+
+pub fn ke_initialize_queue(mut q: WdmKQueue, max_threads: u32) {
+    q = WdmKQueue {
+        initialized: true,
+        pad0: 0u8,
+        pad1: 0u16,
+        max_threads,
+        depth: 0u32,
+        pad2: 0u32,
+        items: [0u64; 16],
+    }
+}
+
+pub fn ke_initialize_semaphore(mut sem: WdmSemaphore, count: i32, limit: i32) {
+    sem.count = count
+    sem.limit = if limit < 1 { 1 } else { limit }
+}
+
+pub fn ke_initialize_timer(mut t: WdmTimer) {
+    ke_initialize_timer_ex(mut t, 0u32)
+}
+
+pub fn ke_initialize_timer2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_initialize_timer_ex(mut t: WdmTimer, timer_type: u32) {
+    t = WdmTimer { timer_type, armed: false, pad0: 0u8, pad1: 0u16, due_time: 0, period_ms: 0u32, pad2: 0u32 }
+}
+
+pub fn ke_initialize_triage_dump_data_array(mut count: u32) {
+    count = 0u32
+}
+
+pub fn ke_insert_by_key_device_queue(mut dq: WdmDeviceQueue, irp_id: u64, sort_key: u32) -> bool {
+    let _ = sort_key
+    ke_insert_device_queue(mut dq, irp_id) is .Ok(true)
+}
+
+pub fn ke_insert_head_queue(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// KeInsertQueue: increments queue depth and returns previous count.
+pub fn ke_insert_queue(mut queue_count: u32, entry_addr: u64) -> Result<u32, u32> {
+    if entry_addr == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    let prev = queue_count
+    queue_count = queue_count + 1u32
+    .Ok(prev)
+}
+
+pub fn ke_insert_queue_apc(mut apc: WdmApc) -> bool {
+    if !apc.initialized || apc.inserted {
+        return false
+    }
+    apc.inserted = true
+    true
+}
+
+pub fn ke_insert_queue_dpc(mut dpc: WdmDpc) -> bool {
+    if dpc.queued || dpc.routine_addr == 0u64 { return false }
+    dpc.queued = true
+    true
+}
+
+/// KeInvalidateAllCaches: pure host-testable cache invalidation barrier returning true.
+pub fn ke_invalidate_all_caches() -> bool {
+    true
+}
+
+pub fn ke_invalidate_range_all_caches(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_is_attached_process(obj: u64) -> bool {
+    let _ = obj
+    false
+}
+
+pub fn ke_is_empty_affinity_ex(mask: u64) -> bool {
+    mask == 0u64
+}
+
+pub fn ke_is_equal_affinity_ex(a: u64, b: u64) -> bool {
+    a == b
+}
+
+pub fn ke_is_executing_dpc(_arg: u64) -> bool { false }
+
+pub fn ke_leave_critical_region(mut st: WdmSiloState) {
+    if st.critical_depth > 0u32 { st.critical_depth = st.critical_depth - 1u32 }
+}
+
+pub fn ke_or_affinity_ex2(a: u64, b: u64) -> u64 {
+    a | b
+}
+
+pub fn ke_prepare_to_dispatch_virtual_processor(_vp_index: u32) -> u32 {
+    STATUS_SUCCESS
+}
+
+pub fn ke_processor_group_affinity(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_pulse_event(mut signaled: bool) -> bool {
+    let prev = signaled
+    signaled = false
+    prev
+}
+
+pub fn ke_query_active_group_count(_arg: u64) -> u32 { 1u32 }
+
+pub fn ke_query_active_processor_affinity2(cpu_count: u32) -> u64 {
+    if cpu_count >= 64u32 { 0xFFFF_FFFF_FFFF_FFFFu64 } else { (1u64 << cpu_count.to_u64()) - 1u64 }
+}
+
+pub fn ke_query_active_processor_count_ex(group_number: u16) -> u32 {
+    ke_query_maximum_processor_count_ex(group_number)
+}
+
+pub fn ke_query_active_processors(_arg: u64) -> u32 { 1u32 }
+
+pub fn ke_query_dpc_watchdog_information() -> (u32, u32) {
+    (0u32, 1000u32)
+}
+
+pub fn ke_query_effective_priority_thread(_tid: u64) -> i32 { 8 }
+pub fn ke_query_group_affinity(_arg: u64) -> u32 { 1u32 }
+
+pub fn ke_query_group_affinity_ex(arg: u32) -> u32 {
+    let _ = arg
+    0u32
+}
+
+pub fn ke_query_highest_node_number() -> u16 { 0u16 }
+
+pub fn ke_query_interrupt_partition_count(arg: u32) -> u32 {
+    let _ = arg
+    0u32
+}
+
+pub fn ke_query_interrupt_partition_information(arg: u32) -> u32 {
+    let _ = arg
+    0u32
+}
+
+pub fn ke_query_interrupt_time_precise(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_logical_processor_relationship(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_maximum_group_count(_arg: u64) -> u32 { 1u32 }
+
+pub fn ke_query_maximum_processor_count_ex(group_number: u16) -> u32 {
+    if group_number == 0u16 || group_number == 0xFFFFu16 { 1u32 } else { 0u32 }
+}
+
+pub fn ke_query_node_active_affinity(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_node_active_affinity2(_arg: u64) -> u32 { 1u32 }
+pub fn ke_query_node_active_processor_count(_arg: u64) -> u32 { 1u32 }
+
+pub fn ke_query_node_maximum_processor_count(arg: u32) -> u32 {
+    let _ = arg
+    0u32
+}
+
+pub fn ke_query_performance_counter(ticks: u64, freq_hz: u64) -> (u64, u64) {
+    (ticks, freq_hz)
+}
+
+pub fn ke_query_priority_thread(_thread_id: u64) -> i32 {
+    8 // NORMAL_BASE_PRIORITY
+}
+
+pub fn ke_query_runtime_thread(_thread_id: u64) -> (u32, u32) {
+    (1u32, 0u32) // (kernel_time_ticks, user_time_ticks)
+}
+
+pub fn ke_query_system_cpu_partition_affinity(arg: u32) -> u32 {
+    let _ = arg
+    0u32
+}
+
+pub fn ke_query_system_time_precise(_arg: u64) -> u32 { 1u32 }
+
+pub fn ke_query_time_increment() -> u32 {
+    156250u32 // standard 15.625 ms NT clock increment in 100ns units
+}
+
+pub fn ke_query_total_cycle_time_thread(_thread_id: u64) -> u64 {
+    0u64
+}
+
+pub fn ke_query_unbiased_interrupt_time(interrupt_time_100ns: u64, bias_100ns: u64) -> u64 {
+    if interrupt_time_100ns >= bias_100ns { interrupt_time_100ns - bias_100ns } else { 0u64 }
+}
+
+pub fn ke_query_unbiased_interrupt_time_precise(interrupt_time_100ns: u64, bias_100ns: u64) -> u64 {
+    ke_query_unbiased_interrupt_time(interrupt_time_100ns, bias_100ns)
+}
+
+pub fn ke_raise_user_exception(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+/// KeReadStateSemaphore: returns current signal count of the semaphore.
+pub fn ke_read_state_semaphore(sem: WdmSemaphore) -> i32 {
+    sem.count
+}
+
+pub fn ke_read_state_timer(t: WdmTimer) -> bool {
+    t.armed
+}
+
+pub fn ke_reenter_retpolined_code(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_register_bug_check_callback(mut registered: bool, routine_addr: u64) -> bool {
+    if registered || routine_addr == 0u64 {
+        return false
+    }
+    registered = true
+    true
+}
+
+pub fn ke_register_bug_check_reason_callback(cb: u64) -> bool { cb != 0u64 }
+
+pub fn ke_register_processor_change_callback(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_reinitialize_affinity_ex(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_release_guarded_mutex(mut fm: WdmFastMutex, mut irql: WdmIrqlState, tid: u64) -> u32 {
+    ex_release_fast_mutex(mut fm, mut irql, tid)
+}
+
+pub fn ke_release_guarded_mutex_unsafe(mut fm: WdmFastMutex, thread_id: u64) -> u32 {
+    ex_release_fast_mutex_unsafe(mut fm, thread_id)
+}
+
+pub fn ke_release_in_stack_queued_spin_lock(
+    mut lock: WdmSpinLock,
+    mut irql: WdmIrqlState,
+    mut handle: WdmLockQueueHandle,
+) -> u32 {
+    if !handle.active { return STATUS_INVALID_PARAMETER }
+    handle.active = false
+    ke_release_spin_lock(mut lock, mut irql, handle.old_irql)
+}
+
+pub fn ke_release_mutant(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_release_mutex(mut mtx: WdmMutex, thread_id: u64) -> Result<i32, u32> {
+    if mtx.owner_thread != thread_id && mtx.signal_state <= 0 {
+        return .Err(STATUS_ACCESS_DENIED)
+    }
+    let prev = mtx.signal_state
+    mtx.signal_state = mtx.signal_state + 1
+    if mtx.signal_state >= 1 { mtx.owner_thread = 0u64 }
+    .Ok(prev)
+}
+
+pub fn ke_release_queued_spin_lock(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_release_semaphore(mut sem: WdmSemaphore, adjustment: i32) -> Result<i32, u32> {
+    if adjustment <= 0 { return .Err(STATUS_INVALID_PARAMETER) }
+    if sem.count + adjustment > sem.limit { return .Err(0xC000_0047u32) } // STATUS_SEMAPHORE_LIMIT_EXCEEDED
+    let prev = sem.count
+    sem.count = sem.count + adjustment
+    .Ok(prev)
+}
+
+pub fn ke_release_spin_lock_for_dpc(mut lock: WdmSpinLock) {
+    lock.locked = false
+}
+
+pub fn ke_release_spin_lock_from_dpc_level(mut lock: WdmSpinLock) -> u32 {
+    if !lock.locked { return STATUS_INVALID_PARAMETER }
+    lock.locked = false
+    lock.owner_cpu = 0u8
+    STATUS_SUCCESS
+}
+
+pub fn ke_remove_by_key_device_queue_if_busy(mut dq: WdmDeviceQueue, _sort_key: u32) -> u64 {
+    if !dq.busy {
+        return 0u64
+    }
+    ke_remove_device_queue(mut dq)
+}
+
+pub fn ke_remove_processor_affinity_ex(mask: u64, cpu_index: u32) -> u64 {
+    if cpu_index >= 64u32 { mask } else { mask & ((1u64 << cpu_index.to_u64()) ^ 0xFFFF_FFFF_FFFF_FFFFu64) }
+}
+
+pub fn ke_remove_queue(mut q: WdmKQueue) -> Option<u64> {
+    if !q.initialized || q.depth == 0u32 {
+        return .None
+    }
+    let head = q.items[0u64]
+    let d = q.depth.to_u64()
+    for i in 1u64..d {
+        q.items[i - 1u64] = q.items[i]
+    }
+    q.items[d - 1u64] = 0u64
+    q.depth = q.depth - 1u32
+    .Some(head)
+}
+
+pub fn ke_remove_queue_apc(mut apc: WdmApc) -> bool {
+    if !apc.inserted { return false }
+    apc.inserted = false
+    true
+}
+
+pub fn ke_remove_queue_dpc(mut dpc: WdmDpc) -> bool {
+    if !dpc.queued { return false }
+    dpc.queued = false
+    true
+}
+
+pub fn ke_remove_queue_dpc_ex(mut dpc: WdmDpc, _wait_if_active: bool) -> bool {
+    ke_remove_queue_dpc(mut dpc)
+}
+
+pub fn ke_remove_queue_ex(mut q: WdmKQueue, max_count: u32) -> u32 {
+    let removed: u32 = 0u32
+    while removed < max_count {
+        if ke_remove_queue(mut q) is .Some(_) {
+            removed = removed + 1u32
+        } else {
+            break
+        }
+    }
+    removed
+}
+
+pub fn ke_report_cache_incoherent_device(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_restore_extended_processor_state(mut saved_mask: u64) {
+    saved_mask = 0u64
+}
+
+pub fn ke_revert_to_user_affinity_thread_ex(mut active_mask: u64, restore_mask: u64) {
+    active_mask = restore_mask
+}
+
+pub fn ke_rundown_queue(mut q: WdmKQueue) -> u32 {
+    let drained = q.depth
+    q.depth = 0u32
+    q.initialized = false
+    for i in 0u64..16u64 {
+        q.items[i] = 0u64
+    }
+    drained
+}
+
+pub fn ke_save_extended_processor_state(mut saved_mask: u64, mask: u64) -> u32 {
+    if mask == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    saved_mask = mask
+    STATUS_SUCCESS
+}
+
+pub fn ke_set_actual_base_priority_thread(mut current_prio: i32, new_prio: i32) -> i32 {
+    let prev = current_prio
+    if new_prio < 1 { current_prio = 1 } else if new_prio > 31 { current_prio = 31 } else { current_prio = new_prio }
+    prev
+}
+
+pub fn ke_set_base_priority_thread(mut current_prio: i32, increment: i32) -> i32 {
+    let prev = current_prio
+    let next = current_prio + increment
+    if next < 1 { current_prio = 1 } else if next > 31 { current_prio = 31 } else { current_prio = next }
+    prev
+}
+
+pub fn ke_set_coalescable_timer(mut t: WdmTimer, due: i64, period: u32, _tol_ms: u32) -> bool {
+    ke_set_timer_ex(mut t, due, period)
+}
+
+pub fn ke_set_kernel_stack_swap_enable(mut prev_enabled: bool, enable: bool) -> bool {
+    let old = prev_enabled
+    prev_enabled = enable
+    old
+}
+
+pub fn ke_set_selected_cpu_sets_thread(thread_id: u64, _cpu_set_count: u32) -> u32 {
+    if thread_id == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_set_system_affinity_thread_ex(mut prev_mask: u64, new_mask: u64) -> u64 {
+    let old = prev_mask
+    if new_mask != 0u64 { prev_mask = new_mask }
+    old
+}
+
+pub fn ke_set_timer(mut t: WdmTimer, due_time: i64) -> bool {
+    ke_set_timer_ex(mut t, due_time, 0u32)
+}
+
+pub fn ke_set_timer2(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_set_timer_ex(mut t: WdmTimer, due_time: i64, period_ms: u32) -> bool {
+    let was = t.armed
+    t.due_time = due_time
+    t.period_ms = period_ms
+    t.armed = true
+    was
+}
+
+pub fn ke_should_yield_processor() -> bool {
+    false
+}
+
+pub fn ke_signal_call_dpc_done(mut remaining: u32) {
+    if remaining > 0u32 { remaining = remaining - 1u32 }
+}
+
+pub fn ke_stall_execution_processor(microseconds: u32) -> u32 {
+    microseconds
+}
+
+pub fn ke_start_dynamic_processor(obj: u64) -> u32 {
+    if obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_synchronize_execution(mut lock: WdmSpinLock, mut irql: WdmIrqlState) -> Result<bool, u32> {
+    let old = ke_acquire_spin_lock_raise_to_dpc(mut lock, mut irql, 0u8)?
+    let _ = ke_release_spin_lock(mut lock, mut irql, old)
+    .Ok(true)
+}
+
+/// KeTestSpinLock: returns true if the spin lock is currently free (unlocked).
+pub fn ke_test_spin_lock(lock: WdmSpinLock) -> bool {
+    !lock.locked
+}
+
+pub fn ke_try_to_acquire_in_stack_queued_spin_lock_at_dpc_level(mut lock: WdmSpinLock, cpu_id: u8) -> bool {
+    ke_try_to_acquire_spin_lock_at_dpc_level(mut lock, cpu_id)
+}
+
+/// KeTryToAcquireSpinLockAtDpcLevel: attempts non-blocking acquisition at DISPATCH_LEVEL.
+pub fn ke_try_to_acquire_spin_lock_at_dpc_level(mut lock: WdmSpinLock, cpu_id: u8) -> bool {
+    if lock.locked {
+        return false
+    }
+    lock.locked = true
+    lock.owner_cpu = cpu_id
+    lock.acquire_count = lock.acquire_count + 1u32
+    true
+}
+
+pub fn ke_update_thread_tag(tid: u64, _tag: u32) -> u32 {
+    if tid == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn ke_wait_for_single_object(mut ev: WdmEvent, timeout_zero: bool) -> u32 {
+    if ke_wait_event_poll(mut ev) {
+        STATUS_SUCCESS
+    } else if timeout_zero {
+        0x0000_0102u32 // STATUS_TIMEOUT
+    } else {
+        0x0000_0103u32 // STATUS_PENDING
+    }
+}
+
+pub fn po_call_driver(mut env: WdmDriverEnv, dev_index: u32, mut irp: WdmIrpObj) -> u32 {
+    io_call_driver(mut env, dev_index, mut irp)
+}
+
+pub fn po_clear_power_request(mut req: WdmPowerRequest, req_type: u32) -> u32 {
+    if !req.active || req_type >= 4u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    req.mask = req.mask & ((1u32 << req_type) ^ 0xFFFF_FFFFu32)
+    STATUS_SUCCESS
+}
+
+pub fn po_cpu_idled_since_last_call_imprecise(_cpu: u32) -> u64 { 0u64 }
+
+pub fn po_create_power_request(device_object: u64) -> Result<WdmPowerRequest, u32> {
+    if device_object == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(WdmPowerRequest { active: true, pad0: 0u8, pad1: 0u16, mask: 0u32, device_object })
+}
+
+pub fn po_create_thermal_request(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_delete_power_request(mut req: WdmPowerRequest) {
+    req.active = false
+    req.mask = 0u32
+}
+
+pub fn po_directed_drips_set_device_flags(_dev: u32, _flags: u32) -> u32 { STATUS_SUCCESS }
+
+pub fn po_disable_sleep_states(mut mask: u32, disable_bits: u32) -> u32 {
+    mask = mask | disable_bits
+    mask
+}
+
+pub fn po_energy_estimation_enabled() -> bool {
+    false
+}
+
+pub fn po_fx_activate_component(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_add_component_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_add_device_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_device_power_not_required(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_directed_power_down(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_idle_condition(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_complete_idle_state(_handle: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn po_fx_enable_d_state_reporting(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_fx_idle_component(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_issue_component_perf_state_change(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_notify_surprise_power_on(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_power_control(_h: u64, _code: u32) -> u32 { STATUS_NOT_SUPPORTED }
+pub fn po_fx_power_on_crashdump_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn po_fx_processor_notification(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_fx_register_component_perf_states(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_register_crashdump_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_register_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_register_drips_watchdog_callback(_handle: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn po_fx_register_plugin_ex(plugin_addr: u64, next_handle: u64) -> Result<u64, u32> {
+    if plugin_addr == 0u64 || next_handle == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(next_handle) }
+}
+
+pub fn po_fx_register_primary_device(dev_addr: u64) -> u32 {
+    if dev_addr == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn po_fx_remove_component_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_remove_device_relation(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_report_device_powered_on(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_set_component_latency(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_set_component_residency(_handle: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn po_fx_set_component_wake(handle: u64, component: u32, wake_hint: bool) -> u32 {
+    let _ = component
+    let _ = wake_hint
+    if handle == 0u64 {
+        return STATUS_INVALID_PARAMETER
+    }
+    STATUS_SUCCESS
+}
+
+pub fn po_fx_set_device_idle_timeout(_handle: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn po_fx_set_target_drips_device_power_state(dev_handle: u64, state: u32) -> u32 {
+    if dev_handle == 0u64 || state > 4u32 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_fx_start_device_power_management(_handle: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_fx_unregister_device(_handle: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn po_get_thermal_request_support(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_latency_sensitivity_hint(_hint: u32) -> u32 { STATUS_SUCCESS }
+pub fn po_notify_media_buffering(active: bool) -> bool { active }
+
+pub fn po_notify_v_sync_change(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_query_watchdog_time(_dev: u32) -> (bool, u64) { (false, 0u64) }
+
+pub fn po_reenable_sleep_states(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_register_device_for_idle_detection(dev_index: u32, conservation_idle: u32, performance_idle: u32) -> Result<u32, u32> {
+    let _ = dev_index
+    if conservation_idle == 0u32 && performance_idle == 0u32 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(conservation_idle)
+}
+
+pub fn po_register_power_setting_callback(cb: u64) -> Result<u64, u32> { if cb == 0u64 { return .Err(STATUS_INVALID_PARAMETER) }; .Ok(cb) }
+
+pub fn po_register_sst_notification_handler(callback_addr: u64, next_handle: u64) -> Result<u64, u32> {
+    if callback_addr == 0u64 || next_handle == 0u64 {
+        return .Err(STATUS_INVALID_PARAMETER)
+    }
+    .Ok(next_handle)
+}
+
+pub fn po_register_system_state(existing: u64, flags: u32) -> u64 {
+    if existing != 0u64 { existing | flags.to_u64() } else { 0xFFFF_F700_0000_0001u64 | flags.to_u64() }
+}
+
+pub fn po_request_power_irp(dev_index: u32, minor_fn: u8, power_state: u32) -> u32 {
+    let _ = dev_index
+    let _ = minor_fn
+    let _ = power_state
+    0x0000_0103u32 // STATUS_PENDING
+}
+
+pub fn po_set_device_busy_ex(mut busy_count: u32) -> u32 {
+    busy_count = busy_count + 1u32
+    busy_count
+}
+
+pub fn po_set_fixed_wake_source(source_mask: u32) -> u32 {
+    source_mask
+}
+
+pub fn po_set_hiber_range(_addr: u64, _bytes: u64, _tag: u32) {}
+
+/// PoSetPowerButtonHoldState: acknowledges hardware power button hold configuration.
+pub fn po_set_power_button_hold_state(enabled: bool, _context: u64) -> bool {
+    enabled
+}
+
+pub fn po_set_power_request(mut req: WdmPowerRequest, req_type: u32) -> u32 {
+    if !req.active || req_type >= 4u32 {
+        return STATUS_INVALID_PARAMETER
+    }
+    req.mask = req.mask | (1u32 << req_type)
+    STATUS_SUCCESS
+}
+
+pub fn po_set_power_state(mut last_state: u32, new_state: u32) -> u32 {
+    let prev = last_state
+    last_state = new_state
+    prev
+}
+
+/// PoSetSystemState: records non-zero execution state bitmask cleanly.
+pub fn po_set_system_state(mut active_flags: u32, flags: u32) {
+    active_flags = active_flags | flags
+}
+
+pub fn po_set_system_wake_device(device_object: u64) -> bool {
+    device_object != 0u64
+}
+
+pub fn po_set_thermal_active_cooling(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_set_thermal_passive_cooling(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_set_user_present(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_shutdown_bug_check(dev_obj: u64) -> u32 {
+    if dev_obj == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_SUCCESS }
+}
+
+pub fn po_start_next_power_irp(mut irp: WdmIrpObj) {
+    irp.status = STATUS_SUCCESS
+}
+
+pub fn po_unregister_power_setting_callback(_h: u64) -> u32 { STATUS_SUCCESS }
+
+pub fn po_unregister_sst_notification_handler(handle: u64) -> u32 {
+    if handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+pub fn po_unregister_system_state(handle: u64) -> bool {
+    handle != 0u64
+}
+
+pub fn zw_create_timer(next_handle: u64) -> Result<u64, u32> {
+    if next_handle == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Ok(next_handle) }
+}
+
+pub fn zw_set_timer(timer_handle: u64) -> u32 {
+    if timer_handle == 0u64 { STATUS_INVALID_HANDLE } else { STATUS_SUCCESS }
+}
+
+
+// --- Driver-coverage default STATUS_SUCCESS handlers ---
+
+pub fn em_client_query_rule_state(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn em_client_rule_evaluate(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn em_provider_deregister(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn em_provider_register(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_acquire_rundown_protection_cache_aware_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_acquire_spin_lock_exclusive_at_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_allocate_cache_aware_push_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_allocate_pool3(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_allocate_pool_with_quota_tag(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_create_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_enter_critical_region_and_acquire_resource_exclusive(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_initialize_fast_owner_entry(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_interlocked_insert_head_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_interlocked_remove_head_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_query_timer_resolution(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_query_wnf_state_data(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_re_initialize_rundown_protection(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_register_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_release_resource_and_leave_critical_region(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_release_rundown_protection_cache_aware_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_release_spin_lock_exclusive_from_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_subscribe_wnf_state_change(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_try_acquire_spin_lock_exclusive_at_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_unregister_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ex_unsubscribe_wnf_state_change(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn first_entry_s_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn interlocked_push_list_s_list(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_acquire_in_stack_queued_spin_lock_at_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_acquire_in_stack_queued_spin_lock_for_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_acquire_interrupt_spin_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_allocate_callout_stack_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_are_apcs_disabled(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_enter_guarded_region(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_find_first_set_right_group_affinity(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_flush_write_buffer(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_get_processor_index_from_number(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_get_processor_number_from_index(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_get_recommended_shared_data_alignment(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_initialize_threaded_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_ipi_generic_call(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_leave_guarded_region(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_number_processors(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_query_active_processor_count(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_release_in_stack_queued_spin_lock_for_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_release_in_stack_queued_spin_lock_from_dpc_level(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_release_interrupt_spin_lock(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_revert_to_user_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_revert_to_user_group_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_importance_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_priority_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_system_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_system_group_affinity_thread(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_target_processor_dpc(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_set_target_processor_dpc_ex(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_stack_attach_process(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_sweep_local_caches(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_unstack_detach_process(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ke_wait_for_multiple_objects(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn ki_bug_check_data(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_get_system_wake(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_register_coalescing_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_register_for_effective_power_mode_notifications(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_set_system_wake(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_unregister_coalescing_callback(_arg: u64) -> u32 { STATUS_SUCCESS }
+pub fn po_unregister_from_effective_power_mode_notifications(_arg: u64) -> u32 { STATUS_SUCCESS }

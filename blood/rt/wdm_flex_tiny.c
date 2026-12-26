@@ -15,68 +15,48 @@ static int ft_strcmp_ascii(const char *a, const char *b) {
     return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
-static uint32_t ft_thunk_CcTestControl(void) { return 0xC0000002u; } /* ret_ntstatus(0xc0000002) */
-static uint32_t ft_thunk_ExGetFfaInterface(void) { return 0x00000000u; } /* ret_const_0 */
-static uint32_t ft_thunk_ExSizeOfAutoExpandPushLock(void) { return 0x00000010u; } /* ret_const_u32(0x10) */
-static uint32_t ft_thunk_ExStopSharingAddressSpaceWithDevice(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_ExStopSharingSystemAddressSpaceWithDevice(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_FsRtlSyncVolumes(void) { return 0x00000000u; } /* ret_const_0 */
-static uint32_t ft_thunk_IoGetDriverProxyEndpointWrapper(void) { return 0x00000000u; } /* ret_const_0 */
-static uint32_t ft_thunk_IoRegisterDriverProxyEndpoints(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_IoSizeofGenericIrpExtension(void) { return 0x00000004u; } /* ret_const_u32(0x4) */
-static uint32_t ft_thunk_IofGetDriverProxyWrapperFromEndpoint(void) { return 0xC0000002u; } /* ret_ntstatus(0xc0000002) */
-static uint32_t ft_thunk_KeQueryHeteroCpuPolicyThread(void) { return 0x00000005u; } /* ret_const_u32(0x5) */
-static uint32_t ft_thunk_KeRestoreFloatingPointState(void) { return 0x00000000u; } /* ret_const_0 */
-static uint32_t ft_thunk_KeSaveFloatingPointState(void) { return 0x00000000u; } /* ret_const_0 */
-static uint32_t ft_thunk_KeSetHeteroCpuPolicyThread(void) { return 0x00000008u; } /* ret_const_u32(0x8) */
-static uint32_t ft_thunk_LpcReplyWaitReplyPort(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_LpcRequestWaitReplyPort(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_LpcRequestWaitReplyPortEx(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_MmAddVerifierSpecialThunks(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_MmAddVerifierThunks(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_MmConfigureGraphicsPtes(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_MmMapUserAddressesToPage(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_MmSetBankedSection(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_NtVdmControl(void) { return 0xC0000002u; } /* ret_ntstatus(0xc0000002) */
-static uint32_t ft_thunk_ObGetFilterVersion(void) { return 0x00000100u; } /* ret_const_u32(0x100) */
-static uint32_t ft_thunk_PoCancelDeviceNotify(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_PoRegisterDeviceNotify(void) { return 0xC00000BBu; } /* ret_ntstatus(0xc00000bb) */
-static uint32_t ft_thunk_SeAdjustObjectSecurity(void) { return 0xC0000002u; } /* ret_ntstatus(0xc0000002) */
-static uint32_t ft_thunk_SeUnRegisterAndFreeAccessCheckDebugContext(void) { return 0xC0000002u; } /* ret_ntstatus(0xc0000002) */
-static uint32_t ft_thunk_SkIsSecureKernel(void) { return 0xC0000002u; } /* ret_ntstatus(0xc0000002) */
-static uint32_t ft_thunk_XIPDispatch(void) { return 0xC000000Eu; } /* ret_ntstatus(0xc000000e) */
+/* Shared constant-return stubs (replaces 30 identical single-line functions). */
+static uint32_t ft_ret_0x00000000(void) { return 0x00000000u; }
+static uint32_t ft_ret_0x00000004(void) { return 0x00000004u; }
+static uint32_t ft_ret_0x00000005(void) { return 0x00000005u; }
+static uint32_t ft_ret_0x00000008(void) { return 0x00000008u; }
+static uint32_t ft_ret_0x00000010(void) { return 0x00000010u; }
+static uint32_t ft_ret_0x00000100(void) { return 0x00000100u; }
+static uint32_t ft_ret_0xC0000002(void) { return 0xC0000002u; } /* STATUS_NOT_IMPLEMENTED */
+static uint32_t ft_ret_0xC000000E(void) { return 0xC000000Eu; } /* STATUS_NO_SUCH_DEVICE */
+static uint32_t ft_ret_0xC00000BB(void) { return 0xC00000BBu; } /* STATUS_NOT_SUPPORTED */
 
-static const NorthFlexTinyShim g_north_flex_tiny_shims[] = {
-    { "CcTestControl", (uint64_t)(uintptr_t)&ft_thunk_CcTestControl },
-    { "ExGetFfaInterface", (uint64_t)(uintptr_t)&ft_thunk_ExGetFfaInterface },
-    { "ExSizeOfAutoExpandPushLock", (uint64_t)(uintptr_t)&ft_thunk_ExSizeOfAutoExpandPushLock },
-    { "ExStopSharingAddressSpaceWithDevice", (uint64_t)(uintptr_t)&ft_thunk_ExStopSharingAddressSpaceWithDevice },
-    { "ExStopSharingSystemAddressSpaceWithDevice", (uint64_t)(uintptr_t)&ft_thunk_ExStopSharingSystemAddressSpaceWithDevice },
-    { "FsRtlSyncVolumes", (uint64_t)(uintptr_t)&ft_thunk_FsRtlSyncVolumes },
-    { "IoGetDriverProxyEndpointWrapper", (uint64_t)(uintptr_t)&ft_thunk_IoGetDriverProxyEndpointWrapper },
-    { "IoRegisterDriverProxyEndpoints", (uint64_t)(uintptr_t)&ft_thunk_IoRegisterDriverProxyEndpoints },
-    { "IoSizeofGenericIrpExtension", (uint64_t)(uintptr_t)&ft_thunk_IoSizeofGenericIrpExtension },
-    { "IofGetDriverProxyWrapperFromEndpoint", (uint64_t)(uintptr_t)&ft_thunk_IofGetDriverProxyWrapperFromEndpoint },
-    { "KeQueryHeteroCpuPolicyThread", (uint64_t)(uintptr_t)&ft_thunk_KeQueryHeteroCpuPolicyThread },
-    { "KeRestoreFloatingPointState", (uint64_t)(uintptr_t)&ft_thunk_KeRestoreFloatingPointState },
-    { "KeSaveFloatingPointState", (uint64_t)(uintptr_t)&ft_thunk_KeSaveFloatingPointState },
-    { "KeSetHeteroCpuPolicyThread", (uint64_t)(uintptr_t)&ft_thunk_KeSetHeteroCpuPolicyThread },
-    { "LpcReplyWaitReplyPort", (uint64_t)(uintptr_t)&ft_thunk_LpcReplyWaitReplyPort },
-    { "LpcRequestWaitReplyPort", (uint64_t)(uintptr_t)&ft_thunk_LpcRequestWaitReplyPort },
-    { "LpcRequestWaitReplyPortEx", (uint64_t)(uintptr_t)&ft_thunk_LpcRequestWaitReplyPortEx },
-    { "MmAddVerifierSpecialThunks", (uint64_t)(uintptr_t)&ft_thunk_MmAddVerifierSpecialThunks },
-    { "MmAddVerifierThunks", (uint64_t)(uintptr_t)&ft_thunk_MmAddVerifierThunks },
-    { "MmConfigureGraphicsPtes", (uint64_t)(uintptr_t)&ft_thunk_MmConfigureGraphicsPtes },
-    { "MmMapUserAddressesToPage", (uint64_t)(uintptr_t)&ft_thunk_MmMapUserAddressesToPage },
-    { "MmSetBankedSection", (uint64_t)(uintptr_t)&ft_thunk_MmSetBankedSection },
-    { "NtVdmControl", (uint64_t)(uintptr_t)&ft_thunk_NtVdmControl },
-    { "ObGetFilterVersion", (uint64_t)(uintptr_t)&ft_thunk_ObGetFilterVersion },
-    { "PoCancelDeviceNotify", (uint64_t)(uintptr_t)&ft_thunk_PoCancelDeviceNotify },
-    { "PoRegisterDeviceNotify", (uint64_t)(uintptr_t)&ft_thunk_PoRegisterDeviceNotify },
-    { "SeAdjustObjectSecurity", (uint64_t)(uintptr_t)&ft_thunk_SeAdjustObjectSecurity },
-    { "SeUnRegisterAndFreeAccessCheckDebugContext", (uint64_t)(uintptr_t)&ft_thunk_SeUnRegisterAndFreeAccessCheckDebugContext },
-    { "SkIsSecureKernel", (uint64_t)(uintptr_t)&ft_thunk_SkIsSecureKernel },
-    { "XIPDispatch", (uint64_t)(uintptr_t)&ft_thunk_XIPDispatch },
+const NorthFlexTinyShim g_north_flex_tiny_shims[] = {
+    { "CcTestControl", (uint64_t)(uintptr_t)&ft_ret_0xC0000002 },
+    { "ExGetFfaInterface", (uint64_t)(uintptr_t)&ft_ret_0x00000000 },
+    { "ExSizeOfAutoExpandPushLock", (uint64_t)(uintptr_t)&ft_ret_0x00000010 },
+    { "ExStopSharingAddressSpaceWithDevice", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "ExStopSharingSystemAddressSpaceWithDevice", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "FsRtlSyncVolumes", (uint64_t)(uintptr_t)&ft_ret_0x00000000 },
+    { "IoGetDriverProxyEndpointWrapper", (uint64_t)(uintptr_t)&ft_ret_0x00000000 },
+    { "IoRegisterDriverProxyEndpoints", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "IoSizeofGenericIrpExtension", (uint64_t)(uintptr_t)&ft_ret_0x00000004 },
+    { "IofGetDriverProxyWrapperFromEndpoint", (uint64_t)(uintptr_t)&ft_ret_0xC0000002 },
+    { "KeQueryHeteroCpuPolicyThread", (uint64_t)(uintptr_t)&ft_ret_0x00000005 },
+    { "KeRestoreFloatingPointState", (uint64_t)(uintptr_t)&ft_ret_0x00000000 },
+    { "KeSaveFloatingPointState", (uint64_t)(uintptr_t)&ft_ret_0x00000000 },
+    { "KeSetHeteroCpuPolicyThread", (uint64_t)(uintptr_t)&ft_ret_0x00000008 },
+    { "LpcReplyWaitReplyPort", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "LpcRequestWaitReplyPort", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "LpcRequestWaitReplyPortEx", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "MmAddVerifierSpecialThunks", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "MmAddVerifierThunks", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "MmConfigureGraphicsPtes", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "MmMapUserAddressesToPage", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "MmSetBankedSection", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "NtVdmControl", (uint64_t)(uintptr_t)&ft_ret_0xC0000002 },
+    { "ObGetFilterVersion", (uint64_t)(uintptr_t)&ft_ret_0x00000100 },
+    { "PoCancelDeviceNotify", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "PoRegisterDeviceNotify", (uint64_t)(uintptr_t)&ft_ret_0xC00000BB },
+    { "SeAdjustObjectSecurity", (uint64_t)(uintptr_t)&ft_ret_0xC0000002 },
+    { "SeUnRegisterAndFreeAccessCheckDebugContext", (uint64_t)(uintptr_t)&ft_ret_0xC0000002 },
+    { "SkIsSecureKernel", (uint64_t)(uintptr_t)&ft_ret_0xC0000002 },
+    { "XIPDispatch", (uint64_t)(uintptr_t)&ft_ret_0xC000000E },
 };
 
 uint32_t north_flex_tiny_shim_count(void) {

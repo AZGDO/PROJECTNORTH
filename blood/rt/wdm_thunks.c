@@ -7,47 +7,69 @@
 #include "flex_native_rt.h"
 #include "gen_export_index.h"
 
-extern size_t north_gen_shim_count(void);
-extern void *north_find_gen_shim(const char *name);
-extern uint32_t north_core_driver_shim_count(void);
-extern void *north_find_core_driver_shim(const char *name);
-extern uint32_t north_wave1_driver_shim_count(void);
-extern void *north_find_wave1_driver_shim(const char *name);
-extern uint32_t north_wave2_shim_count(void);
-extern void *north_find_wave2_shim(const char *name);
-extern uint32_t north_wave3_shim_count(void);
-extern void *north_find_wave3_shim(const char *name);
-extern uint32_t north_wave4_shim_count(void);
-extern void *north_find_wave4_shim(const char *name);
-extern uint32_t north_wave5_shim_count(void);
-extern void *north_find_wave5_shim(const char *name);
-extern uint32_t north_wave6_shim_count(void);
-extern void *north_find_wave6_shim(const char *name);
-extern size_t north_wave7_shim_count(void);
-extern void *north_find_wave7_shim(const char *name);
-extern uint32_t north_wave8_shim_count(void);
-extern void *north_find_wave8_shim(const char *name);
-extern size_t north_wave9_shim_count(void);
-extern void *north_find_wave9_shim(const char *name);
-extern size_t north_wave10_shim_count(void);
-extern void *north_find_wave10_shim(const char *name);
-extern size_t north_wave11_shim_count(void);
-extern void *north_find_wave11_shim(const char *name);
-extern uint32_t north_gen_bulk_shim_count(void);
-extern void *north_find_gen_bulk_shim(const char *name);
-extern uint32_t north_gen_bulk2_shim_count(void);
-extern void *north_find_gen_bulk2_shim(const char *name);
+/* External shim tables (kept non-static for single unified O(1) resolver). */
+typedef struct NorthPtrShimEntry {
+    const char *name;
+    void *fn;
+} NorthPtrShimEntry;
+
+typedef struct NorthGenShimEntry {
+    const char *name;
+    void *fn;
+    uint32_t kind;
+} NorthGenShimEntry;
+
 typedef struct NorthAutospecEntry {
     const char *name;
     uint64_t addr;
     const char *target;
     uint8_t kind;
 } NorthAutospecEntry;
+
+typedef struct NorthFlexTinyShim {
+    const char *name;
+    uint64_t addr;
+} NorthFlexTinyShim;
+
+extern const NorthGenShimEntry  g_north_gen_shims[];
+extern const NorthPtrShimEntry  g_north_core_driver_shims[];
+extern const NorthPtrShimEntry  g_north_wave1_driver_shims[];
+extern const NorthPtrShimEntry  g_north_wave2_shims[];
+extern const NorthPtrShimEntry  g_north_wave3_shims[];
+extern const NorthPtrShimEntry  g_north_wave4_shims[];
+extern const NorthPtrShimEntry  g_north_wave5_shims[];
+extern const NorthPtrShimEntry  g_north_wave6_shims[];
+extern const NorthPtrShimEntry  g_north_wave7_shims[];
+extern const NorthPtrShimEntry  g_north_wave8_shims[];
+extern const NorthPtrShimEntry  g_north_wave9_shims[];
+extern const NorthPtrShimEntry  g_north_wave10_shims[];
+extern const NorthPtrShimEntry  g_north_wave11_shims[];
+extern const NorthPtrShimEntry  g_north_gen_bulk_shims[];
+extern const NorthPtrShimEntry  g_north_gen_bulk2_shims[];
+extern const NorthAutospecEntry g_north_autospec_bulk[];
+extern const NorthFlexTinyShim  g_north_flex_tiny_shims[];
+
+extern size_t   north_gen_shim_count(void);
+extern uint32_t north_core_driver_shim_count(void);
+extern uint32_t north_wave1_driver_shim_count(void);
+extern uint32_t north_wave2_shim_count(void);
+extern uint32_t north_wave3_shim_count(void);
+extern uint32_t north_wave4_shim_count(void);
+extern uint32_t north_wave5_shim_count(void);
+extern uint32_t north_wave6_shim_count(void);
+extern size_t   north_wave7_shim_count(void);
+extern uint32_t north_wave8_shim_count(void);
+extern size_t   north_wave9_shim_count(void);
+extern size_t   north_wave10_shim_count(void);
+extern size_t   north_wave11_shim_count(void);
+extern uint32_t north_gen_bulk_shim_count(void);
+extern uint32_t north_gen_bulk2_shim_count(void);
 extern uint32_t north_autospec_bulk_count(void);
-extern const NorthAutospecEntry *north_find_autospec_bulk(const char *name);
 extern uint32_t north_flex_tiny_shim_count(void);
-extern uint64_t north_find_flex_tiny_shim(const char *name);
 extern void north_chkstk_probe(void);
+
+static void rt_resolver_ensure_init(void);
+static uint64_t g_rt_total_c_exports = 0u;
 
 /* Optional compile-time flex --fear-kernel export table (expects
  * `static const NorthFlexExportEntry g_fear_exports_table[] = { ... };`).
@@ -169,72 +191,12 @@ uint64_t hal_wdm_thunk_count(void) {
 }
 
 uint64_t hal_wdm_total_c_exports(void) {
-    static const char *const k_core[] = {
-        "RtlInitUnicodeString", "IoCreateDevice", "IoDeleteDevice", "IofCompleteRequest",
-        "KeInitializeSpinLock", "KeAcquireSpinLockRaiseToDpc", "KeReleaseSpinLock",
-        "KeInitializeEvent", "KeSetEvent", "ExAcquireFastMutex", "ExReleaseFastMutex",
-        "ExAllocatePool2", "ExFreePoolWithTag", "RtlCreateSecurityDescriptor",
-        "MmLockPagableDataSection", "MmUnlockPagableImageSection",
-        "RtlLengthSid", "RtlCreateAcl", "RtlAddAccessAllowedAce",
-        "RtlSetDaclSecurityDescriptor", "ObSetSecurityObjectByPointer",
-        "IoAcquireCancelSpinLock", "IoReleaseCancelSpinLock",
-        "IoGetRequestorSessionId", "KeResetEvent", "KeReadStateEvent",
-        "MmPageEntireDriver", "ExInitializeFastMutex"
-    };
-    /* Sanity-check O(log2 3361) export index integration. */
+    /* Sanity-check O(1) export index integration. */
     if (north_find_export("IoCreateDevice") < 0) {
         return 0u;
     }
-    uint64_t total = (uint64_t)north_gen_shim_count()
-                   + (uint64_t)north_core_driver_shim_count()
-                   + (uint64_t)north_wave1_driver_shim_count()
-                   + (uint64_t)north_wave2_shim_count()
-                   + (uint64_t)north_wave3_shim_count()
-                   + (uint64_t)north_wave4_shim_count()
-                   + (uint64_t)north_wave5_shim_count()
-                   + (uint64_t)north_wave6_shim_count()
-                   + (uint64_t)north_wave7_shim_count()
-                   + (uint64_t)north_wave8_shim_count()
-                   + (uint64_t)north_wave9_shim_count()
-                   + (uint64_t)north_wave10_shim_count()
-                   + (uint64_t)north_wave11_shim_count()
-                   + (uint64_t)north_gen_bulk_shim_count()
-                   + (uint64_t)north_gen_bulk2_shim_count()
-                   + (uint64_t)north_autospec_bulk_count()
-                   + (uint64_t)north_flex_tiny_shim_count();
-    /* Deduplicate known cross-module overlaps honestly via live table lookup. */
-    static const char *const k_as_overlaps[] = {
-        "IoReadOperationCount", "IoReadTransferCount",
-        "IoWriteOperationCount", "IoWriteTransferCount"
-    };
-    for (size_t i = 0; i < sizeof(k_as_overlaps) / sizeof(k_as_overlaps[0]); i++) {
-        if (north_find_gen_bulk_shim(k_as_overlaps[i]) != NULL
-         && north_find_autospec_bulk(k_as_overlaps[i]) != NULL) {
-            total -= 1u;
-        }
-    }
-    for (size_t i = 0; i < sizeof(k_core) / sizeof(k_core[0]); i++) {
-        if (north_find_gen_shim(k_core[i]) == NULL
-         && north_find_core_driver_shim(k_core[i]) == NULL
-         && north_find_wave1_driver_shim(k_core[i]) == NULL
-         && north_find_wave2_shim(k_core[i]) == NULL
-         && north_find_wave3_shim(k_core[i]) == NULL
-         && north_find_wave4_shim(k_core[i]) == NULL
-         && north_find_wave5_shim(k_core[i]) == NULL
-         && north_find_wave6_shim(k_core[i]) == NULL
-         && north_find_wave7_shim(k_core[i]) == NULL
-         && north_find_wave8_shim(k_core[i]) == NULL
-         && north_find_wave9_shim(k_core[i]) == NULL
-         && north_find_wave10_shim(k_core[i]) == NULL
-         && north_find_wave11_shim(k_core[i]) == NULL
-         && north_find_gen_bulk_shim(k_core[i]) == NULL
-         && north_find_gen_bulk2_shim(k_core[i]) == NULL
-         && north_find_autospec_bulk(k_core[i]) == NULL
-         && north_find_flex_tiny_shim(k_core[i]) == 0u) {
-            total += 1u;
-        }
-    }
-    return total;
+    rt_resolver_ensure_init();
+    return g_rt_total_c_exports;
 }
 
 /* ---------- 28 Real compiled MS x64 ABI ntoskrnl.exe export thunks ---------- */
@@ -576,6 +538,47 @@ static int ascii_cmp_ci(const char *a, const char *b) {
     return (*a == '\0') ? -1 : 1;
 }
 
+static int ascii_eq_cs(const char *a, const char *b) {
+    while (*a && (*a == *b)) { a++; b++; }
+    return *a == *b;
+}
+
+static uint32_t fnv1a_cs(const char *s) {
+    uint32_t h = 0x811C9DC5u;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p != 0u) {
+        h ^= (uint32_t)(*p++);
+        h *= 0x01000193u;
+    }
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    return h;
+}
+
+static uint32_t fnv1a_ci(const char *s) {
+    uint32_t h = 0x811C9DC5u;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p != 0u) {
+        unsigned char c = *p++;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + 32u);
+        h ^= (uint32_t)c;
+        h *= 0x01000193u;
+    }
+    h ^= h >> 16;
+    h *= 0x7FEB352Du;
+    h ^= h >> 15;
+    return h;
+}
+
+/* ---------- O(1) Flex Kernel Export Hash Table (zero heap, .bss only) ---------- */
+#define FLEX_HASH_SLOTS 8192u
+#define FLEX_HASH_MASK  (FLEX_HASH_SLOTS - 1u)
+#define FLEX_HASH_MAX_LOAD 6144u
+
+static uint16_t g_flex_exports_hash[FLEX_HASH_SLOTS];
+static uint8_t  g_flex_exports_hash_state = 0u; /* 0=uninit, 1=ready, 2=fallback */
+
 static void flex_exports_check_sorted(void) {
     if (g_flex_exports_sorted_checked != 0u) return;
     g_flex_exports_sorted_checked = 1u;
@@ -597,12 +600,44 @@ static void flex_exports_check_sorted(void) {
     g_flex_exports_sorted = sorted;
 }
 
+static void flex_exports_ensure_hash(void) {
+    if (__builtin_expect(__atomic_load_n(&g_flex_exports_hash_state, __ATOMIC_ACQUIRE) != 0u, 1)) {
+        return;
+    }
+    if (!g_flex_exports_table || g_flex_exports_count == 0u || g_flex_exports_count > FLEX_HASH_MAX_LOAD) {
+        __atomic_store_n(&g_flex_exports_hash_state, 2u, __ATOMIC_RELEASE);
+        flex_exports_check_sorted();
+        return;
+    }
+    for (uint32_t i = 0u; i < FLEX_HASH_SLOTS; i++) {
+        g_flex_exports_hash[i] = 0xFFFFu;
+    }
+    for (uint64_t i = 0u; i < g_flex_exports_count; i++) {
+        const char *en = g_flex_exports_table[i].name;
+        if (!en) continue;
+        uint32_t slot = fnv1a_ci(en) & FLEX_HASH_MASK;
+        for (;;) {
+            uint16_t cur = g_flex_exports_hash[slot];
+            if (cur == 0xFFFFu) {
+                g_flex_exports_hash[slot] = (uint16_t)i;
+                break;
+            }
+            if (ascii_eq_ci(g_flex_exports_table[cur].name, en)) {
+                break; /* keep first matching entry deterministically */
+            }
+            slot = (slot + 1u) & FLEX_HASH_MASK;
+        }
+    }
+    __atomic_store_n(&g_flex_exports_hash_state, 1u, __ATOMIC_RELEASE);
+}
+
 void hal_register_flex_exports(const NorthFlexExportEntry *table, uint64_t count) {
     g_flex_exports_table = table;
     g_flex_exports_count = (table != NULL) ? count : 0u;
     g_flex_exports_sorted_checked = 0u;
     g_flex_exports_sorted = 0u;
-    flex_exports_check_sorted();
+    __atomic_store_n(&g_flex_exports_hash_state, 0u, __ATOMIC_RELEASE);
+    flex_exports_ensure_hash();
 }
 
 void hal_register_flex_ordinals(const NorthFlexOrdinalEntry *table, uint64_t count) {
@@ -643,6 +678,18 @@ uint64_t north_find_flex_kernel_shim(const char *name) {
     if (!name || !g_flex_exports_table || g_flex_exports_count == 0u) {
         return 0u;
     }
+    flex_exports_ensure_hash();
+    if (__builtin_expect(g_flex_exports_hash_state == 1u, 1)) {
+        uint32_t slot = fnv1a_ci(name) & FLEX_HASH_MASK;
+        for (;;) {
+            uint16_t idx = g_flex_exports_hash[slot];
+            if (idx == 0xFFFFu) return 0u;
+            if (ascii_eq_ci(g_flex_exports_table[idx].name, name)) {
+                return g_flex_exports_table[idx].addr;
+            }
+            slot = (slot + 1u) & FLEX_HASH_MASK;
+        }
+    }
     flex_exports_check_sorted();
     if (g_flex_exports_sorted != 0u) {
         uint64_t lo = 0u;
@@ -650,14 +697,9 @@ uint64_t north_find_flex_kernel_shim(const char *name) {
         while (lo < hi) {
             uint64_t mid = lo + ((hi - lo) >> 1);
             int cmp = ascii_cmp_ci(g_flex_exports_table[mid].name, name);
-            if (cmp == 0) {
-                return g_flex_exports_table[mid].addr;
-            }
-            if (cmp < 0) {
-                lo = mid + 1u;
-            } else {
-                hi = mid;
-            }
+            if (cmp == 0) return g_flex_exports_table[mid].addr;
+            if (cmp < 0) lo = mid + 1u;
+            else hi = mid;
         }
         return 0u;
     }
@@ -690,119 +732,285 @@ uint64_t hal_flex_shim_count(void) {
     return north_flex_kernel_shim_count();
 }
 
-/* Curated primary takeover safe-list for real decompiled Win11 ntoskrnl.exe
- * flex_nt_* exports bound directly into loaded .sys driver IATs.
- * Returns:
- *   0 = not on primary safe-list (keep hand-written WDM thunk priority)
- *   1 = pure / hardware-CR8 / KUSER / KPCR / atomic (safe without NTOSRDAT.BIN)
- *   2 = data-backed (.rdata / .data / ALMOSTRO / CACHEALI; safe when NTOSRDAT.BIN mapped)
+/* ---------- Unified O(1) Runtime Resolver (zero heap, static .bss) ----------
+ * Replaces 78-entry linear safe-list scan + 29 linear inline checks + 18 chained
+ * cross-TU binary searches with:
+ *   1. g_ci_fast_map[256]: case-insensitive O(1) map for safe-list + 29 core thunks.
+ *   2. g_rt_shim_map[4096]: case-sensitive O(1) map for all 17 shim tables (~1,603 entries).
+ * Preserves 100% identical lookup priority, case sensitivity, overlap precedence,
+ * used_flex signaling, and autospec forwarding depth limit.
  */
-static uint8_t flex_primary_safe_kind(const char *name) {
+#define RT_CI_MAX_ENTRIES 128u
+#define RT_CI_HASH_SLOTS  256u
+#define RT_CI_HASH_MASK   (RT_CI_HASH_SLOTS - 1u)
+
+#define RT_SHIM_MAX_ENTRIES 2048u
+#define RT_SHIM_HASH_SLOTS  4096u
+#define RT_SHIM_HASH_MASK   (RT_SHIM_HASH_SLOTS - 1u)
+
+typedef struct RtCiEntry {
+    const char *name;
+    uint64_t inline_addr;
+    uint8_t safe_kind; /* 0=none, 1=pure safe, 2=data-backed safe */
+} RtCiEntry;
+
+typedef struct RtShimEntry {
+    const char *name;
+    uint64_t addr;
+    const char *target; /* non-NULL only for unresolved autospec forwarders */
+    uint8_t is_gen_only;
+} RtShimEntry;
+
+static RtCiEntry   g_ci_entries[RT_CI_MAX_ENTRIES];
+static uint8_t     g_ci_hash[RT_CI_HASH_SLOTS];
+static uint32_t    g_ci_count = 0u;
+
+static RtShimEntry g_rt_shim_entries[RT_SHIM_MAX_ENTRIES];
+static uint16_t    g_rt_shim_hash[RT_SHIM_HASH_SLOTS];
+static uint32_t    g_rt_shim_count = 0u;
+
+static uint32_t    g_rt_resolver_state = 0u; /* 0=uninit, 1=building, 2=ready */
+
+static RtCiEntry *rt_ci_upsert(const char *name) {
+    uint32_t slot = fnv1a_ci(name) & RT_CI_HASH_MASK;
+    for (;;) {
+        uint8_t idx = g_ci_hash[slot];
+        if (idx == 0xFFu) {
+            if (g_ci_count >= RT_CI_MAX_ENTRIES) return NULL;
+            uint32_t ni = g_ci_count++;
+            g_ci_entries[ni].name = name;
+            g_ci_entries[ni].inline_addr = 0u;
+            g_ci_entries[ni].safe_kind = 0u;
+            g_ci_hash[slot] = (uint8_t)ni;
+            return &g_ci_entries[ni];
+        }
+        if (ascii_eq_ci(g_ci_entries[idx].name, name)) {
+            return &g_ci_entries[idx];
+        }
+        slot = (slot + 1u) & RT_CI_HASH_MASK;
+    }
+}
+
+static const RtCiEntry *rt_ci_find(const char *name) {
+    uint32_t slot = fnv1a_ci(name) & RT_CI_HASH_MASK;
+    for (;;) {
+        uint8_t idx = g_ci_hash[slot];
+        if (idx == 0xFFu) return NULL;
+        if (ascii_eq_ci(g_ci_entries[idx].name, name)) {
+            return &g_ci_entries[idx];
+        }
+        slot = (slot + 1u) & RT_CI_HASH_MASK;
+    }
+}
+
+static int rt_shim_insert_unique(const char *name, uint64_t addr, const char *target, uint8_t is_gen_only) {
+    if (!name) return 0;
+    uint32_t slot = fnv1a_cs(name) & RT_SHIM_HASH_MASK;
+    for (;;) {
+        uint16_t idx = g_rt_shim_hash[slot];
+        if (idx == 0xFFFFu) {
+            if (g_rt_shim_count >= RT_SHIM_MAX_ENTRIES) return 0;
+            uint32_t ni = g_rt_shim_count++;
+            g_rt_shim_entries[ni].name = name;
+            g_rt_shim_entries[ni].addr = addr;
+            g_rt_shim_entries[ni].target = target;
+            g_rt_shim_entries[ni].is_gen_only = is_gen_only;
+            g_rt_shim_hash[slot] = (uint16_t)ni;
+            return 1;
+        }
+        if (ascii_eq_cs(g_rt_shim_entries[idx].name, name)) {
+            return 0; /* earlier table in priority order wins */
+        }
+        slot = (slot + 1u) & RT_SHIM_HASH_MASK;
+    }
+}
+
+static const RtShimEntry *rt_shim_find(const char *name) {
+    uint32_t slot = fnv1a_cs(name) & RT_SHIM_HASH_MASK;
+    for (;;) {
+        uint16_t idx = g_rt_shim_hash[slot];
+        if (idx == 0xFFFFu) return NULL;
+        if (ascii_eq_cs(g_rt_shim_entries[idx].name, name)) {
+            return &g_rt_shim_entries[idx];
+        }
+        slot = (slot + 1u) & RT_SHIM_HASH_MASK;
+    }
+}
+
+static void rt_register_ptr_table(const NorthPtrShimEntry *tbl, size_t count, uint64_t *unique_total) {
+    for (size_t i = 0u; i < count; i++) {
+        if (rt_shim_insert_unique(tbl[i].name, (uint64_t)(uintptr_t)tbl[i].fn, NULL, 0u)) {
+            *unique_total += 1u;
+        }
+    }
+}
+
+static void rt_resolver_ensure_init(void) {
+    if (__builtin_expect(__atomic_load_n(&g_rt_resolver_state, __ATOMIC_ACQUIRE) == 2u, 1)) {
+        return;
+    }
+    uint32_t expected = 0u;
+    if (!__atomic_compare_exchange_n(&g_rt_resolver_state, &expected, 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&g_rt_resolver_state, __ATOMIC_ACQUIRE) != 2u) {
+            hal_pause();
+        }
+        return;
+    }
+
+    for (uint32_t i = 0u; i < RT_CI_HASH_SLOTS; i++) g_ci_hash[i] = 0xFFu;
+    for (uint32_t i = 0u; i < RT_SHIM_HASH_SLOTS; i++) g_rt_shim_hash[i] = 0xFFFFu;
+    g_ci_count = 0u;
+    g_rt_shim_count = 0u;
+
+    /* 1. Register 29 inline MS-x64 core thunks (case-insensitive). */
+    static const struct { const char *name; uint64_t addr; } k_inline_thunks[] = {
+        { "RtlInitUnicodeString",         (uint64_t)(uintptr_t)&nt_thunk_RtlInitUnicodeString },
+        { "IoCreateDevice",               (uint64_t)(uintptr_t)&nt_thunk_IoCreateDevice },
+        { "IoDeleteDevice",               (uint64_t)(uintptr_t)&nt_thunk_IoDeleteDevice },
+        { "IofCompleteRequest",           (uint64_t)(uintptr_t)&nt_thunk_IofCompleteRequest },
+        { "KeInitializeSpinLock",         (uint64_t)(uintptr_t)&nt_thunk_KeInitializeSpinLock },
+        { "KeAcquireSpinLockRaiseToDpc",  (uint64_t)(uintptr_t)&nt_thunk_KeAcquireSpinLockRaiseToDpc },
+        { "KeReleaseSpinLock",            (uint64_t)(uintptr_t)&nt_thunk_KeReleaseSpinLock },
+        { "KeInitializeEvent",            (uint64_t)(uintptr_t)&nt_thunk_KeInitializeEvent },
+        { "KeSetEvent",                   (uint64_t)(uintptr_t)&nt_thunk_KeSetEvent },
+        { "ExAcquireFastMutex",           (uint64_t)(uintptr_t)&nt_thunk_ExAcquireFastMutex },
+        { "ExReleaseFastMutex",           (uint64_t)(uintptr_t)&nt_thunk_ExReleaseFastMutex },
+        { "ExAllocatePool2",              (uint64_t)(uintptr_t)&nt_thunk_ExAllocatePool2 },
+        { "ExFreePoolWithTag",            (uint64_t)(uintptr_t)&nt_thunk_ExFreePoolWithTag },
+        { "RtlCreateSecurityDescriptor",  (uint64_t)(uintptr_t)&nt_thunk_RtlCreateSecurityDescriptor },
+        { "MmLockPagableDataSection",     (uint64_t)(uintptr_t)&nt_thunk_MmLockPagableDataSection },
+        { "MmUnlockPagableImageSection",  (uint64_t)(uintptr_t)&nt_thunk_MmUnlockPagableImageSection },
+        { "RtlLengthSid",                 (uint64_t)(uintptr_t)&nt_thunk_RtlLengthSid },
+        { "RtlCreateAcl",                 (uint64_t)(uintptr_t)&nt_thunk_RtlCreateAcl },
+        { "RtlAddAccessAllowedAce",       (uint64_t)(uintptr_t)&nt_thunk_RtlAddAccessAllowedAce },
+        { "RtlSetDaclSecurityDescriptor", (uint64_t)(uintptr_t)&nt_thunk_RtlSetDaclSecurityDescriptor },
+        { "ObSetSecurityObjectByPointer", (uint64_t)(uintptr_t)&nt_thunk_ObSetSecurityObjectByPointer },
+        { "IoAcquireCancelSpinLock",      (uint64_t)(uintptr_t)&nt_thunk_IoAcquireCancelSpinLock },
+        { "IoReleaseCancelSpinLock",      (uint64_t)(uintptr_t)&nt_thunk_IoReleaseCancelSpinLock },
+        { "IoGetRequestorSessionId",      (uint64_t)(uintptr_t)&nt_thunk_IoGetRequestorSessionId },
+        { "KeResetEvent",                 (uint64_t)(uintptr_t)&nt_thunk_KeResetEvent },
+        { "KeReadStateEvent",             (uint64_t)(uintptr_t)&nt_thunk_KeReadStateEvent },
+        { "MmPageEntireDriver",           (uint64_t)(uintptr_t)&nt_thunk_MmPageEntireDriver },
+        { "ExInitializeFastMutex",        (uint64_t)(uintptr_t)&nt_thunk_ExInitializeFastMutex },
+        { "__chkstk",                     (uint64_t)(uintptr_t)&north_chkstk_probe }
+    };
+    for (size_t i = 0u; i < sizeof(k_inline_thunks) / sizeof(k_inline_thunks[0]); i++) {
+        RtCiEntry *e = rt_ci_upsert(k_inline_thunks[i].name);
+        if (e) e->inline_addr = k_inline_thunks[i].addr;
+    }
+
+    /* 2. Curated primary takeover safe-list for decompiled Win11 flex_nt_* exports.
+     *    kind=1: pure / hardware-CR8 / KUSER / KPCR / atomic (safe without NTOSRDAT.BIN)
+     *    kind=2: data-backed (.rdata/.data/ALMOSTRO/CACHEALI; safe when NTOSRDAT.BIN mapped)
+     */
     static const char *const k_pure_safe[] = {
-        /* 100% pure Unicode / ANSI / UTF-8 / CRT strings (0 refs to 0xfffff800...) */
-        "RtlInitUnicodeString",
-        "RtlCopyUnicodeString",
-        "RtlInitAnsiString",
-        "RtlInitString",
-        "RtlUTF8ToUnicodeN",
-        "strlen",
-        "wcslen",
-        "strcmp",
-        "strncmp",
-        "wcscmp",
-        "wcsncmp",
-        "wcschr",
-        "strnlen",
-        "wcsnlen",
-        /* 100% pure memory copy / move / compare */
-        "RtlCopyMemory",
-        "RtlMoveMemory",
-        "RtlCompareMemory",
-        "memcpy",
-        "memmove",
-        "memcmp",
-        "memchr",
-        /* 100% pure BitMap & bit-scan */
-        "RtlInitializeBitMap",
-        "RtlAreBitsSet",
-        "RtlAreBitsClear",
-        "RtlFindClearBits",
-        "RtlFindSetBits",
-        "RtlFindMostSignificantBit",
-        "RtlFindLeastSignificantBit",
-        /* 100% pure lock-free SList ops (lock cmpxchg16b), PushLock, SpinLock init, Event state */
-        "ExpInterlockedPushEntrySList",
-        "ExpInterlockedPopEntrySList",
-        "ExpInterlockedFlushSList",
-        "FirstEntrySList",
-        "ExQueryDepthSList",
-        "ExInitializePushLock",
-        "KeInitializeSpinLock",
-        "KeReadStateEvent",
-        /* 100% pure security descriptor / SID / PE header helpers */
-        "RtlLengthSid",
-        "RtlCreateSecurityDescriptor",
-        "RtlSetDaclSecurityDescriptor",
-        "RtlImageNtHeader",
-        "RtlImageDirectoryEntryToData",
-        /* 100% pure hardware CR8, Ring-0 KUSER_SHARED_DATA (0xFFFFF78000000000), & KPCR/KPRCB */
-        "KeGetCurrentIrql",
-        "ExVerifySuite",
-        "KeGetCurrentThread",
-        "IoGetCurrentProcess",
-        "PsGetCurrentProcess",
-        "PsGetCurrentThreadProcess",
-        "PsGetCurrentThreadId",
+        "RtlInitUnicodeString", "RtlCopyUnicodeString", "RtlInitAnsiString",
+        "RtlInitString", "RtlUTF8ToUnicodeN", "strlen", "wcslen", "strcmp",
+        "strncmp", "wcscmp", "wcsncmp", "wcschr", "strnlen", "wcsnlen",
+        "RtlCopyMemory", "RtlMoveMemory", "RtlCompareMemory", "memcpy",
+        "memmove", "memcmp", "memchr", "RtlInitializeBitMap", "RtlAreBitsSet",
+        "RtlAreBitsClear", "RtlFindClearBits", "RtlFindSetBits",
+        "RtlFindMostSignificantBit", "RtlFindLeastSignificantBit",
+        "ExpInterlockedPushEntrySList", "ExpInterlockedPopEntrySList",
+        "ExpInterlockedFlushSList", "FirstEntrySList", "ExQueryDepthSList",
+        "ExInitializePushLock", "KeInitializeSpinLock", "KeReadStateEvent",
+        "RtlLengthSid", "RtlCreateSecurityDescriptor",
+        "RtlSetDaclSecurityDescriptor", "RtlImageNtHeader",
+        "RtlImageDirectoryEntryToData", "KeGetCurrentIrql", "ExVerifySuite",
+        "KeGetCurrentThread", "IoGetCurrentProcess", "PsGetCurrentProcess",
+        "PsGetCurrentThreadProcess", "PsGetCurrentThreadId",
         "KeGetCurrentProcessorNumberEx"
     };
     static const char *const k_data_safe[] = {
-        /* Exports that reference .rdata / .data / ALMOSTRO / CACHEALI VAs (safe when NTOSRDAT.BIN mapped) */
-        "RtlEqualUnicodeString",
-        "RtlCompareUnicodeString",
-        "RtlUpperChar",
-        "strchr",
-        "RtlZeroMemory",
-        "RtlFillMemory",
-        "memset",
-        "RtlSetBits",
-        "RtlClearBits",
-        "RtlNumberOfSetBits",
-        "RtlFindClearBitsAndSet",
-        "RtlFindSetBitsAndClear",
-        "InitializeSListHead",
-        "RtlCreateAcl",
-        "RtlGetSuiteMask",
-        "RtlGetNtSystemRoot",
-        "RtlComputeCrc32",
-        "RtlSecondsSince1970ToTime",
-        "RtlTimeToSecondsSince1970",
-        "RtlTimeFieldsToTime",
-        "RtlTimeToTimeFields",
-        "KeQueryTimeIncrement",
-        "RtlAnsiStringToUnicodeSize",
-        "RtlOemStringToUnicodeSize",
-        "RtlxAnsiStringToUnicodeSize",
-        "RtlxOemStringToUnicodeSize",
-        "RtlHashUnicodeString",
-        "RtlUpcaseUnicodeChar",
-        "RtlDowncaseUnicodeChar"
+        "RtlEqualUnicodeString", "RtlCompareUnicodeString", "RtlUpperChar",
+        "strchr", "RtlZeroMemory", "RtlFillMemory", "memset", "RtlSetBits",
+        "RtlClearBits", "RtlNumberOfSetBits", "RtlFindClearBitsAndSet",
+        "RtlFindSetBitsAndClear", "InitializeSListHead", "RtlCreateAcl",
+        "RtlGetSuiteMask", "RtlGetNtSystemRoot", "RtlComputeCrc32",
+        "RtlSecondsSince1970ToTime", "RtlTimeToSecondsSince1970",
+        "RtlTimeFieldsToTime", "RtlTimeToTimeFields", "KeQueryTimeIncrement",
+        "RtlAnsiStringToUnicodeSize", "RtlOemStringToUnicodeSize",
+        "RtlxAnsiStringToUnicodeSize", "RtlxOemStringToUnicodeSize",
+        "RtlHashUnicodeString", "RtlUpcaseUnicodeChar", "RtlDowncaseUnicodeChar"
     };
     for (size_t i = 0u; i < sizeof(k_pure_safe) / sizeof(k_pure_safe[0]); i++) {
-        if (ascii_eq_ci(name, k_pure_safe[i])) return 1u;
+        RtCiEntry *e = rt_ci_upsert(k_pure_safe[i]);
+        if (e) e->safe_kind = 1u;
     }
     for (size_t i = 0u; i < sizeof(k_data_safe) / sizeof(k_data_safe[0]); i++) {
-        if (ascii_eq_ci(name, k_data_safe[i])) return 2u;
+        RtCiEntry *e = rt_ci_upsert(k_data_safe[i]);
+        if (e && e->safe_kind == 0u) e->safe_kind = 2u;
     }
-    return 0u;
+
+    /* 3. Register all 16 non-gen tables in exact original priority order. */
+    uint64_t unique_total = 0u;
+    rt_register_ptr_table(g_north_core_driver_shims,  north_core_driver_shim_count(),  &unique_total);
+    rt_register_ptr_table(g_north_wave1_driver_shims, north_wave1_driver_shim_count(), &unique_total);
+    rt_register_ptr_table(g_north_wave2_shims,        north_wave2_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave3_shims,        north_wave3_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave4_shims,        north_wave4_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave5_shims,        north_wave5_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave6_shims,        north_wave6_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave7_shims,        north_wave7_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave8_shims,        north_wave8_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave9_shims,        north_wave9_shim_count(),        &unique_total);
+    rt_register_ptr_table(g_north_wave10_shims,       north_wave10_shim_count(),       &unique_total);
+    rt_register_ptr_table(g_north_wave11_shims,       north_wave11_shim_count(),       &unique_total);
+    rt_register_ptr_table(g_north_gen_bulk_shims,     north_gen_bulk_shim_count(),     &unique_total);
+    rt_register_ptr_table(g_north_gen_bulk2_shims,    north_gen_bulk2_shim_count(),    &unique_total);
+
+    size_t as_cnt = (size_t)north_autospec_bulk_count();
+    for (size_t i = 0u; i < as_cnt; i++) {
+        const NorthAutospecEntry *ae = &g_north_autospec_bulk[i];
+        const char *tgt = (ae->addr != 0u) ? NULL : ae->target;
+        if (rt_shim_insert_unique(ae->name, ae->addr, tgt, 0u)) {
+            unique_total += 1u;
+        }
+    }
+
+    size_t ft_cnt = (size_t)north_flex_tiny_shim_count();
+    for (size_t i = 0u; i < ft_cnt; i++) {
+        if (rt_shim_insert_unique(g_north_flex_tiny_shims[i].name, g_north_flex_tiny_shims[i].addr, NULL, 0u)) {
+            unique_total += 1u;
+        }
+    }
+
+    /* 4. Register gen_wdm_shims (is_gen_only=1; guarded by O(1) north_find_export). */
+    size_t gen_cnt = north_gen_shim_count();
+    for (size_t i = 0u; i < gen_cnt; i++) {
+        const char *gn = g_north_gen_shims[i].name;
+        void *gfn = g_north_gen_shims[i].fn;
+        if (!gn) continue;
+        if (north_find_export(gn) >= 0 && gfn != NULL) {
+            if (rt_shim_insert_unique(gn, (uint64_t)(uintptr_t)gfn, NULL, 1u)) {
+                unique_total += 1u;
+            }
+        } else if (rt_shim_find(gn) == NULL) {
+            unique_total += 1u;
+        }
+    }
+
+    /* 5. Include the 28 core thunks absent from all 17 tables (matches historical total). */
+    for (size_t i = 0u; i < 28u; i++) {
+        if (rt_shim_find(k_inline_thunks[i].name) == NULL) {
+            unique_total += 1u;
+        }
+    }
+    g_rt_total_c_exports = unique_total;
+
+    __atomic_store_n(&g_rt_resolver_state, 2u, __ATOMIC_RELEASE);
 }
 
 static uint64_t resolve_nt_export_depth(const char *name, uint32_t depth, int *used_flex) {
     if (!name || depth > 3u) return 0u;
     if (used_flex) *used_flex = 0;
 
-    /* Primary takeover: verified safe decompiled Win11 flex_nt_* exports take priority! */
-    if (g_flex_exports_table != NULL && g_flex_exports_count > 0u) {
-        uint8_t kind = flex_primary_safe_kind(name);
+    rt_resolver_ensure_init();
+
+    const RtCiEntry *ci = rt_ci_find(name);
+    /* Primary takeover: verified safe decompiled Win11 flex_nt_* exports take priority. */
+    if (ci != NULL && g_flex_exports_table != NULL && g_flex_exports_count > 0u) {
+        uint8_t kind = ci->safe_kind;
         if (kind == 1u || (kind == 2u && hal_flex_data_window_count() > 0u)) {
             uint64_t fk_primary = north_find_flex_kernel_shim(name);
             if (fk_primary != 0u) {
@@ -812,114 +1020,28 @@ static uint64_t resolve_nt_export_depth(const char *name, uint32_t depth, int *u
         }
     }
 
-    if (ascii_eq_ci(name, "RtlInitUnicodeString"))         return (uint64_t)(uintptr_t)&nt_thunk_RtlInitUnicodeString;
-    if (ascii_eq_ci(name, "IoCreateDevice"))               return (uint64_t)(uintptr_t)&nt_thunk_IoCreateDevice;
-    if (ascii_eq_ci(name, "IoDeleteDevice"))               return (uint64_t)(uintptr_t)&nt_thunk_IoDeleteDevice;
-    if (ascii_eq_ci(name, "IofCompleteRequest"))           return (uint64_t)(uintptr_t)&nt_thunk_IofCompleteRequest;
-    if (ascii_eq_ci(name, "KeInitializeSpinLock"))         return (uint64_t)(uintptr_t)&nt_thunk_KeInitializeSpinLock;
-    if (ascii_eq_ci(name, "KeAcquireSpinLockRaiseToDpc"))  return (uint64_t)(uintptr_t)&nt_thunk_KeAcquireSpinLockRaiseToDpc;
-    if (ascii_eq_ci(name, "KeReleaseSpinLock"))            return (uint64_t)(uintptr_t)&nt_thunk_KeReleaseSpinLock;
-    if (ascii_eq_ci(name, "KeInitializeEvent"))            return (uint64_t)(uintptr_t)&nt_thunk_KeInitializeEvent;
-    if (ascii_eq_ci(name, "KeSetEvent"))                   return (uint64_t)(uintptr_t)&nt_thunk_KeSetEvent;
-    if (ascii_eq_ci(name, "ExAcquireFastMutex"))           return (uint64_t)(uintptr_t)&nt_thunk_ExAcquireFastMutex;
-    if (ascii_eq_ci(name, "ExReleaseFastMutex"))           return (uint64_t)(uintptr_t)&nt_thunk_ExReleaseFastMutex;
-    if (ascii_eq_ci(name, "ExAllocatePool2"))              return (uint64_t)(uintptr_t)&nt_thunk_ExAllocatePool2;
-    if (ascii_eq_ci(name, "ExFreePoolWithTag"))            return (uint64_t)(uintptr_t)&nt_thunk_ExFreePoolWithTag;
-    if (ascii_eq_ci(name, "RtlCreateSecurityDescriptor"))  return (uint64_t)(uintptr_t)&nt_thunk_RtlCreateSecurityDescriptor;
-    if (ascii_eq_ci(name, "MmLockPagableDataSection"))      return (uint64_t)(uintptr_t)&nt_thunk_MmLockPagableDataSection;
-    if (ascii_eq_ci(name, "MmUnlockPagableImageSection"))   return (uint64_t)(uintptr_t)&nt_thunk_MmUnlockPagableImageSection;
-    if (ascii_eq_ci(name, "RtlLengthSid"))                  return (uint64_t)(uintptr_t)&nt_thunk_RtlLengthSid;
-    if (ascii_eq_ci(name, "RtlCreateAcl"))                  return (uint64_t)(uintptr_t)&nt_thunk_RtlCreateAcl;
-    if (ascii_eq_ci(name, "RtlAddAccessAllowedAce"))        return (uint64_t)(uintptr_t)&nt_thunk_RtlAddAccessAllowedAce;
-    if (ascii_eq_ci(name, "RtlSetDaclSecurityDescriptor"))  return (uint64_t)(uintptr_t)&nt_thunk_RtlSetDaclSecurityDescriptor;
-    if (ascii_eq_ci(name, "ObSetSecurityObjectByPointer"))  return (uint64_t)(uintptr_t)&nt_thunk_ObSetSecurityObjectByPointer;
-    if (ascii_eq_ci(name, "IoAcquireCancelSpinLock"))       return (uint64_t)(uintptr_t)&nt_thunk_IoAcquireCancelSpinLock;
-    if (ascii_eq_ci(name, "IoReleaseCancelSpinLock"))       return (uint64_t)(uintptr_t)&nt_thunk_IoReleaseCancelSpinLock;
-    if (ascii_eq_ci(name, "IoGetRequestorSessionId"))       return (uint64_t)(uintptr_t)&nt_thunk_IoGetRequestorSessionId;
-    if (ascii_eq_ci(name, "KeResetEvent"))                  return (uint64_t)(uintptr_t)&nt_thunk_KeResetEvent;
-    if (ascii_eq_ci(name, "KeReadStateEvent"))              return (uint64_t)(uintptr_t)&nt_thunk_KeReadStateEvent;
-    if (ascii_eq_ci(name, "MmPageEntireDriver"))            return (uint64_t)(uintptr_t)&nt_thunk_MmPageEntireDriver;
-    if (ascii_eq_ci(name, "ExInitializeFastMutex"))         return (uint64_t)(uintptr_t)&nt_thunk_ExInitializeFastMutex;
-    if (ascii_eq_ci(name, "__chkstk"))                      return (uint64_t)(uintptr_t)&north_chkstk_probe;
-    void *core_fn = north_find_core_driver_shim(name);
-    if (core_fn != NULL) {
-        return (uint64_t)(uintptr_t)core_fn;
+    if (ci != NULL && ci->inline_addr != 0u) {
+        return ci->inline_addr;
     }
-    void *w1_fn = north_find_wave1_driver_shim(name);
-    if (w1_fn != NULL) {
-        return (uint64_t)(uintptr_t)w1_fn;
-    }
-    void *w2_fn = north_find_wave2_shim(name);
-    if (w2_fn != NULL) {
-        return (uint64_t)(uintptr_t)w2_fn;
-    }
-    void *w3_fn = north_find_wave3_shim(name);
-    if (w3_fn != NULL) {
-        return (uint64_t)(uintptr_t)w3_fn;
-    }
-    void *w4_fn = north_find_wave4_shim(name);
-    if (w4_fn != NULL) {
-        return (uint64_t)(uintptr_t)w4_fn;
-    }
-    void *w5_fn = north_find_wave5_shim(name);
-    if (w5_fn != NULL) {
-        return (uint64_t)(uintptr_t)w5_fn;
-    }
-    void *w6_fn = north_find_wave6_shim(name);
-    if (w6_fn != NULL) {
-        return (uint64_t)(uintptr_t)w6_fn;
-    }
-    void *w7_fn = north_find_wave7_shim(name);
-    if (w7_fn != NULL) {
-        return (uint64_t)(uintptr_t)w7_fn;
-    }
-    void *w8_fn = north_find_wave8_shim(name);
-    if (w8_fn != NULL) {
-        return (uint64_t)(uintptr_t)w8_fn;
-    }
-    void *w9_fn = north_find_wave9_shim(name);
-    if (w9_fn != NULL) {
-        return (uint64_t)(uintptr_t)w9_fn;
-    }
-    void *w10_fn = north_find_wave10_shim(name);
-    if (w10_fn != NULL) {
-        return (uint64_t)(uintptr_t)w10_fn;
-    }
-    void *w11_fn = north_find_wave11_shim(name);
-    if (w11_fn != NULL) {
-        return (uint64_t)(uintptr_t)w11_fn;
-    }
-    void *gb_fn = north_find_gen_bulk_shim(name);
-    if (gb_fn != NULL) {
-        return (uint64_t)(uintptr_t)gb_fn;
-    }
-    void *gb2_fn = north_find_gen_bulk2_shim(name);
-    if (gb2_fn != NULL) {
-        return (uint64_t)(uintptr_t)gb2_fn;
-    }
-    const NorthAutospecEntry *as_ent = north_find_autospec_bulk(name);
-    if (as_ent != NULL) {
-        if (as_ent->addr != 0u) {
-            return as_ent->addr;
-        }
-        if (as_ent->target != NULL) {
-            return resolve_nt_export_depth(as_ent->target, depth + 1u, used_flex);
+
+    const RtShimEntry *ent = rt_shim_find(name);
+    if (ent != NULL && ent->is_gen_only == 0u) {
+        if (ent->addr != 0u) return ent->addr;
+        if (ent->target != NULL) {
+            return resolve_nt_export_depth(ent->target, depth + 1u, used_flex);
         }
     }
-    uint64_t ft_fn = north_find_flex_tiny_shim(name);
-    if (ft_fn != 0u) {
-        return ft_fn;
-    }
-    uint64_t fk_fn = north_find_flex_kernel_shim(name);
-    if (fk_fn != 0u) {
-        if (used_flex) *used_flex = 1;
-        return fk_fn;
-    }
-    if (north_find_export(name) >= 0) {
-        void *gen_fn = north_find_gen_shim(name);
-        if (gen_fn != NULL) {
-            return (uint64_t)(uintptr_t)gen_fn;
+
+    if (g_flex_exports_table != NULL && g_flex_exports_count > 0u) {
+        uint64_t fk_fn = north_find_flex_kernel_shim(name);
+        if (fk_fn != 0u) {
+            if (used_flex) *used_flex = 1;
+            return fk_fn;
         }
+    }
+
+    if (ent != NULL) {
+        return ent->addr; /* pre-verified north_find_export(name) >= 0 */
     }
     return 0u;
 }
@@ -1625,7 +1747,9 @@ static void p0_write_sig4(uint64_t addr, uint8_t b0, uint8_t b1, uint8_t b2, uin
 }
 
 static void p0_write_oem(uint64_t hdr) {
-    static const char k_oem[14] = "FLEXOSWIN11KRN";
+    static const char k_oem[14] = {
+        'F','L','E','X','O','S','W','I','N','1','1','K','R','N'
+    };
     for (uint64_t i = 0u; i < 14u; i++) {
         hal_flex_store_u8(hdr + 10u + i, (uint8_t)k_oem[i]);
     }
@@ -1913,7 +2037,7 @@ static void flex_run_phase0_boot_proof(uint32_t *passed, uint32_t *total) {
     /* RSDP v2 */
     p0_write_sig4(rsdp + 0u, 'R', 'S', 'D', ' ');
     p0_write_sig4(rsdp + 4u, 'P', 'T', 'R', ' ');
-    static const char k_rsdp_oem[6] = "FLEXOS";
+    static const char k_rsdp_oem[6] = { 'F','L','E','X','O','S' };
     for (uint64_t i = 0u; i < 6u; i++) hal_flex_store_u8(rsdp + 9u + i, (uint8_t)k_rsdp_oem[i]);
     hal_flex_store_u8(rsdp + 15u, 2u);
     hal_flex_store_u32(rsdp + 20u, 36u);
@@ -3020,7 +3144,9 @@ static void dn_write_sig4(uint64_t va, uint8_t b0, uint8_t b1, uint8_t b2, uint8
 }
 
 static void dn_write_oem(uint64_t hdr) {
-    static const char k_oem[14] = "FLEXOSWIN11KRN";
+    static const char k_oem[14] = {
+        'F','L','E','X','O','S','W','I','N','1','1','K','R','N'
+    };
     for (uint64_t i = 0u; i < 14u; i++) {
         dn_wr8(hdr + 10u + i, (uint8_t)k_oem[i]);
     }
@@ -3216,7 +3342,7 @@ static void dropin_run_phase0_boot(
 
     dn_write_sig4(rsdp + 0u, 'R', 'S', 'D', ' ');
     dn_write_sig4(rsdp + 4u, 'P', 'T', 'R', ' ');
-    static const char k_rsdp_oem[6] = "FLEXOS";
+    static const char k_rsdp_oem[6] = { 'F','L','E','X','O','S' };
     for (uint64_t i = 0u; i < 6u; i++) dn_wr8(rsdp + 9u + i, (uint8_t)k_rsdp_oem[i]);
     dn_wr8(rsdp + 15u, 2u);
     dn_wr32(rsdp + 20u, 36u);

@@ -6,9 +6,9 @@
 //! thread creation, preemption, user-mode startup, or multiprocessor scheduling.
 
 use north_core::scheduler::{Scheduler, SchedulerError, ThreadState};
-use north_hal_x64::context::{
-    initialize_kernel_context, switch_context, ContextError, KernelContext,
-};
+#[cfg(target_arch = "x86_64")]
+use north_hal_x64::context::switch_context;
+use north_hal_x64::context::{initialize_kernel_context, ContextError, KernelContext};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum KernelThreadError {
@@ -196,22 +196,30 @@ impl<const N: usize> KernelThreadTable<N> {
         if self.contexts[current].is_none() || self.contexts[next].is_none() {
             return Err(KernelThreadError::MissingContext);
         }
-        if current < next {
-            let (low, high) = self.contexts.split_at_mut(next);
-            let save = low[current]
-                .as_mut()
-                .ok_or(KernelThreadError::MissingContext)?;
-            let load = high[0].as_ref().ok_or(KernelThreadError::MissingContext)?;
-            unsafe { switch_context(save, load) };
-        } else {
-            let (low, high) = self.contexts.split_at_mut(current);
-            let load = low[next]
-                .as_ref()
-                .ok_or(KernelThreadError::MissingContext)?;
-            let save = high[0].as_mut().ok_or(KernelThreadError::MissingContext)?;
-            unsafe { switch_context(save, load) };
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (current, next);
+            Err(KernelThreadError::InvalidState)
         }
-        Ok(())
+        #[cfg(target_arch = "x86_64")]
+        {
+            if current < next {
+                let (low, high) = self.contexts.split_at_mut(next);
+                let save = low[current]
+                    .as_mut()
+                    .ok_or(KernelThreadError::MissingContext)?;
+                let load = high[0].as_ref().ok_or(KernelThreadError::MissingContext)?;
+                unsafe { switch_context(save, load) };
+            } else {
+                let (low, high) = self.contexts.split_at_mut(current);
+                let load = low[next]
+                    .as_ref()
+                    .ok_or(KernelThreadError::MissingContext)?;
+                let save = high[0].as_mut().ok_or(KernelThreadError::MissingContext)?;
+                unsafe { switch_context(save, load) };
+            }
+            Ok(())
+        }
     }
 }
 

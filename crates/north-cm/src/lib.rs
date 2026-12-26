@@ -30,19 +30,110 @@ pub struct FixedName {
     len: u8,
 }
 
+/// Compact separate-chaining index over `0..N` slots (`0` = empty, `slot + 1` = occupied).
+#[derive(Clone, Copy, Debug)]
+struct SlotHashIndex<const N: usize> {
+    heads: [u16; N],
+    next: [u16; N],
+}
+
+impl<const N: usize> SlotHashIndex<N> {
+    const ENABLED: bool = N > 0 && N < u16::MAX as usize;
+
+    const fn new() -> Self {
+        Self {
+            heads: [0; N],
+            next: [0; N],
+        }
+    }
+
+    #[inline]
+    const fn bucket(hash: u32) -> usize {
+        if N == 0 {
+            0
+        } else if N.is_power_of_two() {
+            (hash as usize) & (N - 1)
+        } else {
+            ((hash as u64 * N as u64) >> 32) as usize
+        }
+    }
+
+    #[inline]
+    fn insert(&mut self, slot: usize, hash: u32) {
+        if !Self::ENABLED {
+            return;
+        }
+        let b = Self::bucket(hash);
+        self.next[slot] = self.heads[b];
+        self.heads[b] = (slot + 1) as u16;
+    }
+
+    #[inline]
+    fn remove(&mut self, slot: usize, hash: u32) {
+        if !Self::ENABLED {
+            return;
+        }
+        let target = (slot + 1) as u16;
+        let b = Self::bucket(hash);
+        let mut cursor = self.heads[b];
+        if cursor == target {
+            self.heads[b] = self.next[slot];
+            self.next[slot] = 0;
+            return;
+        }
+        while cursor != 0 {
+            let cur_slot = usize::from(cursor - 1);
+            let next_id = self.next[cur_slot];
+            if next_id == target {
+                self.next[cur_slot] = self.next[slot];
+                self.next[slot] = 0;
+                return;
+            }
+            cursor = next_id;
+        }
+    }
+
+    #[inline]
+    fn find(&self, hash: u32, mut matches: impl FnMut(usize) -> bool) -> Option<usize> {
+        if !Self::ENABLED {
+            return None;
+        }
+        let mut cursor = self.heads[Self::bucket(hash)];
+        while cursor != 0 {
+            let slot = usize::from(cursor - 1);
+            if matches(slot) {
+                return Some(slot);
+            }
+            cursor = self.next[slot];
+        }
+        None
+    }
+}
+
+/// ASCII case-folded hash combined with owning key index so both case-sensitive
+/// and case-insensitive lookups share one bucket chain.
+#[inline]
+fn hash_scoped_name(owner: usize, name: &[u8]) -> u32 {
+    let mut hash: u32 = (owner as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) as u32 ^ 0x811c_9dc5;
+    for &b in name {
+        let folded = if b.is_ascii_uppercase() { b | 0x20 } else { b };
+        hash = hash.rotate_left(5) ^ u32::from(folded);
+    }
+    hash.wrapping_mul(0x9E37_79B9)
+}
+
 impl FixedName {
     pub fn parse_ascii(name: &str, case_insensitive: bool) -> Result<Self, RegistryError> {
-        if name.is_empty() || name.len() > MAX_NAME_BYTES || name.bytes().any(|byte| byte == 0) {
+        let src = name.as_bytes();
+        if src.is_empty() || src.len() > MAX_NAME_BYTES || src.contains(&0) {
             return Err(RegistryError::InvalidName);
         }
         let _ = case_insensitive;
         let mut bytes = [0; MAX_NAME_BYTES];
-        for (index, byte) in name.bytes().enumerate() {
-            bytes[index] = byte;
-        }
+        bytes[..src.len()].copy_from_slice(src);
         Ok(Self {
             bytes,
-            len: name.len() as u8,
+            len: src.len() as u8,
         })
     }
 
@@ -79,7 +170,13 @@ impl RegistryValue {
 #[derive(Clone, Copy, Debug)]
 pub struct RegistryHive<const KEYS: usize, const VALUES: usize> {
     keys: [Option<KeyNode>; KEYS],
+    key_hashes: [u32; KEYS],
+    key_index: SlotHashIndex<KEYS>,
+    key_free_hint: usize,
     values: [Option<RegistryValue>; VALUES],
+    value_hashes: [u32; VALUES],
+    value_index: SlotHashIndex<VALUES>,
+    value_free_hint: usize,
     case_insensitive: bool,
 }
 
@@ -88,7 +185,13 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
     pub const fn new(case_insensitive: bool) -> Self {
         let mut hive = Self {
             keys: [None; KEYS],
+            key_hashes: [0; KEYS],
+            key_index: SlotHashIndex::new(),
+            key_free_hint: if KEYS != 0 { 1 } else { 0 },
             values: [None; VALUES],
+            value_hashes: [0; VALUES],
+            value_index: SlotHashIndex::new(),
+            value_free_hint: 0,
             case_insensitive,
         };
         if KEYS != 0 {
@@ -123,24 +226,49 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
             .ok_or(RegistryError::InvalidKey)
     }
 
-    fn names_equal(case_insensitive: bool, left: FixedName, right: FixedName) -> bool {
-        let (left, right) = (left.as_bytes(), right.as_bytes());
-        if left.len() != right.len() {
-            return false;
+    #[inline]
+    fn names_equal(case_insensitive: bool, left: &[u8], right: &[u8]) -> bool {
+        if left == right {
+            return true;
         }
-        if case_insensitive {
-            left.eq_ignore_ascii_case(right)
-        } else {
-            left == right
-        }
+        case_insensitive && left.eq_ignore_ascii_case(right)
     }
 
-    fn child_index(&self, parent: usize, name: FixedName) -> Option<usize> {
+    #[inline]
+    fn child_index(&self, parent: usize, name: &[u8], hash: u32) -> Option<usize> {
+        if SlotHashIndex::<KEYS>::ENABLED {
+            return self.key_index.find(hash, |slot| {
+                self.key_hashes[slot] == hash
+                    && self.keys[slot].is_some_and(|node| {
+                        node.parent == Some(parent)
+                            && Self::names_equal(self.case_insensitive, node.name.as_bytes(), name)
+                    })
+            });
+        }
         self.keys.iter().enumerate().find_map(|(index, key)| {
             key.and_then(|node| {
                 (node.parent == Some(parent)
-                    && Self::names_equal(self.case_insensitive, node.name, name))
+                    && Self::names_equal(self.case_insensitive, node.name.as_bytes(), name))
                 .then_some(index)
+            })
+        })
+    }
+
+    #[inline]
+    fn value_slot(&self, key_index: usize, name: &[u8], hash: u32) -> Option<usize> {
+        if SlotHashIndex::<VALUES>::ENABLED {
+            return self.value_index.find(hash, |slot| {
+                self.value_hashes[slot] == hash
+                    && self.values[slot].as_ref().is_some_and(|value| {
+                        value.key == key_index
+                            && Self::names_equal(self.case_insensitive, value.name.as_bytes(), name)
+                    })
+            });
+        }
+        self.values.iter().position(|slot| {
+            slot.as_ref().is_some_and(|value| {
+                value.key == key_index
+                    && Self::names_equal(self.case_insensitive, value.name.as_bytes(), name)
             })
         })
     }
@@ -151,18 +279,27 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
         if normalized.len == 0 {
             return Err(RegistryError::InvalidName);
         }
-        if let Some(existing) = self.child_index(parent, normalized) {
+        let name_bytes = normalized.as_bytes();
+        let hash = hash_scoped_name(parent, name_bytes);
+        if let Some(existing) = self.child_index(parent, name_bytes, hash) {
             return Ok(existing);
         }
-        let Some(index) = self.keys.iter().position(Option::is_none) else {
+        let Some(rel) = self.keys[self.key_free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(RegistryError::TableFull);
         };
+        let index = self.key_free_hint + rel;
         self.keys[index] = Some(KeyNode {
             parent: Some(parent),
             name: normalized,
             child_count: 0,
             value_count: 0,
         });
+        self.key_hashes[index] = hash;
+        self.key_index.insert(index, hash);
+        self.key_free_hint = index + 1;
         self.key_mut(parent)?.child_count += 1;
         Ok(index)
     }
@@ -173,9 +310,13 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
         }
         let mut current = 0usize;
         for component in path[1..].split('\\').filter(|part| !part.is_empty()) {
-            let normalized = self.normalize(component)?;
+            let bytes = component.as_bytes();
+            if bytes.len() > MAX_NAME_BYTES || bytes.contains(&0) {
+                return Err(RegistryError::InvalidName);
+            }
+            let hash = hash_scoped_name(current, bytes);
             current = self
-                .child_index(current, normalized)
+                .child_index(current, bytes, hash)
                 .ok_or(RegistryError::NotFound)?;
         }
         Ok(current)
@@ -193,20 +334,23 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
             return Err(RegistryError::ValueTooLarge);
         }
         let normalized = self.normalize(name)?;
-        let case_insensitive = self.case_insensitive;
-        let existing = self.values.iter_mut().flatten().find(|value| {
-            value.key == key_index && Self::names_equal(case_insensitive, value.name, normalized)
-        });
-        if let Some(value) = existing {
+        let name_bytes = normalized.as_bytes();
+        let hash = hash_scoped_name(key_index, name_bytes);
+        if let Some(slot) = self.value_slot(key_index, name_bytes, hash) {
+            let value = self.values[slot].as_mut().expect("indexed registry value");
             value.value_type = value_type;
             value.data = [0; MAX_VALUE_BYTES];
             value.data[..data.len()].copy_from_slice(data);
             value.data_len = data.len() as u16;
             return Ok(());
         }
-        let Some(index) = self.values.iter().position(Option::is_none) else {
+        let Some(rel) = self.values[self.value_free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(RegistryError::TableFull);
         };
+        let index = self.value_free_hint + rel;
         let mut stored = RegistryValue {
             name: normalized,
             value_type,
@@ -216,6 +360,9 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
         };
         stored.data[..data.len()].copy_from_slice(data);
         self.values[index] = Some(stored);
+        self.value_hashes[index] = hash;
+        self.value_index.insert(index, hash);
+        self.value_free_hint = index + 1;
         self.key_mut(key_index)?.value_count += 1;
         Ok(())
     }
@@ -226,17 +373,15 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
         name: &str,
     ) -> Result<RegistryValue, RegistryError> {
         self.key(key_index)?;
-        let normalized = self.normalize(name)?;
-        let case_insensitive = self.case_insensitive;
-        self.values
-            .iter()
-            .flatten()
-            .copied()
-            .find(|value| {
-                value.key == key_index
-                    && Self::names_equal(case_insensitive, value.name, normalized)
-            })
-            .ok_or(RegistryError::NotFound)
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES || bytes.contains(&0) {
+            return Err(RegistryError::InvalidName);
+        }
+        let hash = hash_scoped_name(key_index, bytes);
+        let slot = self
+            .value_slot(key_index, bytes, hash)
+            .ok_or(RegistryError::NotFound)?;
+        Ok(self.values[slot].expect("indexed registry value"))
     }
 
     pub fn enumerate_children(&self, key_index: usize) -> impl Iterator<Item = usize> + '_ {
@@ -256,12 +401,24 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
         if key.child_count != 0 {
             return Err(RegistryError::KeyInUse);
         }
-        for value in self.values.iter_mut() {
-            if value.is_some_and(|entry| entry.key == key_index) {
-                *value = None;
+        if key.value_count != 0 {
+            for slot in 0..VALUES {
+                if self.values[slot].is_some_and(|entry| entry.key == key_index) {
+                    self.values[slot] = None;
+                    self.value_index.remove(slot, self.value_hashes[slot]);
+                    self.value_hashes[slot] = 0;
+                    if slot < self.value_free_hint {
+                        self.value_free_hint = slot;
+                    }
+                }
             }
         }
         self.keys[key_index] = None;
+        self.key_index.remove(key_index, self.key_hashes[key_index]);
+        self.key_hashes[key_index] = 0;
+        if key_index < self.key_free_hint {
+            self.key_free_hint = key_index;
+        }
         if let Some(parent) = key.parent {
             self.key_mut(parent)?.child_count -= 1;
         }
@@ -283,17 +440,21 @@ impl<const KEYS: usize, const VALUES: usize> RegistryHive<KEYS, VALUES> {
     /// Returns [`RegistryError::NotFound`] when the value does not exist.
     pub fn delete_value(&mut self, key_index: usize, name: &str) -> Result<(), RegistryError> {
         self.key(key_index)?;
-        let normalized = self.normalize(name)?;
-        let case_insensitive = self.case_insensitive;
-        let Some(position) = self.values.iter().position(|value| {
-            value.is_some_and(|entry| {
-                entry.key == key_index
-                    && Self::names_equal(case_insensitive, entry.name, normalized)
-            })
-        }) else {
+        let bytes = name.as_bytes();
+        if bytes.is_empty() || bytes.len() > MAX_NAME_BYTES || bytes.contains(&0) {
+            return Err(RegistryError::InvalidName);
+        }
+        let hash = hash_scoped_name(key_index, bytes);
+        let Some(position) = self.value_slot(key_index, bytes, hash) else {
             return Err(RegistryError::NotFound);
         };
         self.values[position] = None;
+        self.value_index
+            .remove(position, self.value_hashes[position]);
+        self.value_hashes[position] = 0;
+        if position < self.value_free_hint {
+            self.value_free_hint = position;
+        }
         if let Ok(key) = self.key_mut(key_index) {
             key.value_count = key.value_count.saturating_sub(1);
         }

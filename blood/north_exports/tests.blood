@@ -1660,3 +1660,59 @@ test "rt_core24..27 close all 833 pending exports (3361/3361 coverage)" {
     assert !north_exports.has_callable_body_26(empty_name)
     assert !north_exports.has_callable_body_27(empty_name)
 }
+
+test "O(1) export hash index matches every catalog entry and edge cases" {
+    let tbl = north_exports.build_default_export_table()
+    assert tbl.count == 3361u32
+    let n = tbl.count.to_u64()
+    let wbuf: [u8; 128] = [0u8; 128]
+    for i in 0u64..n {
+        let e = tbl.entries[i]
+        let nlen = e.name_len.to_u64()
+        let r_ascii = north_exports.lookup_system_routine(tbl, e.name[0u64..nlen])
+        let .Some(found_a) = r_ascii else { assert false; return }
+        assert found_a.routine_id == e.routine_id && found_a.address == e.address
+        for j in 0u64..nlen {
+            wbuf[j * 2u64] = e.name[j]
+            wbuf[j * 2u64 + 1u64] = 0u8
+        }
+        let r_u16 = north_exports.lookup_system_routine_utf16_le(tbl, wbuf[0u64..(nlen * 2u64)])
+        let .Some(found_w) = r_u16 else { assert false; return }
+        assert found_w.routine_id == e.routine_id
+        let r_id = north_exports.lookup_by_id(tbl, e.routine_id)
+        let .Some(found_i) = r_id else { assert false; return }
+        assert found_i.address == e.address
+    }
+    // Edge cases: empty, oversized (>64B), odd UTF-16LE, non-ASCII UTF-16LE, missing ID.
+    let empty: [u8; 0] = []
+    assert north_exports.lookup_system_routine(tbl, empty) is .None
+    assert north_exports.lookup_system_routine_utf16_le(tbl, empty) is .None
+    let over: [u8; 65] = [65u8; 65]
+    assert north_exports.lookup_system_routine(tbl, over) is .None
+    let odd_w: [u8; 3] = [65u8, 0u8, 66u8]
+    assert north_exports.lookup_system_routine_utf16_le(tbl, odd_w) is .None
+    let hi_w: [u8; 4] = [65u8, 0u8, 66u8, 1u8]
+    assert north_exports.lookup_system_routine_utf16_le(tbl, hi_w) is .None
+    assert north_exports.lookup_by_id(tbl, 0xDEAD_BEEFu32) is .None
+    // First-match semantics on custom table with duplicate name / duplicate routine_id.
+    let custom = north_exports.ExportTable.empty()
+    assert north_exports.ExportTable.register(mut custom, 0x10u32, "DupName", .Ntoskrnl, .Rtl, .AnyIrql, 0u8, false) is .Ok(())
+    assert north_exports.ExportTable.register(mut custom, 0x20u32, "DupName", .Ntoskrnl, .Ke, .AnyIrql, 0u8, false) is .Ok(())
+    assert north_exports.ExportTable.register(mut custom, 0x10u32, "SecondId", .Ntoskrnl, .Ex, .AnyIrql, 0u8, false) is .Ok(())
+    let dup_n = north_exports.lookup_system_routine(custom, "DupName")
+    let .Some(dn) = dup_n else { assert false; return }
+    assert dn.routine_id == 0x10u32
+    let dup_i = north_exports.lookup_by_id(custom, 0x10u32)
+    let .Some(di) = dup_i else { assert false; return }
+    assert di.subsystem == .Rtl
+    // Bucketed dispatcher edge cases: empty, unknown prefix, same-prefix miss.
+    assert !north_exports.has_callable_body(empty)
+    assert !north_exports.has_callable_body_7(empty)
+    assert !north_exports.has_callable_body_24("RtlDoesNotExist")
+    assert !north_exports.has_callable_body_25("ExDoesNotExist")
+    assert !north_exports.has_callable_body_26("IoDoesNotExist")
+    assert !north_exports.has_callable_body_27("HalDoesNotExist")
+    assert north_exports.has_callable_body_7("CcCanIWrite")
+    assert north_exports.has_callable_body_24("RtlZeroHeap")
+    assert north_exports.has_callable_body_25("ExCreatePool")
+}

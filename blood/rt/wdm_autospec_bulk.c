@@ -61,32 +61,46 @@ static uint64_t g_as_data_TmResourceManagerObjectType[63];
 static uint64_t g_as_data_TmTransactionManagerObjectType[1];
 static uint64_t g_as_data_psMUITest[8];
 
-static uint64_t as_get_CsanRead64NoCheck(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (0)) : 0u; }
-static uint8_t as_get_CsanRead8NoCheck(const uint8_t *base) { return base ? *(const uint8_t *)(const void *)(base + (0)) : 0u; }
-static uint32_t as_get_CsanReadNoCheck(const uint8_t *base) { return base ? *(const uint32_t *)(const void *)(base + (0)) : 0u; }
-static uint8_t as_get_ExAccessByte(const uint8_t *base) { return base ? *(const uint8_t *)(const void *)(base + (0)) : 0u; }
-static uint64_t as_get_PsGetJobLock(const uint8_t *base) { return base ? (uint64_t)(uintptr_t)(base + (56)) : 0u; }
-static uint32_t as_get_PsGetJobUIRestrictionsClass(const uint8_t *base) { return base ? *(const uint32_t *)(const void *)(base + (544)) : 0u; }
-static uint32_t as_get_PsGetProcessActiveThreadCount(const uint8_t *base) { return base ? *(const uint32_t *)(const void *)(base + (896)) : 0u; }
-static uint64_t as_get_PsGetProcessDebugPort(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (776)) : 0u; }
-static uint64_t as_get_PsGetProcessDxgProcess(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (1760)) : 0u; }
-static uint32_t as_get_PsGetProcessExitStatus(const uint8_t *base) { return base ? *(const uint32_t *)(const void *)(base + (1364)) : 0u; }
-static uint64_t as_get_PsGetProcessJob(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (672)) : 0u; }
-static uint64_t as_get_PsGetProcessSectionBaseAddress(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (688)) : 0u; }
-static uint64_t as_get_PsGetProcessSecurityPort(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (840)) : 0u; }
-static uint64_t as_get_PsGetProcessWin32Process(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (664)) : 0u; }
-static uint64_t as_get_PsGetThreadCreateTime(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (1216)) : 0u; }
-static uint64_t as_get_PsGetThreadWin32Thread(const uint8_t *base) { return base ? *(const uint64_t *)(const void *)(base + (456)) : 0u; }
-static uint32_t as_get_SeTokenImpersonationLevel(const uint8_t *base) { return base ? *(const uint32_t *)(const void *)(base + (196)) : 0u; }
-static uint32_t as_get_SeTokenType(const uint8_t *base) { return base ? *(const uint32_t *)(const void *)(base + (192)) : 0u; }
+/* Typed field getter/setter helpers (shared macro definitions). */
+#define AS_DEFINE_GET(name, ret_ty, off) \
+    static ret_ty as_get_##name(const uint8_t *base) { \
+        return base ? *(const ret_ty *)(const void *)(base + (off)) : (ret_ty)0u; \
+    }
+#define AS_DEFINE_GET_PTR(name, off) \
+    static uint64_t as_get_##name(const uint8_t *base) { \
+        return base ? (uint64_t)(uintptr_t)(base + (off)) : 0u; \
+    }
+#define AS_DEFINE_SET(name, val_ty, off) \
+    static void as_set_##name(uint8_t *base, val_ty val) { \
+        if (base) *(val_ty *)(void *)(base + (off)) = val; \
+    }
 
-static void as_set_CsanWrite64NoCheck(uint8_t *base, uint64_t val) { if (base) *(uint64_t *)(void *)(base + (0)) = val; }
-static void as_set_CsanWrite8NoCheck(uint8_t *base, uint8_t val) { if (base) *(uint8_t *)(void *)(base + (0)) = val; }
-static void as_set_CsanWriteNoCheck(uint8_t *base, uint32_t val) { if (base) *(uint32_t *)(void *)(base + (0)) = val; }
-static void as_set_PsSetProcessDxgProcess(uint8_t *base, uint64_t val) { if (base) *(uint64_t *)(void *)(base + (1760)) = val; }
-static void as_set_PsSetProcessWindowStation(uint8_t *base, uint64_t val) { if (base) *(uint64_t *)(void *)(base + (712)) = val; }
+AS_DEFINE_GET(CsanRead64NoCheck, uint64_t, 0)
+AS_DEFINE_GET(CsanRead8NoCheck, uint8_t, 0)
+AS_DEFINE_GET(CsanReadNoCheck, uint32_t, 0)
+AS_DEFINE_GET(ExAccessByte, uint8_t, 0)
+AS_DEFINE_GET_PTR(PsGetJobLock, 56)
+AS_DEFINE_GET(PsGetJobUIRestrictionsClass, uint32_t, 544)
+AS_DEFINE_GET(PsGetProcessActiveThreadCount, uint32_t, 896)
+AS_DEFINE_GET(PsGetProcessDebugPort, uint64_t, 776)
+AS_DEFINE_GET(PsGetProcessDxgProcess, uint64_t, 1760)
+AS_DEFINE_GET(PsGetProcessExitStatus, uint32_t, 1364)
+AS_DEFINE_GET(PsGetProcessJob, uint64_t, 672)
+AS_DEFINE_GET(PsGetProcessSectionBaseAddress, uint64_t, 688)
+AS_DEFINE_GET(PsGetProcessSecurityPort, uint64_t, 840)
+AS_DEFINE_GET(PsGetProcessWin32Process, uint64_t, 664)
+AS_DEFINE_GET(PsGetThreadCreateTime, uint64_t, 1216)
+AS_DEFINE_GET(PsGetThreadWin32Thread, uint64_t, 456)
+AS_DEFINE_GET(SeTokenImpersonationLevel, uint32_t, 196)
+AS_DEFINE_GET(SeTokenType, uint32_t, 192)
 
-static const NorthAutospecEntry g_north_autospec_bulk[] = {
+AS_DEFINE_SET(CsanWrite64NoCheck, uint64_t, 0)
+AS_DEFINE_SET(CsanWrite8NoCheck, uint8_t, 0)
+AS_DEFINE_SET(CsanWriteNoCheck, uint32_t, 0)
+AS_DEFINE_SET(PsSetProcessDxgProcess, uint64_t, 1760)
+AS_DEFINE_SET(PsSetProcessWindowStation, uint64_t, 712)
+
+const NorthAutospecEntry g_north_autospec_bulk[] = {
     { "CcFastCopyWrite", 0u, "CcCopyWriteEx", 1u },
     { "CcFastMdlReadWait", (uint64_t)(uintptr_t)&g_as_data_CcFastMdlReadWait[0], 0, 2u },
     { "CmKeyObjectType", (uint64_t)(uintptr_t)&g_as_data_CmKeyObjectType[0], 0, 2u },

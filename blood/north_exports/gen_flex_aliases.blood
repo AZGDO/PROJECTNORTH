@@ -8,14 +8,7 @@ namespace north_exports
 pub const FLEX_ALIAS_COUNT: u32 = 43u32
 pub const FLEX_TINY_THUNK_COUNT: u32 = 30u32
 
-priv fn fa_eq_ascii(a: [u8], b: view str) -> bool {
-    let bb: [u8] = b
-    if a.len() != bb.len() { return false }
-    for i in 0u64..bb.len() {
-        if a[i] != bb[i] { return false }
-    }
-    true
-}
+priv fn fa_eq_ascii(a: [u8], b: view str) -> bool { ascii_eq_view(a, b) }
 
 /// Returns the exact implemented target export name when `name` is an ICF RVA alias.
 pub fn flex_alias_target(name: [u8]) -> Option<view str> {

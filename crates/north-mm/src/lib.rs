@@ -126,6 +126,8 @@ pub struct BitmapFrameAllocator<'a> {
     base_frame: u64,
     frame_count: usize,
     free_frames: usize,
+    /// Word index lower bound on the lowest word containing a free frame.
+    alloc_hint_word: usize,
 }
 
 impl<'a> BitmapFrameAllocator<'a> {
@@ -142,14 +144,13 @@ impl<'a> BitmapFrameAllocator<'a> {
         if bitmap.len() < words * 2 {
             return Err(MemoryError::BitmapTooSmall);
         }
-        for word in bitmap.iter_mut() {
-            *word = 0;
-        }
+        bitmap.fill(0);
         let mut allocator = Self {
             bitmap,
             base_frame: stats.lowest_frame,
             frame_count,
             free_frames: 0,
+            alloc_hint_word: 0,
         };
         for descriptor in descriptors {
             let Some((start, end)) = usable_range(descriptor) else {
@@ -192,17 +193,55 @@ impl<'a> BitmapFrameAllocator<'a> {
             return Err(MemoryError::OutOfMemory);
         }
         let align_frames = align_frames as u64;
-        let mut index = 0usize;
-        while index + frames <= self.frame_count {
-            let global_frame = self.base_frame + index as u64;
-            if global_frame % align_frames == 0 && self.range_is_free(index, frames) {
-                self.mark_range(index, frames);
-                self.free_frames -= frames;
-                return global_frame
+        let words = self.words();
+
+        // Fast path: single frame with unit alignment uses word-level CTZ.
+        if frames == 1 && align_frames == 1 {
+            for word in self.alloc_hint_word..words {
+                let free = self.bitmap[word] & !self.bitmap[words + word];
+                if free == 0 {
+                    continue;
+                }
+                let bit = free.trailing_zeros() as usize;
+                let index = word * 64 + bit;
+                if index >= self.frame_count {
+                    break;
+                }
+                self.bitmap[words + word] |= 1u64 << bit;
+                self.free_frames -= 1;
+                self.alloc_hint_word = word;
+                return (self.base_frame + index as u64)
                     .checked_mul(PAGE_SIZE)
                     .ok_or(MemoryError::Overflow);
             }
-            index += 1;
+            return Err(MemoryError::OutOfMemory);
+        }
+
+        // General path: skip 64-frame words with no free frames at all.
+        let align_mask = align_frames - 1;
+        let start_word = self.alloc_hint_word;
+        let mut word = start_word;
+        while word < words {
+            let free = self.bitmap[word] & !self.bitmap[words + word];
+            if free == 0 {
+                word += 1;
+                continue;
+            }
+            let first_bit = free.trailing_zeros() as usize;
+            let word_end = ((word + 1) * 64).min(self.frame_count);
+            let mut index = word * 64 + first_bit;
+            while index < word_end && index + frames <= self.frame_count {
+                let global_frame = self.base_frame + index as u64;
+                if (global_frame & align_mask) == 0 && self.range_is_free(index, frames) {
+                    self.mark_range(index, frames);
+                    self.free_frames -= frames;
+                    return global_frame
+                        .checked_mul(PAGE_SIZE)
+                        .ok_or(MemoryError::Overflow);
+                }
+                index += 1;
+            }
+            word += 1;
         }
         Err(MemoryError::OutOfMemory)
     }
@@ -224,6 +263,10 @@ impl<'a> BitmapFrameAllocator<'a> {
             return Err(MemoryError::NotAllocated);
         }
         self.free_frames += self.clear_range(index, frames);
+        let freed_word = index / 64;
+        if freed_word < self.alloc_hint_word {
+            self.alloc_hint_word = freed_word;
+        }
         Ok(())
     }
 
@@ -385,5 +428,23 @@ mod tests {
         assert_eq!(allocator.allocate(1, 3), Err(MemoryError::InvalidAlignment));
         assert_eq!(allocator.allocate(1, 1), Ok(0x1000));
         assert_eq!(allocator.free(0x1001, 1), Err(MemoryError::InvalidRange));
+    }
+
+    #[test]
+    fn word_level_allocator_skips_full_words_and_reuses_freed_frames() {
+        let descriptors = [desc(0x1000, 192, BootMemoryKind::Usable)];
+        let mut bitmap = [0u64; 6];
+        let mut allocator =
+            BitmapFrameAllocator::from_memory_map(&mut bitmap, &descriptors).unwrap();
+        for i in 0..192u64 {
+            assert_eq!(allocator.allocate(1, 1), Ok(0x1000 + i * PAGE_SIZE));
+        }
+        assert_eq!(allocator.allocate(1, 1), Err(MemoryError::OutOfMemory));
+        // Free a frame in word 2 and a frame in word 0; allocator picks word 0 first.
+        allocator.free(0x1000 + 130 * PAGE_SIZE, 1).unwrap();
+        allocator.free(0x1000 + 5 * PAGE_SIZE, 1).unwrap();
+        assert_eq!(allocator.allocate(1, 1), Ok(0x1000 + 5 * PAGE_SIZE));
+        assert_eq!(allocator.allocate(1, 1), Ok(0x1000 + 130 * PAGE_SIZE));
+        assert_eq!(allocator.allocate(1, 1), Err(MemoryError::OutOfMemory));
     }
 }

@@ -166,15 +166,18 @@ static volatile uint64_t g_w11_dup_handle_seq = 0x8000ull;
 static volatile uint32_t g_w11_silo_slot_seq = 1u;
 static uint8_t g_w11_dummy_token[32] __attribute__((aligned(8)));
 
-static void w11_zero(void *p, size_t n) {
-    uint8_t *b = (uint8_t *)p;
-    for (size_t i = 0u; i < n; i++) b[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) w11_u64_ua;
+static __attribute__((noinline)) void w11_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile w11_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
 
-static void w11_copy(void *dst, const void *src, size_t n) {
+static __attribute__((noinline)) void w11_copy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
+    while (n >= 8u) { *(volatile w11_u64_ua *)d = *(const volatile w11_u64_ua *)s; d += 8u; s += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = *(const volatile uint8_t *)s++; n--; }
 }
 
 static void *w11_alloc(size_t bytes, uint32_t tag) {

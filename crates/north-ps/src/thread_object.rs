@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Narrow waitable thread-object foundation.
 
+use crate::hash_index::{hash_usize, HashIndex};
 use crate::{ProcessTable, ThreadManager};
 use north_core::dispatcher::{Event, EventKind, WaitOutcome};
 use north_core::object::{HandleTable, ObjectError, ObjectTable, ObjectTypeTag};
@@ -65,6 +66,10 @@ impl<const WAITERS: usize> ThreadObjectEntry<WAITERS> {
 #[derive(Clone, Copy, Debug)]
 pub struct ThreadObjectTable<const THREAD_OBJECTS: usize, const WAITERS: usize> {
     entries: [Option<ThreadObjectEntry<WAITERS>>; THREAD_OBJECTS],
+    obj_index: HashIndex<THREAD_OBJECTS>,
+    thread_index: HashIndex<THREAD_OBJECTS>,
+    len: usize,
+    free_hint: usize,
 }
 
 impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD_OBJECTS, WAITERS> {
@@ -72,7 +77,41 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
     pub const fn new() -> Self {
         Self {
             entries: [None; THREAD_OBJECTS],
+            obj_index: HashIndex::new(),
+            thread_index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    #[inline]
+    fn find_by_object(&self, object_index: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<THREAD_OBJECTS>::ENABLED {
+            return self.obj_index.find(hash_usize(object_index), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.object_index == object_index)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
+    }
+
+    #[inline]
+    fn find_by_thread(&self, thread: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<THREAD_OBJECTS>::ENABLED {
+            return self.thread_index.find(hash_usize(thread), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.thread == thread)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.thread == thread))
     }
 
     pub fn create(
@@ -81,17 +120,16 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
         process: usize,
         thread: usize,
     ) -> Result<usize, NtStatus> {
-        if self
-            .entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.object_index == object_index || entry.thread == thread)
-        {
+        if self.find_by_object(object_index).is_some() || self.find_by_thread(thread).is_some() {
             return Err(NtStatus::UNSUCCESSFUL);
         }
-        let Some(index) = self.entries.iter().position(Option::is_none) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
+        let index = self.free_hint + rel;
         self.entries[index] = Some(ThreadObjectEntry {
             object_index,
             process,
@@ -99,6 +137,10 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
             exit_status: None,
             completion: Event::new(EventKind::Notification, false),
         });
+        self.obj_index.insert(index, hash_usize(object_index));
+        self.thread_index.insert(index, hash_usize(thread));
+        self.len += 1;
+        self.free_hint = index + 1;
         Ok(index)
     }
 
@@ -106,18 +148,14 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
         &mut self,
         object_index: usize,
     ) -> Option<&mut ThreadObjectEntry<WAITERS>> {
-        self.entries
-            .iter_mut()
-            .flatten()
-            .find(|entry| entry.object_index == object_index)
+        let slot = self.find_by_object(object_index)?;
+        self.entries[slot].as_mut()
     }
 
     #[must_use]
     pub fn entry_for_object(&self, object_index: usize) -> Option<&ThreadObjectEntry<WAITERS>> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.object_index == object_index)
+        let slot = self.find_by_object(object_index)?;
+        self.entries[slot].as_ref()
     }
 
     /// Signal completion and return `(matched_objects, woken_waiters)`.
@@ -192,24 +230,23 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
     }
 
     pub fn remove_for_object(&mut self, object_index: usize) -> bool {
-        let Some(index) = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.object_index == object_index))
-        else {
+        let Some(index) = self.find_by_object(object_index) else {
             return false;
         };
-        self.entries[index] = None;
+        let entry = self.entries[index].take().expect("indexed thread entry");
+        self.obj_index.remove(index, hash_usize(entry.object_index));
+        self.thread_index.remove(index, hash_usize(entry.thread));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         true
     }
 
     #[must_use]
     pub fn object_for_thread(&self, thread: usize) -> Option<usize> {
-        self.entries
-            .iter()
-            .flatten()
-            .find(|entry| entry.thread == thread)
-            .map(|entry| entry.object_index)
+        let slot = self.find_by_thread(thread)?;
+        self.entries[slot].map(|entry| entry.object_index)
     }
 
     #[must_use]
@@ -219,13 +256,15 @@ impl<const THREAD_OBJECTS: usize, const WAITERS: usize> ThreadObjectTable<THREAD
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 }
 

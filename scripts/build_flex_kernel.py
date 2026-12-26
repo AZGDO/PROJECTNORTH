@@ -262,15 +262,25 @@ def emit_nrdt_bundle(
     base_va: int,
     sections: tuple[str, ...] | None = RDATA_BUNDLE_SECTIONS,
     include_pe_header: bool = False,
+    *,
+    trim_trailing_zeros: bool = True,
+    trim_all_sections: bool = False,
 ) -> tuple[int, int]:
     """Pack selected PE data sections (or all non-Pad sections when sections is None)
     plus an optional 4 KiB PE header into a compact NRDT binary loaded by
-    hal_flex_load_data_bundle()."""
+    hal_flex_load_data_bundle().
+
+    By default, trailing zero bytes are stripped ONLY on sections that already have
+    `mem_size > file_size` so zero extra bytes are consumed in `g_flex_rw_arena`.
+    Pass `trim_all_sections=True` to strip trailing zeros from every section.
+    """
     raw = ntos_path.read_bytes()
     _, _, secs = _parse_pe_sections(raw)
     entries: list[tuple[int, int, int, bytes]] = []
     if include_pe_header and len(raw) >= 0x1000:
         hdr_bytes = raw[:0x1000]
+        if trim_all_sections:
+            hdr_bytes = hdr_bytes.rstrip(b"\x00")
         entries.append((base_va, 0x1000, len(hdr_bytes), hdr_bytes))
     sec_set = set(sections) if sections is not None else None
     for name, va, vs, rp, rs in secs:
@@ -281,6 +291,8 @@ def emit_nrdt_bundle(
             continue
         payload = raw[rp : rp + rs] if rs > 0 and rp + rs <= len(raw) else b""
         mem_sz = max(vs, len(payload))
+        if trim_all_sections or (trim_trailing_zeros and mem_sz > len(payload)):
+            payload = payload.rstrip(b"\x00")
         file_sz = min(len(payload), mem_sz)
         entries.append((base_va + va, mem_sz, file_sz, payload[:file_sz]))
     header = bytearray()
@@ -395,8 +407,10 @@ def main() -> int:
     parser.add_argument("--cache-dir", type=pathlib.Path, default=None, help="Shared persistent cache directory forwarded to build_blood_efi.py")
     parser.add_argument("--rdata-out", type=pathlib.Path, default=None, help="Optional custom output path for NTOSRDAT.BIN (default: <out-dir>/NTOSRDAT.BIN)")
     parser.add_argument("--rdata-tier", choices=["auto", "core", "tier-a", "full-boot", "full-image"], default="auto", help="NRDT section tier: core (4 win), tier-a (10 win), full-boot (16 win), full-image (33 win incl. code+PE hdr), auto")
-    parser.add_argument("--opt", default="2")
-    parser.add_argument("--flex-opt", default="1", help="Optimization level for flex IR shards forwarded to build_blood_efi.py")
+    parser.add_argument("--opt", default=None, help="Clang -O level forwarded to build_blood_efi.py (default: 2, or s with --size-opt)")
+    parser.add_argument("--flex-opt", default=None, help="Optimization level for flex IR shards forwarded to build_blood_efi.py (default: 1, or z with --size-opt)")
+    parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z)")
+    parser.add_argument("--strip-nrdt-zeros", action="store_true", help="Strip trailing zeros from all NRDT sections (check g_flex_rw_arena budget)")
     parser.add_argument("--workers", type=int, default=0, help="Parallel worker threads forwarded to build_blood_efi.py")
     parser.add_argument("--full-disasm", action="store_true", help="Opt-in full-binary llvm-objdump -d forwarded to build_blood_efi.py")
     parser.add_argument("--skip-flex-export", action="store_true", help="Reuse existing flex --kernel output in --out-dir without re-running flex export")
@@ -499,6 +513,7 @@ def main() -> int:
                 base_va,
                 sections=secs_tuple,
                 include_pe_header=inc_hdr,
+                trim_all_sections=args.strip_nrdt_zeros,
             )
             hdr_tag = "PE_HDR, " if inc_hdr else ""
             sec_desc = "all non-Pad PE sections" if secs_tuple is None else ", ".join(secs_tuple)
@@ -511,6 +526,8 @@ def main() -> int:
         return 0
 
     build_script = pathlib.Path(__file__).resolve().parent / "build_blood_efi.py"
+    eff_opt = args.opt if args.opt is not None else ("s" if args.size_opt else "2")
+    eff_flex_opt = args.flex_opt if args.flex_opt is not None else ("z" if args.size_opt else "1")
     efi_cmd = [
         sys.executable,
         str(build_script),
@@ -519,9 +536,9 @@ def main() -> int:
         "--out",
         str(args.efi_out),
         "--opt",
-        args.opt,
+        eff_opt,
         "--flex-opt",
-        args.flex_opt,
+        eff_flex_opt,
     ]
     if args.build_dir is not None:
         efi_cmd.extend(["--build-dir", str(args.build_dir)])

@@ -4,6 +4,7 @@
 //! scheduling invariants. It does not yet implement NT object-manager,
 //! handle, access-check, alertable-wait, APC, or exact wait-order semantics.
 
+use crate::hash_index::{hash_usize, HashIndex};
 use crate::scheduler::Scheduler;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,20 +33,37 @@ impl From<crate::scheduler::SchedulerError> for DispatcherError {
     }
 }
 
+/// Fixed-capacity dispatcher event with O(1) duplicate detection and
+/// lowest-slot wakeup ordering matching slot-array semantics exactly.
 #[derive(Clone, Copy, Debug)]
 pub struct Event<const WAITERS: usize> {
     kind: EventKind,
     signaled: bool,
-    waiters: [Option<usize>; WAITERS],
+    count: usize,
+    /// Guaranteed lower bound on the lowest unoccupied slot index.
+    free_hint: usize,
+    waiters: [usize; WAITERS],
+    /// Min-heap of occupied slot indices (`heap[..count]`), preserving exact
+    /// lowest-slot wake order even after arbitrary cancellations.
+    heap: [u16; WAITERS],
+    /// 1-based position of each slot inside `heap` (`0` = slot is free).
+    heap_pos: [u16; WAITERS],
+    index: HashIndex<WAITERS>,
 }
 
 impl<const WAITERS: usize> Event<WAITERS> {
     #[must_use]
     pub const fn new(kind: EventKind, initially_signaled: bool) -> Self {
+        assert!(WAITERS < u16::MAX as usize);
         Self {
             kind,
             signaled: initially_signaled,
-            waiters: [None; WAITERS],
+            count: 0,
+            free_hint: 0,
+            waiters: [0; WAITERS],
+            heap: [0; WAITERS],
+            heap_pos: [0; WAITERS],
+            index: HashIndex::new(),
         }
     }
 
@@ -56,18 +74,7 @@ impl<const WAITERS: usize> Event<WAITERS> {
             }
             return Ok(WaitOutcome::AlreadySignaled);
         }
-        if self
-            .waiters
-            .iter()
-            .flatten()
-            .any(|waiter| *waiter == thread)
-        {
-            return Err(DispatcherError::DuplicateWaiter);
-        }
-        let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_none()) else {
-            return Err(DispatcherError::WaitQueueFull);
-        };
-        *slot = Some(thread);
+        self.queue_waiter(thread)?;
         Ok(WaitOutcome::Queued)
     }
 
@@ -75,19 +82,117 @@ impl<const WAITERS: usize> Event<WAITERS> {
     /// Multi-object wait infrastructure uses this after deciding that no
     /// object is immediately satisfiable.
     pub fn queue_waiter(&mut self, thread: usize) -> Result<(), DispatcherError> {
+        let hash = hash_usize(thread);
         if self
-            .waiters
-            .iter()
-            .flatten()
-            .any(|waiter| *waiter == thread)
+            .index
+            .find(hash, |slot| self.waiters[slot] == thread)
+            .is_some()
         {
             return Err(DispatcherError::DuplicateWaiter);
         }
-        let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_none()) else {
+        if self.count == WAITERS {
+            return Err(DispatcherError::WaitQueueFull);
+        }
+        let Some(rel) = self.heap_pos[self.free_hint..]
+            .iter()
+            .position(|&pos| pos == 0)
+        else {
             return Err(DispatcherError::WaitQueueFull);
         };
-        *slot = Some(thread);
+        let slot = self.free_hint + rel;
+        self.free_hint = slot + 1;
+        self.waiters[slot] = thread;
+        self.index.insert(slot, hash);
+        let pos = self.count;
+        let slot_u16 = slot as u16;
+        self.count = pos + 1;
+        if pos == 0 || self.heap[(pos - 1) >> 1] <= slot_u16 {
+            self.heap[pos] = slot_u16;
+            self.heap_pos[slot] = (pos + 1) as u16;
+        } else {
+            self.heap[pos] = slot_u16;
+            self.sift_up(pos);
+        }
         Ok(())
+    }
+
+    #[inline]
+    fn sift_up(&mut self, mut pos: usize) {
+        let slot = self.heap[pos];
+        while pos > 0 {
+            let parent = (pos - 1) >> 1;
+            let parent_slot = self.heap[parent];
+            if parent_slot <= slot {
+                break;
+            }
+            self.heap[pos] = parent_slot;
+            self.heap_pos[usize::from(parent_slot)] = (pos + 1) as u16;
+            pos = parent;
+        }
+        self.heap[pos] = slot;
+        self.heap_pos[usize::from(slot)] = (pos + 1) as u16;
+    }
+
+    #[inline]
+    fn sift_down(&mut self, mut pos: usize) {
+        let len = self.count;
+        let slot = self.heap[pos];
+        loop {
+            let left = (pos << 1) + 1;
+            if left >= len {
+                break;
+            }
+            let right = left + 1;
+            let mut smallest = left;
+            let mut smallest_slot = self.heap[left];
+            if right < len {
+                let right_slot = self.heap[right];
+                if right_slot < smallest_slot {
+                    smallest = right;
+                    smallest_slot = right_slot;
+                }
+            }
+            if slot <= smallest_slot {
+                break;
+            }
+            self.heap[pos] = smallest_slot;
+            self.heap_pos[usize::from(smallest_slot)] = (pos + 1) as u16;
+            pos = smallest;
+        }
+        self.heap[pos] = slot;
+        self.heap_pos[usize::from(slot)] = (pos + 1) as u16;
+    }
+
+    #[inline]
+    fn remove_heap_pos(&mut self, pos: usize) -> usize {
+        let slot = usize::from(self.heap[pos]);
+        let thread = self.waiters[slot];
+        self.index.remove(slot, hash_usize(thread));
+        self.heap_pos[slot] = 0;
+        let last = self.count - 1;
+        self.count = last;
+        if slot < self.free_hint {
+            self.free_hint = slot;
+        }
+        if pos < last {
+            let moved = self.heap[last];
+            self.heap[pos] = moved;
+            self.heap_pos[usize::from(moved)] = (pos + 1) as u16;
+            if pos > 0 && moved < self.heap[(pos - 1) >> 1] {
+                self.sift_up(pos);
+            } else {
+                self.sift_down(pos);
+            }
+        }
+        thread
+    }
+
+    #[inline]
+    fn pop_min_waiter(&mut self) -> Option<usize> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(self.remove_heap_pos(0))
     }
 
     pub fn set<const THREADS: usize>(
@@ -98,16 +203,13 @@ impl<const WAITERS: usize> Event<WAITERS> {
         let mut woken = 0usize;
         match self.kind {
             EventKind::Notification => {
-                for slot in &mut self.waiters {
-                    if let Some(thread) = slot.take() {
-                        scheduler.wake(thread)?;
-                        woken += 1;
-                    }
+                while let Some(thread) = self.pop_min_waiter() {
+                    scheduler.wake(thread)?;
+                    woken += 1;
                 }
             }
             EventKind::Synchronization => {
-                if let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_some()) {
-                    let thread = slot.take().expect("slot was selected as occupied");
+                if let Some(thread) = self.pop_min_waiter() {
                     scheduler.wake(thread)?;
                     self.signaled = false;
                     woken = 1;
@@ -128,16 +230,13 @@ impl<const WAITERS: usize> Event<WAITERS> {
         let mut woken = 0usize;
         match self.kind {
             EventKind::Notification => {
-                for slot in &mut self.waiters {
-                    if let Some(thread) = slot.take() {
-                        scheduler.wake(thread)?;
-                        woken += 1;
-                    }
+                while let Some(thread) = self.pop_min_waiter() {
+                    scheduler.wake(thread)?;
+                    woken += 1;
                 }
             }
             EventKind::Synchronization => {
-                if let Some(slot) = self.waiters.iter_mut().find(|slot| slot.is_some()) {
-                    let thread = slot.take().expect("slot was selected as occupied");
+                if let Some(thread) = self.pop_min_waiter() {
                     scheduler.wake(thread)?;
                     woken = 1;
                 }
@@ -152,7 +251,8 @@ impl<const WAITERS: usize> Event<WAITERS> {
     }
 
     #[must_use]
-    pub fn is_signaled(&self) -> bool {
+    #[inline]
+    pub const fn is_signaled(&self) -> bool {
         self.signaled
     }
 
@@ -160,20 +260,22 @@ impl<const WAITERS: usize> Event<WAITERS> {
     /// the thread was present. This is cancellation infrastructure for thread
     /// termination; it does not by itself model timeout or alertable wakes.
     pub fn remove_waiter(&mut self, thread: usize) -> bool {
-        let Some(index) = self
-            .waiters
-            .iter()
-            .position(|waiter| *waiter == Some(thread))
-        else {
+        if self.count == 0 {
+            return false;
+        }
+        let hash = hash_usize(thread);
+        let Some(slot) = self.index.find(hash, |slot| self.waiters[slot] == thread) else {
             return false;
         };
-        self.waiters[index] = None;
+        let pos = usize::from(self.heap_pos[slot] - 1);
+        self.remove_heap_pos(pos);
         true
     }
 
     #[must_use]
-    pub fn waiter_count(&self) -> usize {
-        self.waiters.iter().flatten().count()
+    #[inline]
+    pub const fn waiter_count(&self) -> usize {
+        self.count
     }
 }
 

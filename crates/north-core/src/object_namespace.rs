@@ -2,6 +2,7 @@
 //! Internal infrastructure only; exact NT path parsing, ACLs, object type
 //! callbacks, symbolic links, rooted paths, and full Unicode case mapping are not implemented.
 
+use crate::hash_index::HashIndex;
 use crate::object::{ObjectTable, ObjectTypeTag};
 
 pub const MAX_COMPONENT_BYTES: usize = 64;
@@ -28,6 +29,12 @@ struct NamespaceEntry {
 #[derive(Clone, Copy, Debug)]
 pub struct ObjectDirectory<const ENTRIES: usize> {
     entries: [Option<NamespaceEntry>; ENTRIES],
+    /// Case-folded FNV-1a hashes per slot for fast rejection on lookup/remove.
+    hashes: [u32; ENTRIES],
+    index: HashIndex<ENTRIES>,
+    len: usize,
+    /// Guaranteed lower bound on the lowest unoccupied slot index.
+    free_hint: usize,
     case_insensitive: bool,
 }
 
@@ -36,6 +43,10 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
     pub const fn new(case_insensitive: bool) -> Self {
         Self {
             entries: [None; ENTRIES],
+            hashes: [0; ENTRIES],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
             case_insensitive,
         }
     }
@@ -58,33 +69,42 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         type_tag: ObjectTypeTag,
         case_insensitive: bool,
     ) -> Result<(), NamespaceError> {
-        let (storage, len) = normalize_name(name)?;
-        let name = &storage[..len];
+        let bytes = name.as_bytes();
+        let hash = validate_and_hash_name(bytes)?;
         objects
             .reference(object, type_tag)
             .map_err(|_| NamespaceError::InvalidObject)?;
         // Probe-corrected NT-OB-0017: a name colliding with a different
         // object type is STATUS_OBJECT_TYPE_MISMATCH; same-type collisions
         // are OBJECT_NAME_COLLISION.
-        if let Some(existing) = self.find_entry(name, case_insensitive) {
+        if let Some(existing_idx) = self.find_entry_index(bytes, hash, case_insensitive) {
+            let existing = self.entries[existing_idx].expect("indexed namespace entry");
             let _ = objects.dereference(object, type_tag);
             if existing.type_tag != type_tag {
                 return Err(NamespaceError::TypeMismatch);
             }
             return Err(NamespaceError::DuplicateName);
         }
-        let Some(slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             let _ = objects.dereference(object, type_tag);
             return Err(NamespaceError::DirectoryFull);
         };
+        let slot_index = self.free_hint + rel;
         let mut stored = [0; MAX_COMPONENT_BYTES];
-        stored[..len].copy_from_slice(name);
-        *slot = Some(NamespaceEntry {
+        stored[..bytes.len()].copy_from_slice(bytes);
+        self.entries[slot_index] = Some(NamespaceEntry {
             object,
             type_tag,
-            len: len as u8,
+            len: bytes.len() as u8,
             name: stored,
         });
+        self.hashes[slot_index] = hash;
+        self.index.insert(slot_index, hash);
+        self.len += 1;
+        self.free_hint = slot_index + 1;
         Ok(())
     }
 
@@ -97,11 +117,12 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         name: &str,
         case_insensitive: bool,
     ) -> Result<(usize, ObjectTypeTag), NamespaceError> {
-        let (storage, len) = normalize_name(name)?;
-        let name = &storage[..len];
-        let entry = self
-            .find_entry(name, case_insensitive)
+        let bytes = name.as_bytes();
+        let hash = validate_and_hash_name(bytes)?;
+        let idx = self
+            .find_entry_index(bytes, hash, case_insensitive)
             .ok_or(NamespaceError::NotFound)?;
+        let entry = self.entries[idx].expect("indexed namespace entry");
         Ok((entry.object, entry.type_tag))
     }
 
@@ -119,16 +140,20 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         name: &str,
         case_insensitive: bool,
     ) -> Result<(), NamespaceError> {
-        let (storage, len) = normalize_name(name)?;
-        let name = &storage[..len];
-        let Some(index) = self.entries.iter().position(|slot| {
-            slot.is_some_and(|entry| names_equal(entry_name(&entry), name, case_insensitive))
-        }) else {
+        let bytes = name.as_bytes();
+        let hash = validate_and_hash_name(bytes)?;
+        let Some(index) = self.find_entry_index(bytes, hash, case_insensitive) else {
             return Err(NamespaceError::NotFound);
         };
         let entry = self.entries[index]
             .take()
             .expect("namespace entry occupied");
+        self.index.remove(index, self.hashes[index]);
+        self.hashes[index] = 0;
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
         objects
             .dereference(entry.object, entry.type_tag)
             .map_err(|_| NamespaceError::InvalidObject)?;
@@ -136,13 +161,15 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 
     /// Reverse lookup: return the stored single-component name bytes for an
@@ -162,8 +189,9 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
 
     /// Number of live entries in insertion scan order for enumeration.
     #[must_use]
-    pub fn entry_count_snapshot(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn entry_count_snapshot(&self) -> usize {
+        self.len
     }
 
     /// Name bytes and type-name string for the `index`-th live entry in scan
@@ -173,6 +201,9 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         &self,
         index: usize,
     ) -> Option<([u8; MAX_COMPONENT_BYTES], u8, &'static str)> {
+        if index >= self.len {
+            return None;
+        }
         let entry = self.entries.iter().flatten().nth(index)?;
         let type_name = match entry.type_tag {
             ObjectTypeTag::Event => "Event",
@@ -189,12 +220,20 @@ impl<const ENTRIES: usize> ObjectDirectory<ENTRIES> {
         Some((entry.name, entry.len, type_name))
     }
 
-    fn find_entry(&self, name: &[u8], case_insensitive: bool) -> Option<NamespaceEntry> {
-        self.entries
-            .iter()
-            .flatten()
-            .copied()
-            .find(|entry| names_equal(entry_name(entry), name, case_insensitive))
+    #[inline]
+    fn find_entry_index(&self, name: &[u8], hash: u32, case_insensitive: bool) -> Option<usize> {
+        if HashIndex::<ENTRIES>::ENABLED {
+            return self.index.find(hash, |slot| {
+                self.hashes[slot] == hash
+                    && self.entries[slot]
+                        .as_ref()
+                        .is_some_and(|entry| names_equal(entry_name(entry), name, case_insensitive))
+            });
+        }
+        self.entries.iter().position(|slot| {
+            slot.as_ref()
+                .is_some_and(|entry| names_equal(entry_name(entry), name, case_insensitive))
+        })
     }
 }
 
@@ -241,25 +280,40 @@ pub fn decode_utf16_component(
     Ok((storage, len))
 }
 
-fn normalize_name(name: &str) -> Result<([u8; MAX_COMPONENT_BYTES], usize), NamespaceError> {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.contains(&0) || bytes.contains(&92) {
+/// Validates a single component name in one pass and computes its
+/// ASCII-lowercased FNV-1a hash so both case-sensitive and case-insensitive
+/// lookups share the same bucket without copying the name bytes.
+///
+/// Preserves exact error precedence: empty, NUL, and `\` return `InvalidName`
+/// even when `bytes.len() > MAX_COMPONENT_BYTES`.
+#[inline]
+fn validate_and_hash_name(bytes: &[u8]) -> Result<u32, NamespaceError> {
+    if bytes.is_empty() {
         return Err(NamespaceError::InvalidName);
     }
     if bytes.len() > MAX_COMPONENT_BYTES {
+        if bytes.iter().any(|&b| b == 0 || b == b'\\') {
+            return Err(NamespaceError::InvalidName);
+        }
         return Err(NamespaceError::NameTooLong);
     }
-    let mut normalized = [0; MAX_COMPONENT_BYTES];
-    normalized[..bytes.len()].copy_from_slice(bytes);
-    Ok((normalized, bytes.len()))
+    let mut hash: u32 = 0x811c_9dc5;
+    for &b in bytes {
+        if b == 0 || b == b'\\' {
+            return Err(NamespaceError::InvalidName);
+        }
+        let folded = if b.is_ascii_uppercase() { b | 0x20 } else { b };
+        hash = hash.rotate_left(5) ^ u32::from(folded);
+    }
+    Ok(hash.wrapping_mul(0x9E37_79B9))
 }
 
+#[inline]
 fn names_equal(left: &[u8], right: &[u8], case_insensitive: bool) -> bool {
-    if case_insensitive {
-        left.eq_ignore_ascii_case(right)
-    } else {
-        left == right
+    if left == right {
+        return true;
     }
+    case_insensitive && left.eq_ignore_ascii_case(right)
 }
 
 fn entry_name(entry: &NamespaceEntry) -> &[u8] {
@@ -536,5 +590,50 @@ mod tests {
             Err(NamespaceError::NotFound)
         );
         assert_eq!(objects.references(object, ObjectTypeTag::Semaphore), Ok(2));
+    }
+
+    #[test]
+    fn hash_index_preserves_overlong_error_precedence_and_churn() {
+        let mut objects = ObjectTable::<64>::new();
+        let mut directory = ObjectDirectory::<64>::new(true);
+        let obj = objects.create(ObjectTypeTag::Event).unwrap();
+        // Overlong name containing NUL or backslash must still be InvalidName.
+        let mut bad = "a".repeat(MAX_COMPONENT_BYTES + 2);
+        bad.push('\\');
+        assert_eq!(directory.lookup(&bad), Err(NamespaceError::InvalidName));
+        let mut bad_nul = "b".repeat(MAX_COMPONENT_BYTES + 2);
+        bad_nul.push('\0');
+        assert_eq!(directory.lookup(&bad_nul), Err(NamespaceError::InvalidName));
+        // Insert/remove churn across mixed case and bucket collisions.
+        let fmt_name = |buf: &mut [u8; 6], prefix: &[u8; 3], i: usize| {
+            buf[..3].copy_from_slice(prefix);
+            buf[3] = b'0' + ((i / 100) % 10) as u8;
+            buf[4] = b'0' + ((i / 10) % 10) as u8;
+            buf[5] = b'0' + (i % 10) as u8;
+        };
+        let mut buf = [0u8; 6];
+        for i in 0..64 {
+            fmt_name(&mut buf, b"Obj", i);
+            let name = core::str::from_utf8(&buf).unwrap();
+            directory
+                .insert(&mut objects, name, obj, ObjectTypeTag::Event)
+                .unwrap();
+        }
+        assert_eq!(directory.len(), 64);
+        for i in (0..64).step_by(2) {
+            fmt_name(&mut buf, b"OBJ", i);
+            let upper = core::str::from_utf8(&buf).unwrap();
+            directory.remove(&mut objects, upper).unwrap();
+        }
+        assert_eq!(directory.len(), 32);
+        for i in 0..64 {
+            fmt_name(&mut buf, b"oBj", i);
+            let mixed = core::str::from_utf8(&buf).unwrap();
+            if i % 2 == 0 {
+                assert_eq!(directory.lookup(mixed), Err(NamespaceError::NotFound));
+            } else {
+                assert_eq!(directory.lookup(mixed), Ok((obj, ObjectTypeTag::Event)));
+            }
+        }
     }
 }

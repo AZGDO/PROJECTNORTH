@@ -6,6 +6,7 @@
 //! it does not yet implement production NT wait blocks, wait-all blocking,
 //! timeout wakes, alertable waits, APC interaction, or SMP locking.
 
+use crate::hash_index::{hash_usize, HashIndex};
 use crate::object::{ObjectTable, ObjectTypeTag};
 use crate::scheduler::{Scheduler, ThreadState};
 use crate::system_calls::{
@@ -45,6 +46,10 @@ impl MultiWaitTimeout {
 #[derive(Clone, Copy, Debug)]
 pub struct MultiWaitTable<const WAITS: usize> {
     entries: [Option<MultiWaitRegistration>; WAITS],
+    index: HashIndex<WAITS>,
+    len: usize,
+    /// Guaranteed lower bound on the lowest unoccupied slot index.
+    free_hint: usize,
 }
 
 impl<const WAITS: usize> MultiWaitTable<WAITS> {
@@ -52,44 +57,71 @@ impl<const WAITS: usize> MultiWaitTable<WAITS> {
     pub const fn new() -> Self {
         Self {
             entries: [None; WAITS],
+            index: HashIndex::new(),
+            len: 0,
+            free_hint: 0,
         }
+    }
+
+    fn find_slot(&self, thread: usize) -> Option<usize> {
+        if self.len == 0 {
+            return None;
+        }
+        if HashIndex::<WAITS>::ENABLED {
+            return self.index.find(hash_usize(thread), |slot| {
+                self.entries[slot].is_some_and(|entry| entry.thread == thread)
+            });
+        }
+        self.entries
+            .iter()
+            .position(|entry| entry.is_some_and(|entry| entry.thread == thread))
     }
 
     #[must_use]
     pub fn has_thread(&self, thread: usize) -> bool {
-        self.entries
-            .iter()
-            .flatten()
-            .any(|entry| entry.thread == thread)
+        self.find_slot(thread).is_some()
     }
 
     pub fn insert(&mut self, registration: MultiWaitRegistration) -> Result<(), NtStatus> {
         if self.has_thread(registration.thread) {
             return Err(NtStatus::INVALID_PARAMETER);
         }
-        let Some(slot) = self.entries.iter_mut().find(|slot| slot.is_none()) else {
+        let Some(rel) = self.entries[self.free_hint..]
+            .iter()
+            .position(Option::is_none)
+        else {
             return Err(NtStatus::INSUFFICIENT_RESOURCES);
         };
-        *slot = Some(registration);
+        let slot = self.free_hint + rel;
+        let thread = registration.thread;
+        self.entries[slot] = Some(registration);
+        self.index.insert(slot, hash_usize(thread));
+        self.len += 1;
+        self.free_hint = slot + 1;
         Ok(())
     }
 
     pub fn remove_thread(&mut self, thread: usize) -> Option<MultiWaitRegistration> {
-        let index = self
-            .entries
-            .iter()
-            .position(|entry| entry.is_some_and(|entry| entry.thread == thread))?;
-        self.entries[index].take()
+        let index = self.find_slot(thread)?;
+        let entry = self.entries[index].take()?;
+        self.index.remove(index, hash_usize(thread));
+        self.len -= 1;
+        if index < self.free_hint {
+            self.free_hint = index;
+        }
+        Some(entry)
     }
 
     #[must_use]
-    pub fn len(&self) -> usize {
-        self.entries.iter().flatten().count()
+    #[inline]
+    pub const fn len(&self) -> usize {
+        self.len
     }
 
     #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len == 0
     }
 }
 
@@ -376,6 +408,9 @@ pub fn nt_complete_multiobject_wait_wakeups<
     scheduler: &Scheduler<THREADS>,
     multiwaits: &mut MultiWaitTable<WAITS>,
 ) -> usize {
+    if multiwaits.is_empty() {
+        return 0;
+    }
     let mut completed = 0usize;
     for index in 0..WAITS {
         let Some(thread) = multiwaits.entries[index].map(|entry| entry.thread) else {
@@ -431,6 +466,9 @@ pub fn nt_expire_multiobject_wait_timeouts<
     multiwaits: &mut MultiWaitTable<WAITS>,
     current_ticks: u64,
 ) -> usize {
+    if multiwaits.is_empty() {
+        return 0;
+    }
     let mut expired = 0usize;
     for index in 0..WAITS {
         let Some(registration) = multiwaits.entries[index] else {

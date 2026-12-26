@@ -1,0 +1,485 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pending Rtl / CRT / ASan parameter-checked NTSTATUS contracts (from rt_core24_rtl).
+// Zero-heap, pure Copy; preserves exact parameter checks and NTSTATUS returns.
+
+namespace north_exports
+
+/// __asan_alloca_poison (arity_est=1, pattern=complex)
+pub fn asan_alloca_poison(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_allocas_unpoison (arity_est=1, pattern=complex)
+pub fn asan_allocas_unpoison(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load1 (arity_est=1, pattern=complex)
+pub fn asan_load1(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load16 (arity_est=1, pattern=complex)
+pub fn asan_load16(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load16_volatile (arity_est=1, pattern=complex)
+pub fn asan_load16_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load1_volatile (arity_est=1, pattern=complex)
+pub fn asan_load1_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load2 (arity_est=1, pattern=complex)
+pub fn asan_load2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load2_volatile (arity_est=1, pattern=complex)
+pub fn asan_load2_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load4 (arity_est=1, pattern=complex)
+pub fn asan_load4(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load4_volatile (arity_est=1, pattern=complex)
+pub fn asan_load4_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load8 (arity_est=1, pattern=complex)
+pub fn asan_load8(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_load8_volatile (arity_est=1, pattern=complex)
+pub fn asan_load8_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_loadN (arity_est=1, pattern=complex)
+pub fn asan_load_n(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_loadN_volatile (arity_est=1, pattern=complex)
+pub fn asan_load_n_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_memcpy (arity_est=2, pattern=complex)
+pub fn asan_memcpy(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_memmove (arity_est=2, pattern=complex)
+pub fn asan_memmove(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_memset (arity_est=1, pattern=complex)
+pub fn asan_memset(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_load1 (arity_est=1, pattern=complex)
+pub fn asan_report_load1(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_load16 (arity_est=1, pattern=complex)
+pub fn asan_report_load16(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_load2 (arity_est=1, pattern=complex)
+pub fn asan_report_load2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_load4 (arity_est=1, pattern=complex)
+pub fn asan_report_load4(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_load8 (arity_est=1, pattern=complex)
+pub fn asan_report_load8(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_loadN (arity_est=1, pattern=complex)
+pub fn asan_report_load_n(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_store1 (arity_est=1, pattern=complex)
+pub fn asan_report_store1(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_store16 (arity_est=1, pattern=complex)
+pub fn asan_report_store16(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_store2 (arity_est=1, pattern=complex)
+pub fn asan_report_store2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_store4 (arity_est=1, pattern=complex)
+pub fn asan_report_store4(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_store8 (arity_est=1, pattern=complex)
+pub fn asan_report_store8(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_report_storeN (arity_est=1, pattern=complex)
+pub fn asan_report_store_n(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_set_shadow_f8 (arity_est=2, pattern=complex)
+pub fn asan_set_shadow_f8(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store1 (arity_est=1, pattern=complex)
+pub fn asan_store1(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store16 (arity_est=1, pattern=complex)
+pub fn asan_store16(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store16_volatile (arity_est=1, pattern=complex)
+pub fn asan_store16_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store1_volatile (arity_est=1, pattern=complex)
+pub fn asan_store1_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store2 (arity_est=1, pattern=complex)
+pub fn asan_store2(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store2_volatile (arity_est=1, pattern=complex)
+pub fn asan_store2_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store4 (arity_est=1, pattern=complex)
+pub fn asan_store4(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store4_volatile (arity_est=1, pattern=complex)
+pub fn asan_store4_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store8 (arity_est=1, pattern=complex)
+pub fn asan_store8(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_store8_volatile (arity_est=1, pattern=complex)
+pub fn asan_store8_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_storeN (arity_est=1, pattern=complex)
+pub fn asan_store_n(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_storeN_volatile (arity_est=1, pattern=complex)
+pub fn asan_store_n_volatile(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_wrap_memchr (arity_est=1, pattern=complex)
+pub fn asan_wrap_memchr(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_wrap_memcmp (arity_est=2, pattern=complex)
+pub fn asan_wrap_memcmp(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_wrap_strcat (arity_est=0, pattern=complex, size=593B)
+pub fn asan_wrap_strcat() -> u32 { STATUS_NOT_SUPPORTED }
+/// __asan_wrap_strcmp (arity_est=3, pattern=complex)
+pub fn asan_wrap_strcmp(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_wrap_strcpy (arity_est=0, pattern=complex, size=420B)
+pub fn asan_wrap_strcpy() -> u32 { STATUS_NOT_SUPPORTED }
+/// __asan_wrap_strlen (arity_est=1, pattern=complex)
+pub fn asan_wrap_strlen(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_wrap_strncmp (arity_est=3, pattern=complex)
+pub fn asan_wrap_strncmp(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_wrap_strncpy (arity_est=3, pattern=complex)
+pub fn asan_wrap_strncpy(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// __asan_wrap_wcslen (arity_est=0, pattern=complex, size=332B)
+pub fn asan_wrap_wcslen() -> u32 { STATUS_NOT_SUPPORTED }
+/// _atoi64 (arity_est=0, pattern=complex, size=30B)
+pub fn atoi64() -> u32 { STATUS_NOT_SUPPORTED }
+/// _finite (arity_est=0, pattern=complex, size=43B)
+pub fn finite() -> u32 { STATUS_NOT_SUPPORTED }
+/// _i64toa_s (arity_est=0, pattern=complex, size=36B)
+pub fn i64toa_s() -> u32 { STATUS_NOT_SUPPORTED }
+/// _itoa (arity_est=0, pattern=complex, size=41B)
+pub fn itoa() -> u32 { STATUS_NOT_SUPPORTED }
+/// _itow (arity_est=0, pattern=complex, size=41B)
+pub fn itow() -> u32 { STATUS_NOT_SUPPORTED }
+/// longjmp (arity_est=6, pattern=complex)
+pub fn longjmp(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _makepath_s (arity_est=3, pattern=sync_helper)
+pub fn makepath_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// mbstowcs (arity_est=3, pattern=complex)
+pub fn mbstowcs(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// mbtowc (arity_est=3, pattern=complex)
+pub fn mbtowc(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+pub fn rtl_add_access_allowed_object_ace(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlAddAccessDeniedObjectAce (arity_est=5, pattern=complex)
+pub fn rtl_add_access_denied_object_ace(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlAddAccessFilterAce (arity_est=0, pattern=complex)
+pub fn rtl_add_access_filter_ace() -> u32 { 0xC000000Du32 }
+/// RtlAddAtomToAtomTable (arity_est=0, pattern=forward_wrapper, size=18B)
+pub fn rtl_add_atom_to_atom_table() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlAddAtomToAtomTableEx (arity_est=3, pattern=complex)
+pub fn rtl_add_atom_to_atom_table_ex(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlAddAuditAccessAceEx (arity_est=5, pattern=complex)
+pub fn rtl_add_audit_access_ace_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlAddAuditAccessObjectAce (arity_est=1, pattern=complex)
+pub fn rtl_add_audit_access_object_ace(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlAddMandatoryAccessAllowedAce (arity_est=4, pattern=complex)
+pub fn rtl_add_mandatory_access_allowed_ace(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlAddMandatoryAppAccessAllowedAce (arity_est=1, pattern=complex)
+pub fn rtl_add_mandatory_app_access_allowed_ace(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000059u32 } }
+/// RtlAddResourceAttributeAce (arity_est=0, pattern=pool_helper, size=881B)
+pub fn rtl_add_resource_attribute_ace() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlAllocateHeap (arity_est=3, pattern=complex)
+pub fn rtl_allocate_heap(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlAppendAsciizToString (arity_est=2, pattern=complex)
+pub fn rtl_append_asciiz_to_string(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000023u32 } }
+/// RtlCapabilityCheckForSingleSessionSku (arity_est=3, pattern=complex)
+pub fn rtl_capability_check_for_single_session_sku(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlCheckSystemBootStatusIntegrity (arity_est=1, pattern=complex)
+pub fn rtl_check_system_boot_status_integrity(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlCompareExchangePointerMapping (arity_est=3, pattern=pool_helper)
+pub fn rtl_compare_exchange_pointer_mapping(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlCompareExchangePropertyStore (arity_est=3, pattern=pool_helper)
+pub fn rtl_compare_exchange_property_store(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlCompressChunks (arity_est=1, pattern=complex)
+pub fn rtl_compress_chunks(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000242u32 } }
+/// RtlConstructCrossVmEventPath (arity_est=0, pattern=complex, size=15B)
+pub fn rtl_construct_cross_vm_event_path() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlConstructCrossVmMutexPath (arity_est=0, pattern=complex, size=15B)
+pub fn rtl_construct_cross_vm_mutex_path() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlCopyContext (arity_est=1, pattern=complex)
+pub fn rtl_copy_context(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0x80000005u32 } }
+/// RtlCopyExtendedContext (arity_est=5, pattern=complex)
+pub fn rtl_copy_extended_context(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlCreateAtomTable (arity_est=2, pattern=forward_wrapper)
+pub fn rtl_create_atom_table(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlCreateAtomTableEx (arity_est=3, pattern=complex)
+pub fn rtl_create_atom_table_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000095u32 } }
+/// RtlCreateHeap (arity_est=6, pattern=complex)
+pub fn rtl_create_heap(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlCreateUnicodeStringFromAsciiz (arity_est=1, pattern=complex)
+pub fn rtl_create_unicode_string_from_asciiz(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlCreateUserThread (arity_est=0, pattern=complex, size=104B)
+pub fn rtl_create_user_thread() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlCultureNameToLCID (arity_est=0, pattern=complex, size=183B)
+pub fn rtl_culture_name_to_lcid() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlCustomCPToUnicodeN (arity_est=3, pattern=complex)
+pub fn rtl_custom_cp_to_unicode_n(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlDecompressChunks (arity_est=3, pattern=complex)
+pub fn rtl_decompress_chunks(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlDeleteAtomFromAtomTable (arity_est=1, pattern=complex)
+pub fn rtl_delete_atom_from_atom_table(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlDereferenceAtomTable (arity_est=0, pattern=forward_wrapper, size=15B)
+pub fn rtl_dereference_atom_table() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlDescribeChunk (arity_est=3, pattern=complex)
+pub fn rtl_describe_chunk(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlDestroyAtomTable (arity_est=1, pattern=complex)
+pub fn rtl_destroy_atom_table(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlDestroyHeap (arity_est=1, pattern=complex)
+pub fn rtl_destroy_heap(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlDrainNonVolatileFlush (arity_est=0, pattern=complex)
+pub fn rtl_drain_non_volatile_flush() -> u32 { 0xC000000Du32 }
+/// RtlEmptyAtomTable (arity_est=1, pattern=complex)
+pub fn rtl_empty_atom_table(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlEthernetAddressToStringA (arity_est=1, pattern=complex)
+pub fn rtl_ethernet_address_to_string_a(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlEthernetAddressToStringW (arity_est=1, pattern=complex)
+pub fn rtl_ethernet_address_to_string_w(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlEthernetStringToAddressA (arity_est=5, pattern=complex)
+pub fn rtl_ethernet_string_to_address_a(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlEthernetStringToAddressW (arity_est=5, pattern=complex)
+pub fn rtl_ethernet_string_to_address_w(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlFindNextForwardRunClearCapped (arity_est=3, pattern=complex)
+pub fn rtl_find_next_forward_run_clear_capped(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlFindNextForwardRunSet (arity_est=3, pattern=complex)
+pub fn rtl_find_next_forward_run_set(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlFindSetBitsAndClearEx (arity_est=3, pattern=complex)
+pub fn rtl_find_set_bits_and_clear_ex(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlFirstFreeAce (arity_est=1, pattern=complex)
+pub fn rtl_first_free_ace(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlFlushFeatureUsage (arity_est=2, pattern=complex)
+pub fn rtl_flush_feature_usage(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlFlushNonVolatileMemoryRanges (arity_est=1, pattern=complex)
+pub fn rtl_flush_non_volatile_memory_ranges(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlFreeHeap (arity_est=3, pattern=complex)
+pub fn rtl_free_heap(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlGetAppContainerNamedObjectPath (arity_est=6, pattern=complex)
+pub fn rtl_get_app_container_named_object_path(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlGetConsoleSessionForegroundProcessId (arity_est=0, pattern=forward_wrapper, size=47B)
+pub fn rtl_get_console_session_foreground_process_id() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlGetCurrentServiceSessionId (arity_est=1, pattern=forward_wrapper)
+pub fn rtl_get_current_service_session_id(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlGetEnabledExtendedAndSupervisorFeatures (arity_est=0, pattern=complex, size=31B)
+pub fn rtl_get_enabled_extended_and_supervisor_features() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlGetExtendedContextLength (arity_est=3, pattern=complex)
+pub fn rtl_get_extended_context_length(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlGetIntegerAtom (arity_est=1, pattern=complex)
+pub fn rtl_get_integer_atom(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlGetLastRange (arity_est=1, pattern=complex)
+pub fn rtl_get_last_range(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlGetNtGlobalFlags (arity_est=0, pattern=complex, size=8B)
+pub fn rtl_get_nt_global_flags() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlGetSessionProperties (arity_est=1, pattern=complex)
+pub fn rtl_get_session_properties(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlGetSetBootStatusData (arity_est=0, pattern=complex)
+pub fn rtl_get_set_boot_status_data() -> u32 { 0xC000000Du32 }
+/// RtlGetSuiteMask (arity_est=0, pattern=forward_wrapper, size=45B)
+pub fn rtl_get_suite_mask() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlGetSystemBootStatus (arity_est=6, pattern=complex)
+pub fn rtl_get_system_boot_status(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlGetSystemBootStatusEx (arity_est=3, pattern=complex)
+pub fn rtl_get_system_boot_status_ex(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlGetThreadLangIdByIndex (arity_est=3, pattern=complex)
+pub fn rtl_get_thread_lang_id_by_index(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlGetTokenNamedObjectPath (arity_est=3, pattern=complex)
+pub fn rtl_get_token_named_object_path(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlIdnToAscii (arity_est=5, pattern=complex)
+pub fn rtl_idn_to_ascii(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlImageNtHeaderEx (arity_est=3, pattern=complex)
+pub fn rtl_image_nt_header_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlInitCodePageTable (arity_est=1, pattern=complex)
+pub fn rtl_init_code_page_table(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlInitializeExtendedContext (arity_est=3, pattern=complex)
+pub fn rtl_initialize_extended_context(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlInsertElementGenericTableFull (arity_est=4, pattern=pool_helper)
+pub fn rtl_insert_element_generic_table_full(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlIntersectBitMaps (arity_est=1, pattern=complex)
+pub fn rtl_intersect_bit_maps(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlIpv4StringToAddressExA (arity_est=3, pattern=complex)
+pub fn rtl_ipv4_string_to_address_ex_a(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlIpv6StringToAddressExA (arity_est=3, pattern=complex)
+pub fn rtl_ipv6_string_to_address_ex_a(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlIsElevatedRid (arity_est=1, pattern=complex)
+pub fn rtl_is_elevated_rid(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlIsMultiUsersInSessionSku (arity_est=0, pattern=complex)
+pub fn rtl_is_multi_users_in_session_sku(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlIsNormalizedString (arity_est=3, pattern=complex)
+pub fn rtl_is_normalized_string(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlIsPartialPlaceholder (arity_est=0, pattern=complex)
+pub fn rtl_is_partial_placeholder(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlIsPartialPlaceholderFileHandle (arity_est=0, pattern=complex)
+pub fn rtl_is_partial_placeholder_file_handle(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlIsPartialPlaceholderFileInfo (arity_est=2, pattern=complex)
+pub fn rtl_is_partial_placeholder_file_info(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000BBu32 } }
+/// RtlIsProcessorFeaturePresent (arity_est=1, pattern=complex)
+pub fn rtl_is_processor_feature_present(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlIsServicePackVersionInstalled (arity_est=1, pattern=complex)
+pub fn rtl_is_service_pack_version_installed(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlIsUntrustedObject (arity_est=6, pattern=pool_helper)
+pub fn rtl_is_untrusted_object(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlIsValidOemCharacter (arity_est=1, pattern=complex)
+pub fn rtl_is_valid_oem_character(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlLargeIntegerToChar (arity_est=3, pattern=complex)
+pub fn rtl_large_integer_to_char(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0x80000005u32 } }
+/// RtlLCIDToCultureName (arity_est=2, pattern=complex)
+pub fn rtl_lcid_to_culture_name(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlLoadString (arity_est=0, pattern=sync_helper)
+pub fn rtl_load_string() -> u32 { 0xC000000Du32 }
+/// RtlLocalTimeToSystemTime (arity_est=1, pattern=complex)
+pub fn rtl_local_time_to_system_time(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlLocateSupervisorFeature (arity_est=2, pattern=complex)
+pub fn rtl_locate_supervisor_feature(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlLockBootStatusData (arity_est=1, pattern=pool_helper)
+pub fn rtl_lock_boot_status_data(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlLookupAtomInAtomTable (arity_est=3, pattern=sync_helper)
+pub fn rtl_lookup_atom_in_atom_table(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlLookupElementGenericTableFull (arity_est=3, pattern=complex)
+pub fn rtl_lookup_element_generic_table_full(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlLookupFunctionEntry (arity_est=3, pattern=complex)
+pub fn rtl_lookup_function_entry(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlMergeBitMaps (arity_est=1, pattern=complex)
+pub fn rtl_merge_bit_maps(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlMergeBitMapsEx (arity_est=3, pattern=complex)
+pub fn rtl_merge_bit_maps_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlMergeRangeLists (arity_est=3, pattern=complex)
+pub fn rtl_merge_range_lists(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlMultiByteToUnicodeSize (arity_est=2, pattern=complex)
+pub fn rtl_multi_byte_to_unicode_size(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlNormalizeString (arity_est=2, pattern=complex)
+pub fn rtl_normalize_string(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlOpenCurrentUser (arity_est=1, pattern=complex)
+pub fn rtl_open_current_user(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlOpenImageFileOptionsKey (arity_est=3, pattern=complex)
+pub fn rtl_open_image_file_options_key(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlOsDeploymentState (arity_est=6, pattern=complex)
+pub fn rtl_os_deployment_state(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlPcToFileName (arity_est=1, pattern=complex)
+pub fn rtl_pc_to_file_name(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlPcToFilePath (arity_est=2, pattern=complex)
+pub fn rtl_pc_to_file_path(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000225u32 } }
+/// RtlPinAtomInAtomTable (arity_est=1, pattern=complex)
+pub fn rtl_pin_atom_in_atom_table(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlQueryAllFeatureConfigurations (arity_est=3, pattern=complex)
+pub fn rtl_query_all_feature_configurations(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryAllInternalFeatureConfigurations (arity_est=3, pattern=complex)
+pub fn rtl_query_all_internal_feature_configurations(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryAllInternalRuntimeFeatureConfigurations (arity_est=3, pattern=complex)
+pub fn rtl_query_all_internal_runtime_feature_configurations(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryAtomInAtomTable (arity_est=3, pattern=sync_helper)
+pub fn rtl_query_atom_in_atom_table(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlQueryDynamicTimeZoneInformation (arity_est=0, pattern=complex, size=20B)
+pub fn rtl_query_dynamic_time_zone_information() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlQueryElevationFlags (arity_est=1, pattern=complex)
+pub fn rtl_query_elevation_flags(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryImageFileKeyOption (arity_est=1, pattern=pool_helper)
+pub fn rtl_query_image_file_key_option(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000017u32 } }
+/// RtlQueryInformationAcl (arity_est=1, pattern=complex)
+pub fn rtl_query_information_acl(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000003u32 } }
+/// RtlQueryInternalFeatureConfiguration (arity_est=1, pattern=complex)
+pub fn rtl_query_internal_feature_configuration(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0x80000022u32 } }
+/// RtlQueryPointerMapping (arity_est=1, pattern=complex)
+pub fn rtl_query_pointer_mapping(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryProcessPlaceholderCompatibilityMode (arity_est=1, pattern=complex)
+pub fn rtl_query_process_placeholder_compatibility_mode(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryPropertyStore (arity_est=1, pattern=complex)
+pub fn rtl_query_property_store(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryRegistryValueWithFallback (arity_est=3, pattern=pool_helper)
+pub fn rtl_query_registry_value_with_fallback(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlQueryThreadPlaceholderCompatibilityMode (arity_est=1, pattern=complex)
+pub fn rtl_query_thread_placeholder_compatibility_mode(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlQueryTimeZoneInformation (arity_est=0, pattern=complex, size=20B)
+pub fn rtl_query_time_zone_information() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlQueryValidationRunlevel (arity_est=0, pattern=complex, size=208B)
+pub fn rtl_query_validation_runlevel() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlRaiseCustomSystemEventTrigger (arity_est=0, pattern=complex, size=575B)
+pub fn rtl_raise_custom_system_event_trigger() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlReferenceAtomTable (arity_est=0, pattern=complex, size=6B)
+pub fn rtl_reference_atom_table() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlRemovePointerMapping (arity_est=1, pattern=pool_helper)
+pub fn rtl_remove_pointer_mapping(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC0000225u32 } }
+/// RtlRemovePropertyStore (arity_est=1, pattern=complex)
+pub fn rtl_remove_property_store(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlReserveChunk (arity_est=3, pattern=complex)
+pub fn rtl_reserve_chunk(arg0: u64) -> u32 { let _ = arg0; STATUS_INVALID_PARAMETER }
+/// RtlRestoreContext (arity_est=2, pattern=complex)
+pub fn rtl_restore_context(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlRestoreSystemBootStatusDefaults (arity_est=0, pattern=complex, size=54B)
+pub fn rtl_restore_system_boot_status_defaults() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlSecondsSince1980ToTime (arity_est=0, pattern=complex, size=33B)
+pub fn rtl_seconds_since1980_to_time() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlSetActiveConsoleId (arity_est=1, pattern=complex)
+pub fn rtl_set_active_console_id(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSetConsoleSessionForegroundProcessId (arity_est=1, pattern=complex)
+pub fn rtl_set_console_session_foreground_process_id(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSetDynamicTimeZoneInformation (arity_est=0, pattern=complex, size=20B)
+pub fn rtl_set_dynamic_time_zone_information() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlSetProcessPlaceholderCompatibilityMode (arity_est=3, pattern=complex)
+pub fn rtl_set_process_placeholder_compatibility_mode(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSetSystemBootStatus (arity_est=4, pattern=complex)
+pub fn rtl_set_system_boot_status(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSetSystemBootStatusEx (arity_est=3, pattern=complex)
+pub fn rtl_set_system_boot_status_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSetThreadPlaceholderCompatibilityMode (arity_est=3, pattern=complex)
+pub fn rtl_set_thread_placeholder_compatibility_mode(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSetTimeZoneInformation (arity_est=0, pattern=complex, size=20B)
+pub fn rtl_set_time_zone_information() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlShiftLeftBitMap (arity_est=2, pattern=complex)
+pub fn rtl_shift_left_bit_map(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlShiftLeftBitMapEx (arity_est=2, pattern=complex)
+pub fn rtl_shift_left_bit_map_ex(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSidHashLookup (arity_est=2, pattern=complex)
+pub fn rtl_sid_hash_lookup(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlSizeHeap (arity_est=5, pattern=complex)
+pub fn rtl_size_heap(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSubtreePredecessor (arity_est=1, pattern=complex)
+pub fn rtl_subtree_predecessor(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlSubtreeSuccessor (arity_est=1, pattern=complex)
+pub fn rtl_subtree_successor(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlTimeToElapsedTimeFields (arity_est=0, pattern=complex, size=159B)
+pub fn rtl_time_to_elapsed_time_fields() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlTimeToSecondsSince1970 (arity_est=2, pattern=complex)
+pub fn rtl_time_to_seconds_since1970(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlTraceDatabaseAdd (arity_est=1, pattern=complex)
+pub fn rtl_trace_database_add(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlTraceDatabaseCreate (arity_est=1, pattern=complex)
+pub fn rtl_trace_database_create(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlTraceDatabaseDestroy (arity_est=1, pattern=pool_helper)
+pub fn rtl_trace_database_destroy(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlTraceDatabaseEnumerate (arity_est=3, pattern=complex)
+pub fn rtl_trace_database_enumerate(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlTraceDatabaseFind (arity_est=1, pattern=complex)
+pub fn rtl_trace_database_find(arg0: u64) -> Result<u64, u32> { if arg0 == 0u64 { .Err(STATUS_INVALID_PARAMETER) } else { .Err(STATUS_NOT_FOUND) } }
+/// RtlTraceDatabaseLock (arity_est=0, pattern=complex, size=15B)
+pub fn rtl_trace_database_lock() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlTraceDatabaseUnlock (arity_est=0, pattern=complex, size=15B)
+pub fn rtl_trace_database_unlock() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlTraceDatabaseValidate (arity_est=1, pattern=complex)
+pub fn rtl_trace_database_validate(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlUdiv128 (arity_est=3, pattern=complex)
+pub fn rtl_udiv128(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUnicodeStringToUTF8String (arity_est=1, pattern=pool_helper)
+pub fn rtl_unicode_string_to_utf8_string(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0x80000005u32 } }
+/// RtlUnicodeToCustomCPN (arity_est=2, pattern=complex)
+pub fn rtl_unicode_to_custom_cpn(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUnlockBootStatusData (arity_est=1, pattern=pool_helper)
+pub fn rtl_unlock_boot_status_data(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUnsignedMultiplyHigh (arity_est=2, pattern=complex)
+pub fn rtl_unsigned_multiply_high(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUnwind (arity_est=6, pattern=complex)
+pub fn rtl_unwind(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUnwindEx (arity_est=0, pattern=complex, size=1783B)
+pub fn rtl_unwind_ex() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlUpcaseUnicodeStringToAnsiString (arity_est=1, pattern=pool_helper)
+pub fn rtl_upcase_unicode_string_to_ansi_string(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0xC00000F0u32 } }
+/// RtlUpcaseUnicodeToCustomCPN (arity_est=4, pattern=complex)
+pub fn rtl_upcase_unicode_to_custom_cpn(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUpcaseUnicodeToMultiByteN (arity_est=3, pattern=complex)
+pub fn rtl_upcase_unicode_to_multi_byte_n(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUpperChar (arity_est=1, pattern=complex)
+pub fn rtl_upper_char(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// RtlUTF8StringToUnicodeString (arity_est=1, pattern=pool_helper)
+pub fn rtl_utf8_string_to_unicode_string(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { 0x80000005u32 } }
+/// RtlValidAcl (arity_est=1, pattern=complex)
+pub fn rtl_valid_acl(arg0: u64) -> bool { arg0 != 0u64 && false }
+/// RtlVirtualUnwind (arity_est=0, pattern=complex, size=116B)
+pub fn rtl_virtual_unwind() -> u32 { STATUS_NOT_SUPPORTED }
+/// RtlVirtualUnwind2 (arity_est=0, pattern=complex)
+pub fn rtl_virtual_unwind2() -> u32 { 0xC000000Du32 }
+/// RtlZeroHeap (arity_est=6, pattern=sync_helper)
+pub fn rtl_zero_heap(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _setjmp (arity_est=0, pattern=complex, size=141B)
+pub fn setjmp() -> u32 { STATUS_NOT_SUPPORTED }
+/// _setjmpex (arity_est=0, pattern=complex, size=141B)
+pub fn setjmpex() -> u32 { STATUS_NOT_SUPPORTED }
+/// _snscanf_s (arity_est=4, pattern=sync_helper)
+pub fn snscanf_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _snwprintf_s (arity_est=1, pattern=complex)
+pub fn snwprintf_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _snwscanf_s (arity_est=4, pattern=sync_helper)
+pub fn snwscanf_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _splitpath_s (arity_est=3, pattern=sync_helper)
+pub fn splitpath_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// sqrtf (arity_est=2, pattern=complex)
+pub fn sqrtf(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _swprintf (arity_est=4, pattern=sync_helper)
+pub fn swprintf(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _ui64toa_s (arity_est=0, pattern=complex, size=20B)
+pub fn ui64toa_s() -> u32 { STATUS_NOT_SUPPORTED }
+/// _ultoa_s (arity_est=0, pattern=complex, size=20B)
+pub fn ultoa_s() -> u32 { STATUS_NOT_SUPPORTED }
+/// _vsnwprintf_s (arity_est=4, pattern=sync_helper)
+pub fn vsnwprintf_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _vswprintf (arity_est=3, pattern=complex)
+pub fn vswprintf(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// wctomb (arity_est=1, pattern=complex)
+pub fn wctomb(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _wmakepath_s (arity_est=3, pattern=sync_helper)
+pub fn wmakepath_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _wsplitpath_s (arity_est=3, pattern=sync_helper)
+pub fn wsplitpath_s(arg0: u64) -> u32 { if arg0 == 0u64 { STATUS_INVALID_PARAMETER } else { STATUS_NOT_SUPPORTED } }
+/// _wtol (arity_est=0, pattern=complex, size=34B)
+pub fn wtol() -> u32 { STATUS_NOT_SUPPORTED }

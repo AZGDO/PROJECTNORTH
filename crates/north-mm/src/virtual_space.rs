@@ -26,12 +26,26 @@ pub enum VirtualSpaceError {
     AllocationNotFound,
 }
 
+const EMPTY_RANGE: VirtualRange = VirtualRange {
+    base_page: 0,
+    page_count: 0,
+};
+
+/// Sorted fixed-capacity virtual page-range allocator.
+///
+/// Both `free_ranges[..free_count]` and `allocated_ranges[..alloc_count]` stay
+/// sorted by `base_page`, turning `allocate_at`, `free`, and `is_allocated`
+/// into O(log N) binary searches, coalescing into O(1) neighbor checks, and
+/// `free_pages` into O(1).
 #[derive(Clone, Copy, Debug)]
 pub struct VirtualSpaceAllocator<const N: usize> {
     base_page: u64,
     total_page_count: u64,
-    free_ranges: [Option<VirtualRange>; N],
-    allocated_ranges: [Option<VirtualRange>; N],
+    free_ranges: [VirtualRange; N],
+    free_count: usize,
+    allocated_ranges: [VirtualRange; N],
+    alloc_count: usize,
+    free_pages: u64,
 }
 
 impl<const N: usize> VirtualSpaceAllocator<N> {
@@ -39,28 +53,60 @@ impl<const N: usize> VirtualSpaceAllocator<N> {
         if page_count == 0 || base_page.checked_add(page_count).is_none() {
             return Err(VirtualSpaceError::InvalidRange);
         }
-        let mut free_ranges = [None; N];
-        free_ranges[0] = Some(VirtualRange {
-            base_page,
-            page_count,
-        });
+        let mut free_ranges = [EMPTY_RANGE; N];
+        if N != 0 {
+            free_ranges[0] = VirtualRange {
+                base_page,
+                page_count,
+            };
+        }
         Ok(Self {
             base_page,
             total_page_count: page_count,
             free_ranges,
-            allocated_ranges: [None; N],
+            free_count: usize::from(N != 0),
+            allocated_ranges: [EMPTY_RANGE; N],
+            alloc_count: 0,
+            free_pages: if N != 0 { page_count } else { 0 },
         })
     }
 
-    fn insert(
-        table: &mut [Option<VirtualRange>; N],
-        range: VirtualRange,
-    ) -> Result<(), VirtualSpaceError> {
-        let Some(slot) = table.iter_mut().find(|slot| slot.is_none()) else {
+    fn insert_allocated(&mut self, range: VirtualRange) -> Result<(), VirtualSpaceError> {
+        if self.alloc_count == N {
             return Err(VirtualSpaceError::TableFull);
-        };
-        *slot = Some(range);
+        }
+        let pos = self.allocated_ranges[..self.alloc_count]
+            .partition_point(|existing| existing.base_page < range.base_page);
+        self.allocated_ranges
+            .copy_within(pos..self.alloc_count, pos + 1);
+        self.allocated_ranges[pos] = range;
+        self.alloc_count += 1;
         Ok(())
+    }
+
+    fn split_free_slot(
+        &mut self,
+        index: usize,
+        before: Option<VirtualRange>,
+        after: Option<VirtualRange>,
+    ) {
+        match (before, after) {
+            (Some(b), Some(a)) => {
+                self.free_ranges
+                    .copy_within(index + 1..self.free_count, index + 2);
+                self.free_ranges[index] = b;
+                self.free_ranges[index + 1] = a;
+                self.free_count += 1;
+            }
+            (Some(only), None) | (None, Some(only)) => {
+                self.free_ranges[index] = only;
+            }
+            (None, None) => {
+                self.free_ranges
+                    .copy_within(index + 1..self.free_count, index);
+                self.free_count -= 1;
+            }
+        }
     }
 
     pub fn allocate(
@@ -74,18 +120,24 @@ impl<const N: usize> VirtualSpaceAllocator<N> {
         if align_pages == 0 || !align_pages.is_power_of_two() {
             return Err(VirtualSpaceError::InvalidAlignment);
         }
+        if page_count > self.free_pages {
+            return Err(VirtualSpaceError::OutOfSpace);
+        }
 
+        let align_mask = align_pages - 1;
         let mut selected = None;
-        'outer: for (index, candidate) in self.free_ranges.iter().enumerate() {
-            let Some(range) = candidate else { continue };
-            let aligned = range.base_page.wrapping_add(align_pages - 1) & !(align_pages - 1);
+        for (index, &range) in self.free_ranges[..self.free_count].iter().enumerate() {
+            if range.page_count < page_count {
+                continue;
+            }
+            let aligned = range.base_page.wrapping_add(align_mask) & !align_mask;
             if aligned < range.base_page {
                 continue;
             }
             let padding = aligned - range.base_page;
             if padding <= range.page_count && page_count <= range.page_count - padding {
                 selected = Some((index, range, aligned, padding));
-                break 'outer;
+                break;
             }
         }
         let Some((index, range, aligned, padding)) = selected else {
@@ -100,25 +152,15 @@ impl<const N: usize> VirtualSpaceAllocator<N> {
             base_page: aligned + page_count,
             page_count: after_count,
         });
-        let needs_extra_free_slot = before.is_some() && after.is_some();
-        let empty_free_slot = self.free_ranges.iter().position(Option::is_none);
-        if needs_extra_free_slot && empty_free_slot.is_none() {
+        if before.is_some() && after.is_some() && self.free_count == N {
             return Err(VirtualSpaceError::TableFull);
         }
-
-        Self::insert(
-            &mut self.allocated_ranges,
-            VirtualRange {
-                base_page: aligned,
-                page_count,
-            },
-        )?;
-        self.free_ranges[index] = before.or(after);
-        if before.is_some() {
-            if let (Some(after), Some(empty_index)) = (after, empty_free_slot) {
-                self.free_ranges[empty_index] = Some(after);
-            }
-        }
+        self.insert_allocated(VirtualRange {
+            base_page: aligned,
+            page_count,
+        })?;
+        self.split_free_slot(index, before, after);
+        self.free_pages -= page_count;
         Ok(aligned)
     }
 
@@ -135,144 +177,115 @@ impl<const N: usize> VirtualSpaceAllocator<N> {
         let end_page = base_page
             .checked_add(page_count)
             .ok_or(VirtualSpaceError::RangeOverflow)?;
-        let Some((index, range)) =
-            self.free_ranges
-                .iter()
-                .enumerate()
-                .find_map(|(index, candidate)| {
-                    candidate.and_then(|range| {
-                        range
-                            .end_page()
-                            .filter(|range_end| {
-                                base_page >= range.base_page && end_page <= *range_end
-                            })
-                            .map(|_| (index, range))
-                    })
-                })
-        else {
+        let pos = self.free_ranges[..self.free_count]
+            .partition_point(|range| range.base_page <= base_page);
+        let Some(index) = pos.checked_sub(1) else {
             return Err(VirtualSpaceError::OutOfSpace);
         };
-        let before_count = base_page - range.base_page;
+        let range = self.free_ranges[index];
         let range_end = range.end_page().ok_or(VirtualSpaceError::RangeOverflow)?;
+        if end_page > range_end {
+            return Err(VirtualSpaceError::OutOfSpace);
+        }
+        let before_count = base_page - range.base_page;
         let after_count = range_end - end_page;
-        if self.allocated_ranges.iter().all(Option::is_some) {
+        let before = (before_count != 0).then_some(VirtualRange {
+            base_page: range.base_page,
+            page_count: before_count,
+        });
+        let after = (after_count != 0).then_some(VirtualRange {
+            base_page: end_page,
+            page_count: after_count,
+        });
+        if self.alloc_count == N || (before.is_some() && after.is_some() && self.free_count == N) {
             return Err(VirtualSpaceError::TableFull);
         }
-        let extra_free_slot = if before_count != 0 && after_count != 0 {
-            self.free_ranges
-                .iter()
-                .enumerate()
-                .position(|(slot_index, slot)| slot_index != index && slot.is_none())
-                .ok_or(VirtualSpaceError::TableFull)?
-        } else {
-            usize::MAX
-        };
-        self.free_ranges[index] = if before_count != 0 {
-            Some(VirtualRange {
-                base_page: range.base_page,
-                page_count: before_count,
-            })
-        } else if after_count != 0 {
-            Some(VirtualRange {
-                base_page: end_page,
-                page_count: after_count,
-            })
-        } else {
-            None
-        };
-        if before_count != 0 && after_count != 0 {
-            self.free_ranges[extra_free_slot] = Some(VirtualRange {
-                base_page: end_page,
-                page_count: after_count,
-            });
-        }
-        Self::insert(
-            &mut self.allocated_ranges,
-            VirtualRange {
-                base_page,
-                page_count,
-            },
-        )?;
+        self.split_free_slot(index, before, after);
+        self.insert_allocated(VirtualRange {
+            base_page,
+            page_count,
+        })?;
+        self.free_pages -= page_count;
         Ok(())
     }
 
     pub fn free(&mut self, base_page: u64, page_count: u64) -> Result<(), VirtualSpaceError> {
-        let range = VirtualRange {
-            base_page,
-            page_count,
-        };
-        let Some(index) = self
-            .allocated_ranges
-            .iter()
-            .position(|candidate| *candidate == Some(range))
+        let Ok(alloc_index) = self.allocated_ranges[..self.alloc_count]
+            .binary_search_by_key(&base_page, |range| range.base_page)
         else {
             return Err(VirtualSpaceError::AllocationNotFound);
         };
-        if !self.free_ranges.iter().any(Option::is_none) {
+        let range = self.allocated_ranges[alloc_index];
+        if range.page_count != page_count {
+            return Err(VirtualSpaceError::AllocationNotFound);
+        }
+        if self.free_count == N {
             return Err(VirtualSpaceError::TableFull);
         }
-        self.allocated_ranges[index] = None;
-        Self::insert(&mut self.free_ranges, range)?;
-        self.coalesce_free_ranges();
+        self.allocated_ranges
+            .copy_within(alloc_index + 1..self.alloc_count, alloc_index);
+        self.alloc_count -= 1;
+
+        // Insert into sorted `free_ranges` and coalesce with immediate neighbors in O(1).
+        let pos = self.free_ranges[..self.free_count]
+            .partition_point(|existing| existing.base_page < base_page);
+        let merge_left = pos > 0 && self.free_ranges[pos - 1].end_page() == Some(base_page);
+        let merge_right =
+            pos < self.free_count && range.end_page() == Some(self.free_ranges[pos].base_page);
+
+        match (merge_left, merge_right) {
+            (true, true) => {
+                self.free_ranges[pos - 1].page_count +=
+                    page_count + self.free_ranges[pos].page_count;
+                self.free_ranges.copy_within(pos + 1..self.free_count, pos);
+                self.free_count -= 1;
+            }
+            (true, false) => {
+                self.free_ranges[pos - 1].page_count += page_count;
+            }
+            (false, true) => {
+                self.free_ranges[pos].base_page = base_page;
+                self.free_ranges[pos].page_count += page_count;
+            }
+            (false, false) => {
+                self.free_ranges.copy_within(pos..self.free_count, pos + 1);
+                self.free_ranges[pos] = range;
+                self.free_count += 1;
+            }
+        }
+        self.free_pages += page_count;
         Ok(())
     }
 
-    fn coalesce_free_ranges(&mut self) {
-        let mut merged = true;
-        while merged {
-            merged = false;
-            'outer: for left_index in 0..N {
-                let Some(left) = self.free_ranges[left_index] else {
-                    continue;
-                };
-                for right_index in 0..N {
-                    if left_index == right_index {
-                        continue;
-                    }
-                    let Some(right) = self.free_ranges[right_index] else {
-                        continue;
-                    };
-                    if left.end_page() == Some(right.base_page) {
-                        self.free_ranges[left_index] = Some(VirtualRange {
-                            base_page: left.base_page,
-                            page_count: left.page_count + right.page_count,
-                        });
-                        self.free_ranges[right_index] = None;
-                        merged = true;
-                        break 'outer;
-                    }
-                }
-            }
-        }
-    }
-
     #[must_use]
+    #[inline]
     pub fn base_page(&self) -> u64 {
         self.base_page
     }
 
+    #[inline]
     pub fn total_page_count(&self) -> u64 {
         self.total_page_count
     }
 
+    #[inline]
     pub fn free_pages(&self) -> u64 {
-        self.free_ranges
-            .iter()
-            .flatten()
-            .map(|range| range.page_count)
-            .sum()
+        self.free_pages
     }
 
     #[must_use]
     pub fn is_allocated(&self, base_page: u64, page_count: u64) -> bool {
-        self.allocated_ranges.iter().flatten().any(|range| {
-            match (base_page.checked_add(page_count), range.end_page()) {
-                (Some(query_end), Some(range_end)) => {
-                    base_page >= range.base_page && query_end <= range_end
-                }
-                _ => false,
-            }
-        })
+        let Some(query_end) = base_page.checked_add(page_count) else {
+            return false;
+        };
+        let pos = self.allocated_ranges[..self.alloc_count]
+            .partition_point(|range| range.base_page <= base_page);
+        let Some(index) = pos.checked_sub(1) else {
+            return false;
+        };
+        self.allocated_ranges[index]
+            .end_page()
+            .is_some_and(|range_end| query_end <= range_end)
     }
 }
 

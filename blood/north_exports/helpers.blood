@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Shared zero-heap internal helpers for `north_exports` (LE byte encoding,
+// ASCII string matching, and FNV-1a / integer hashing for O(1) lookups).
+
+namespace north_exports
+
+priv fn read_u16_le(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+priv fn write_u16_le(mut buf: [u8], off: u64, val: u16) {
+    buf[off] = (val & 0xFFu16).to_u8()
+    buf[off + 1u64] = ((val >> 8u16) & 0xFFu16).to_u8()
+}
+
+priv fn read_u32_le(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+priv fn write_u32_le(mut buf: [u8], off: u64, val: u32) {
+    let v = val.to_u64()
+    for i in 0u64..4u64 {
+        buf[off + i] = ((v >> (i * 8u64)) & 0xFFu64).to_u8()
+    }
+}
+
+priv fn read_u64_le(buf: [u8], off: u64) -> u64 {
+    let out: u64 = 0u64
+    for i in 0u64..8u64 {
+        out = out | (buf[off + i].to_u64() << (i * 8u64))
+    }
+    out
+}
+
+priv fn write_u64_le(mut buf: [u8], off: u64, val: u64) {
+    for i in 0u64..8u64 {
+        buf[off + i] = ((val >> (i * 8u64)) & 0xFFu64).to_u8()
+    }
+}
+
+priv fn ascii_eq_view(a: [u8], b: view str) -> bool {
+    let bb: [u8] = b
+    if a.len() != bb.len() { return false }
+    for i in 0u64..bb.len() {
+        if a[i] != bb[i] { return false }
+    }
+    true
+}
+
+priv fn ascii_eq_str(a: [u8], target: str) -> bool {
+    let n: u64 = target.len()
+    if a.len() != n { return false }
+    for i in 0u64..n {
+        if a[i] != target.byte(i) { return false }
+    }
+    true
+}
+
+@overflow(wrap)
+priv fn fnv1a_bytes(bytes: [u8]) -> u32 {
+    let h: u32 = 0x811C_9DC5u32
+    for i in 0u64..bytes.len() {
+        h = (h ^ bytes[i].to_u32()) * 0x0100_0193u32
+    }
+    h
+}
+
+@overflow(wrap)
+priv fn fnv1a_utf16_ascii_bytes(utf16_bytes: [u8]) -> Option<u32> {
+    if (utf16_bytes.len() & 1u64) != 0u64 { return .None }
+    let n = utf16_bytes.len() / 2u64
+    if n == 0u64 || n > MAX_EXPORT_NAME_LEN { return .None }
+    let h: u32 = 0x811C_9DC5u32
+    for i in 0u64..n {
+        let lo = utf16_bytes[i * 2u64]
+        let hi = utf16_bytes[i * 2u64 + 1u64]
+        if hi != 0u8 { return .None }
+        h = (h ^ lo.to_u32()) * 0x0100_0193u32
+    }
+    .Some(h)
+}
+
+@overflow(wrap)
+priv fn hash_routine_id(id: u32) -> u32 {
+    let x = id ^ (id >> 16u32)
+    x = x * 0x7FEB_352Du32
+    x = x ^ (x >> 15u32)
+    x = x * 0x846C_A68Bu32
+    x ^ (x >> 16u32)
+}
