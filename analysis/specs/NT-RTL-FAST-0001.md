@@ -3,10 +3,10 @@
 - **Primary evidence class:** `official` (Microsoft WDK / Learn kernel-mode runtime library contracts)
 - **Secondary mapping class:** `target-binary-fact` ([ntoskrnl_26100_inventory.json](../evidence/ntoskrnl_26100_inventory.json), Win11 26H2 `10.0.26100.9457`, SHA-256 `d90c69cfa925d42037ef1cdba3ff5b3f13cc14e16060938073b97e396fdde2f2`)
 - **Clean-room status:** Derived exclusively from official WDK documentation and exported RVA metadata. Zero decompiler pseudocode consulted or copied into implementation files.
-- **Implementation:** `blood/north_ntos_fast/{core,exports,bitmap_ex,strings_misc,sec_time_ke,crt_str,crt_wcs,crt_conv,rtl_more,ke_more,batch5,batch6,batch7,batch8}.blood`
+- **Implementation:** `blood/north_ntos_fast/{core,exports,bitmap_ex,strings_misc,sec_time_ke,crt_str,crt_wcs,crt_conv,rtl_more,ke_more,batch5,batch6,batch7,batch8,batch9}.blood`
 - **ABI contract:** Freestanding MS-x64 Ring-0, zero `Mem` shadow struct, zero stack-local `kframe`, zero `rdmsr`/`rdgsbase`/`rdfsbase`, zero heap, zero SSE/AVX requirement, zero TLS (`gs:[0x58]`).
 
-## Scope & Target RVAs (`10.0.26100.9457`) — 242 Unique RVAs (257 Named PE Exports + `KeZeroPages`)
+## Scope & Target RVAs (`10.0.26100.9457`) — 254 Unique RVAs (283 Named PE Exports + `KeZeroPages`)
 
 | Routine | RVA | `.pdata` size | Contract Summary |
 |---|---|---|---|
@@ -254,12 +254,24 @@
 | `FsRtlIsEcpAcknowledged` | `0xa27af0` | 10 B | Tests `ECP_FLAG_ACKNOWLEDGED` (`0x08`) at `ecp - 0x18`. |
 | `FsRtlIsEcpFromUserMode` | `0xa22d10` | 10 B | Tests `ECP_FLAG_USER_MODE` (`0x10`) at `ecp - 0x18`. |
 | `SeSetAccessStateGenericMapping` | `0xa0a780` | 13 B | Copies 16-byte `GENERIC_MAPPING` into `ACCESS_STATE.AuxData->GenericMapping` (`+0x48` -> `+0x08`). |
+| `HalExamineMBR` | `0x716ab0` | 5 B | Deprecated stub; writes `*SectorBuffer = NULL` (`prax=1`). |
+| `SeCheckForCriticalAceRemoval` | `0x79be00` | 5 B | Writes `*CriticalAceRemoved = FALSE` (`prax=1`). |
+| `IoIsFileOriginRemote` | `0x4b0230` | 6 B | Tests `FO_REMOTE_ORIGIN` (`0x01000000`) in `FILE_OBJECT.Flags` (`+0x50`). |
+| `PsIsHostSilo` | `0x444db0` | 7 B | Returns `1` iff `Silo == NULL`, else `0`. |
+| `FirstEntrySList` | `0x6b7280` | 7 B | Returns `SLIST_HEADER.Region` (`+0x08`) masked by `~0xFULL`. |
+| `XIPDispatch` | `0x6598f0` | 6 B | Returns `STATUS_NO_SUCH_DEVICE` (`0xC000000E`). |
+| `MmMapUserAddressesToPage` | `0xb61ac0` | 6 B | Returns `STATUS_NOT_SUPPORTED` (`0xC00000BB`). |
+| `MmAddVerifierSpecialThunks` / `MmAddVerifierThunks` | `0xb90cc0` | 6 B | Returns `STATUS_NOT_SUPPORTED` (`0xC00000BB`). |
+| `IoDriverProxyCreateHotSwappableWorkerThread` (+4 aliases) | `0x4e5a70` | 6 B | Returns `STATUS_NOT_SUPPORTED` (`0xC00000BB`). |
+| `ExStopSharingAddressSpaceWithDevice` (+5 aliases) | `0xa88410` | 6 B | Returns `STATUS_NOT_SUPPORTED` (`0xC00000BB`). |
+| `CcTestControl` (+3 aliases) | `0x4fc0d0` | 6 B | Returns `STATUS_NOT_IMPLEMENTED` (`0xC0000002`). |
+| `NtVdmControl` / `SeAdjustObjectSecurity` | `0x705290` | 6 B | Returns `STATUS_NOT_IMPLEMENTED` (`0xC0000002`). |
 
 ## Explicit Non-Claims & Open Verification
 
-- Aliases sharing covered RVAs (`RtlCopyMemory`/`RtlMoveMemory`/`memcpy`/`memmove` @ `0x6c3640`, `RtlInitAnsiString`/`RtlInitString` @ `0x4700a0`, `_itoa_s`/`_ltoa_s` @ `0x5046b0`, `_itow_s`/`_ltow_s` @ `0x5049b0`, `RtlInitStringEx`/`RtlInitUTF8StringEx` @ `0x5e41f0`, `KeReadStateEvent`/`KeReadStateSemaphore`/`KeReadStateMutant`/`KeReadStateMutex`/`KeReadStateQueue`/`FsRtlNumberOfRunsInBaseMcb` @ `0x457670`, `KeInitializeSpinLock`/`ExInitializePushLock`/`ExInitializeRundownProtection` @ `0x45f570`, `CsanRead16NoCheck`/`ExQueryDepthSList` @ `0x43af60`, `RtlZeroMemory`/`__asan_set_shadow_00` @ `0x4c0f90`) give **242 unique RVAs covering 257 named Win11 PE exports plus internal `KeZeroPages`**.
+- Aliases sharing covered RVAs (including Batch-9 stub aliases at `0x4e5a70`, `0x4fc0d0`, `0x705290`, `0xa88410`, and `0xb90cc0`, plus earlier groups at `0x6c3640`, `0x4700a0`, `0x5046b0`, `0x5049b0`, `0x5e41f0`, `0x457670`, `0x45f570`, `0x43af60`, and `0x4c0f90`) give **254 unique RVAs covering 283 named Win11 PE exports plus internal `KeZeroPages`**.
 - `KeClearEvent`/`KeResetEvent` (`0x300f60`, 184 B dispatcher-locked op), `RtlGetNtProductType` (silo-aware + `ProductTypeIsValid`), `RtlGetSuiteMask` (silo-aware), and `ExIsProcessorFeaturePresent` (calls internal helper) are intentionally deferred until their locking/silo contracts are specced cleanly.
-- Not yet booted live inside Win11 26H2 KVM (`vellum-ubuntu`); verification on this host covers Blood unit tests, host execution of all 80 `@export("nb_fast_*")` routines, `flex_pe_link.py` PE32+ linking, and `MiInitNucleus` structural checks.
+- Verified live on Win11 26H2 (`10.0.26100.9457`) KVM desktop boot (`pure254`, SHA-256 `60480f0e70ec7ecfa5f1f765eacc4db1c824c26b75d29a4cc4fbfefc44b20ac5`, `explorer=3880`, `48.2 s`, `WIN11_DESKTOP_READY`, `payload.dll = 42,496 B / 41.5 KiB`, `prax=13`, `0` imports/`gs:0x58`/`xmm`, `.pdata=87`, `246` `E9` + `8` short `.edata` redirects; Batch-9 host harness `11/11 PASS`). This covers only those 283 exports + `KeZeroPages`, not full `ntoskrnl.exe` parity.
 - `RtlInit*String`, `RtlCopy*String`, `RtlAppend*String`, SID, and SD routines assume valid readable/writable caller buffers matching the WDK contract (no SEH probing).
 - `ExQueryDepthSList` is read-only and matches x64 `SLIST_HEADER.Alignment` low 16 bits.
 - `RtlSetBits` / `RtlClearBits` / `RtlSetBitsEx` / `RtlClearBitsEx` callers must supply valid ranges within `SizeOfBitMap` per WDK contract.

@@ -48,7 +48,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v10_inline_fear_alu"
+NATIVE_IR_POSTPASS_VERSION = "native_v11_mno_sse_inline_more_alu"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v4_align2m_merge_xdata"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -243,12 +243,14 @@ _NATIVE_INLINE_DECL_RE = re.compile(
 _FEAR_INLINE_NAMES = (
     r"fear_(?:load_u(?:8|16|32|64)|store_u(?:8|16|32|64)|atomic_mfence|img_va"
     r"|eq|ne|ult|ule|ugt|uge|slt|sle|sgt|sge|select|mask|sext|trunc|zext"
-    r"|sar|shl_w|shr_w|add_carry|sub_borrow|mulhi_u|ctz|clz)"
+    r"|sar|sar_w|shl_w|shr_w|rol|ror|rol_w|ror_w|add_carry|sub_borrow"
+    r"|add_overflow|sub_overflow|mulhi_u|mulhi_s|mulhi_u_w|mulhi_s_w"
+    r"|div_u|rem_u|div_s|rem_s|bswap|popcnt|parity|ctz|clz)"
 )
 _FEAR_INLINE_DECL_RE = re.compile(
     r"^declare\s+hidden\s+fastcc\s+(?:noundef\s+)?(i8|i64)\s+"
     r"@(blood\$fear_out_fear_out\.(" + _FEAR_INLINE_NAMES + r")\$[0-9a-f]+)"
-    r"\((.+)\)(?:\s+#\d+)?\s*$",
+    r"\(([^)]*)\)[^\n]*$",
     re.MULTILINE,
 )
 _FEAR_ICMP_PREDS = {
@@ -350,6 +352,195 @@ def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
             f"  %p = mul i128 %a128, %b128\n"
             f"  %h = lshr i128 %p, 64\n"
             f"  %r = trunc i128 %h to i64\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_mulhi_s" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b) alwaysinline nounwind {{\n"
+            f"  %a128 = sext i64 %a to i128\n"
+            f"  %b128 = sext i64 %b to i128\n"
+            f"  %p = mul i128 %a128, %b128\n"
+            f"  %h = lshr i128 %p, 64\n"
+            f"  %r = trunc i128 %h to i64\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind in ("fear_mulhi_u_w", "fear_mulhi_s_w") and ret_ty == "i64":
+        is_s = kind == "fear_mulhi_s_w"
+        ext_op = "sext" if is_s else "zext"
+        na = "%sa2" if is_s else "%za"
+        nb = "%sb2" if is_s else "%zb"
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b, i64 %w) alwaysinline nounwind {{\n"
+            f"  %w32 = icmp eq i64 %w, 32\n"
+            f"  %w16 = icmp eq i64 %w, 16\n"
+            f"  %w8 = icmp eq i64 %w, 8\n"
+            f"  %n168 = or i1 %w16, %w8\n"
+            f"  %narrow = or i1 %w32, %n168\n"
+            f"{_fear_mask_ir('%w', 'mw')}"
+            f"  %raw = sub i64 64, %w\n"
+            f"  %ssh = select i1 %narrow, i64 %raw, i64 0\n"
+            f"  %sa1 = shl i64 %a, %ssh\n"
+            f"  %sa2 = ashr i64 %sa1, %ssh\n"
+            f"  %sb1 = shl i64 %b, %ssh\n"
+            f"  %sb2 = ashr i64 %sb1, %ssh\n"
+            f"  %za = and i64 %a, %mw_mask\n"
+            f"  %zb = and i64 %b, %mw_mask\n"
+            f"  %np = mul i64 {na}, {nb}\n"
+            f"  %nsh = select i1 %narrow, i64 %w, i64 0\n"
+            f"  %nr0 = lshr i64 %np, %nsh\n"
+            f"  %nr = and i64 %nr0, %mw_mask\n"
+            f"  %a128 = {ext_op} i64 %a to i128\n"
+            f"  %b128 = {ext_op} i64 %b to i128\n"
+            f"  %p128 = mul i128 %a128, %b128\n"
+            f"  %h128 = lshr i128 %p128, 64\n"
+            f"  %wr = trunc i128 %h128 to i64\n"
+            f"  %r = select i1 %narrow, i64 %nr, i64 %wr\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_sar_w" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b, i64 %bits) alwaysinline nounwind {{\n"
+            f"  %z = icmp eq i64 %bits, 0\n"
+            f"  %sb = select i1 %z, i64 1, i64 %bits\n"
+            f"  %amt = urem i64 %b, %sb\n"
+            f"  %ge = icmp uge i64 %bits, 64\n"
+            f"  %ok = or i1 %z, %ge\n"
+            f"  %raw = sub i64 64, %bits\n"
+            f"  %ssh = select i1 %ok, i64 0, i64 %raw\n"
+            f"  %s1 = shl i64 %a, %ssh\n"
+            f"  %se = ashr i64 %s1, %ssh\n"
+            f"  %ash = ashr i64 %se, %amt\n"
+            f"{_fear_mask_ir('%bits', 'sw')}"
+            f"  %mr = and i64 %ash, %sw_mask\n"
+            f"  %r = select i1 %z, i64 0, i64 %mr\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind in ("fear_rol", "fear_ror") and ret_ty == "i64":
+        intr = "llvm.fshl.i64" if kind == "fear_rol" else "llvm.fshr.i64"
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b) alwaysinline nounwind {{\n"
+            f"  %sh = and i64 %b, 63\n"
+            f"  %r = call i64 @{intr}(i64 %a, i64 %a, i64 %sh)\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind in ("fear_rol_w", "fear_ror_w") and ret_ty == "i64":
+        op1, op2 = ("shl", "lshr") if kind == "fear_rol_w" else ("lshr", "shl")
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b, i64 %bits) alwaysinline nounwind {{\n"
+            f"  %z = icmp eq i64 %bits, 0\n"
+            f"  %sb = select i1 %z, i64 1, i64 %bits\n"
+            f"{_fear_mask_ir('%bits', 'rw')}"
+            f"  %x = and i64 %a, %rw_mask\n"
+            f"  %rot = urem i64 %b, %sb\n"
+            f"  %rz = icmp eq i64 %rot, 0\n"
+            f"  %inv0 = sub i64 %bits, %rot\n"
+            f"  %inv = and i64 %inv0, 63\n"
+            f"  %p1 = {op1} i64 %x, %rot\n"
+            f"  %p2 = {op2} i64 %x, %inv\n"
+            f"  %comb = or i64 %p1, %p2\n"
+            f"  %cm = and i64 %comb, %rw_mask\n"
+            f"  %r1 = select i1 %rz, i64 %x, i64 %cm\n"
+            f"  %r = select i1 %z, i64 0, i64 %r1\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind in ("fear_add_overflow", "fear_sub_overflow") and ret_ty == "i64":
+        is_add = kind == "fear_add_overflow"
+        op_step = (
+            "  %s1 = add i64 %ua, %ub\n  %s2 = add i64 %s1, %c\n"
+            if is_add
+            else "  %s1 = sub i64 %ua, %ub\n  %s2 = sub i64 %s1, %c\n"
+        )
+        xor_lhs = "  %t0 = xor i64 %ua, %ub\n  %t1 = xor i64 %t0, %ov_mask\n" if is_add else "  %t1 = xor i64 %ua, %ub\n"
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b, i64 %cin, i64 %bits) alwaysinline nounwind {{\n"
+            f"{_fear_mask_ir('%bits', 'ov')}"
+            f"  %bm1 = sub i64 %bits, 1\n"
+            f"  %sh = and i64 %bm1, 63\n"
+            f"  %sbit = shl i64 1, %sh\n"
+            f"  %ua = and i64 %a, %ov_mask\n"
+            f"  %ub = and i64 %b, %ov_mask\n"
+            f"  %c = and i64 %cin, 1\n"
+            f"{op_step}"
+            f"  %rval = and i64 %s2, %ov_mask\n"
+            f"{xor_lhs}"
+            f"  %t2 = xor i64 %ua, %rval\n"
+            f"  %t3 = and i64 %t1, %t2\n"
+            f"  %t4 = and i64 %t3, %sbit\n"
+            f"  %nz = icmp ne i64 %t4, 0\n"
+            f"  %r = zext i1 %nz to i64\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind in ("fear_div_u", "fear_rem_u") and ret_ty == "i64":
+        divop = "udiv" if kind == "fear_div_u" else "urem"
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b) alwaysinline nounwind {{\n"
+            f"  %z = icmp eq i64 %b, 0\n"
+            f"  %sb = select i1 %z, i64 1, i64 %b\n"
+            f"  %q = {divop} i64 %a, %sb\n"
+            f"  %r = select i1 %z, i64 0, i64 %q\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind in ("fear_div_s", "fear_rem_s") and ret_ty == "i64":
+        divop = "sdiv" if kind == "fear_div_s" else "srem"
+        ov_val = "%a" if kind == "fear_div_s" else "0"
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %a, i64 %b) alwaysinline nounwind {{\n"
+            f"  %z = icmp eq i64 %b, 0\n"
+            f"  %amin = icmp eq i64 %a, -9223372036854775808\n"
+            f"  %bm1 = icmp eq i64 %b, -1\n"
+            f"  %ov = and i1 %amin, %bm1\n"
+            f"  %sa = select i1 %ov, i64 0, i64 %a\n"
+            f"  %sb = select i1 %z, i64 1, i64 %b\n"
+            f"  %q = {divop} i64 %sa, %sb\n"
+            f"  %q1 = select i1 %ov, i64 {ov_val}, i64 %q\n"
+            f"  %r = select i1 %z, i64 0, i64 %q1\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_bswap" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %val, i64 %bits) alwaysinline nounwind {{\n"
+            f"  %b16 = icmp eq i64 %bits, 16\n"
+            f"  %b32 = icmp eq i64 %bits, 32\n"
+            f"  %b64 = icmp eq i64 %bits, 64\n"
+            f"  %t16 = trunc i64 %val to i16\n"
+            f"  %s16 = call i16 @llvm.bswap.i16(i16 %t16)\n"
+            f"  %r16 = zext i16 %s16 to i64\n"
+            f"  %t32 = trunc i64 %val to i32\n"
+            f"  %s32 = call i32 @llvm.bswap.i32(i32 %t32)\n"
+            f"  %r32 = zext i32 %s32 to i64\n"
+            f"  %r64 = call i64 @llvm.bswap.i64(i64 %val)\n"
+            f"{_fear_mask_ir('%bits', 'bs')}"
+            f"  %ro = and i64 %val, %bs_mask\n"
+            f"  %x1 = select i1 %b64, i64 %r64, i64 %ro\n"
+            f"  %x2 = select i1 %b32, i64 %r32, i64 %x1\n"
+            f"  %r = select i1 %b16, i64 %r16, i64 %x2\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_popcnt" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %val) alwaysinline nounwind {{\n"
+            f"  %r = call i64 @llvm.ctpop.i64(i64 %val)\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_parity" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %val) alwaysinline nounwind {{\n"
+            f"  %low = and i64 %val, 255\n"
+            f"  %c = call i64 @llvm.ctpop.i64(i64 %low)\n"
+            f"  %odd = and i64 %c, 1\n"
+            f"  %ev = icmp eq i64 %odd, 0\n"
+            f"  %r = zext i1 %ev to i64\n"
             f"  ret i64 %r\n"
             f"}}"
         )
@@ -466,7 +657,7 @@ _MEM_INIT_DEF_RE = re.compile(
 _MEM_INIT_DECL_RE = re.compile(
     r"^declare\s+hidden\s+fastcc\s+void\s+"
     r"@(blood\$fear_out_fear_out\.Mem\.kernel_init\$[0-9a-f]+)"
-    r"\((.+)\)(?:\s+#\d+)?\s*$",
+    r"\(([^)]*)\)[^\n]*$",
     re.MULTILINE,
 )
 
@@ -558,8 +749,7 @@ def _inline_mem_kernel_init(
 def _inline_native_hal_ops(text: str) -> tuple[str, int]:
     """Replace external `declare` lines for trivial native CR3/atomic/base & fear_out ops with inlineable IR."""
     need_img_base_glob = False
-    need_cttz = False
-    need_ctlz = False
+    needed_intrinsics: set[str] = set()
     replaced = 0
 
     def _sub(m: re.Match[str]) -> str:
@@ -571,7 +761,7 @@ def _inline_native_hal_ops(text: str) -> tuple[str, int]:
         return _NATIVE_INLINE_DEFS[sym]
 
     def _sub_fear(m: re.Match[str]) -> str:
-        nonlocal need_img_base_glob, need_cttz, need_ctlz, replaced
+        nonlocal need_img_base_glob, replaced
         ret_ty, sym, kind = m.group(1), m.group(2), m.group(3)
         body = _fear_inline_body(kind, ret_ty, sym)
         if body is None:
@@ -579,9 +769,19 @@ def _inline_native_hal_ops(text: str) -> tuple[str, int]:
         if kind == "fear_img_va":
             need_img_base_glob = True
         elif kind == "fear_ctz":
-            need_cttz = True
+            needed_intrinsics.add("declare i64 @llvm.cttz.i64(i64, i1 immarg)")
         elif kind == "fear_clz":
-            need_ctlz = True
+            needed_intrinsics.add("declare i64 @llvm.ctlz.i64(i64, i1 immarg)")
+        elif kind in ("fear_popcnt", "fear_parity"):
+            needed_intrinsics.add("declare i64 @llvm.ctpop.i64(i64)")
+        elif kind == "fear_bswap":
+            needed_intrinsics.add("declare i16 @llvm.bswap.i16(i16)")
+            needed_intrinsics.add("declare i32 @llvm.bswap.i32(i32)")
+            needed_intrinsics.add("declare i64 @llvm.bswap.i64(i64)")
+        elif kind == "fear_rol":
+            needed_intrinsics.add("declare i64 @llvm.fshl.i64(i64, i64, i64)")
+        elif kind == "fear_ror":
+            needed_intrinsics.add("declare i64 @llvm.fshr.i64(i64, i64, i64)")
         replaced += 1
         return body
 
@@ -590,10 +790,10 @@ def _inline_native_hal_ops(text: str) -> tuple[str, int]:
     extra_decls: list[str] = []
     if need_img_base_glob and "@g_flex_image_base =" not in out:
         extra_decls.append("@g_flex_image_base = external global i64")
-    if need_cttz and "declare i64 @llvm.cttz.i64(" not in out:
-        extra_decls.append("declare i64 @llvm.cttz.i64(i64, i1 immarg)")
-    if need_ctlz and "declare i64 @llvm.ctlz.i64(" not in out:
-        extra_decls.append("declare i64 @llvm.ctlz.i64(i64, i1 immarg)")
+    for decl in sorted(needed_intrinsics):
+        fn_hdr = decl.split("(", 1)[0] + "("
+        if fn_hdr not in out:
+            extra_decls.append(decl)
     if extra_decls:
         out = out.replace(
             f'target triple = "{TARGET_TRIPLE}"',
@@ -1331,7 +1531,8 @@ def build_payload_dll(
         ir_cflags = [
             str(clang_exe), f"--target={TARGET_TRIPLE}",
             "-ffreestanding", "-fno-stack-protector", "-mno-red-zone",
-            "-march=x86-64", "-mno-avx", "-fno-vectorize", "-fno-slp-vectorize",
+            "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2",
+            "-fno-vectorize", "-fno-slp-vectorize",
             "-funwind-tables", f"-O{flex_opt}", "-ffunction-sections", "-fdata-sections",
             "-Wno-override-module", "-c",
         ]

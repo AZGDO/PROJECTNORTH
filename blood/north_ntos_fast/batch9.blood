@@ -1,0 +1,78 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-9 WDK leaf exports (zero global RVAs):
+//   - HalExamineMBR, SeCheckForCriticalAceRemoval
+//   - IoIsFileOriginRemote, PsIsHostSilo, FirstEntrySList
+//   - Deprecated / unimplemented NTSTATUS stubs (STATUS_NOT_SUPPORTED,
+//     STATUS_NOT_IMPLEMENTED, STATUS_NO_SUCH_DEVICE)
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h / wnf contracts.)
+
+namespace north_ntos_fast
+
+pub const STATUS_NOT_IMPLEMENTED_U32: u32 = 0xC000_0002u32
+pub const STATUS_NO_SUCH_DEVICE_U32: u32 = 0xC000_000Eu32
+pub const STATUS_NOT_SUPPORTED_U32: u32 = 0xC000_00BBu32
+pub const FILE_OBJECT_FLAGS_OFFSET: u64 = 0x50u64
+pub const FO_REMOTE_ORIGIN_FLAG: u32 = 0x0100_0000u32
+
+@export("nb_fast_HalExamineMBR")
+@overflow(wrap)
+pub fn nb_fast_hal_examine_mbr(
+    device_object: u64,
+    sector_size: u32,
+    mbr_type_id: u32,
+    buffer_out: u64,
+) needs { Hal } {
+    let _ = device_object
+    let _ = sector_size
+    let _ = mbr_type_id
+    Hal.raw_store_u64(buffer_out, 0u64)
+}
+
+@export("nb_fast_SeCheckForCriticalAceRemoval")
+@overflow(wrap)
+pub fn nb_fast_se_check_for_critical_ace_removal(
+    acl: u64,
+    dacl_defaulted: u8,
+    owner: u64,
+    removed_out: u64,
+) needs { Hal } {
+    let _ = acl
+    let _ = dacl_defaulted
+    let _ = owner
+    Hal.raw_store_u8(removed_out, 0u8)
+}
+
+@export("nb_fast_IoIsFileOriginRemote")
+@overflow(wrap)
+pub fn nb_fast_io_is_file_origin_remote(file_object: u64) -> u8 needs { Hal } {
+    // FILE_OBJECT.Flags at +0x50; FO_REMOTE_ORIGIN == 0x0100_0000 (byte +0x53 bit 0).
+    let flags = Hal.raw_load_u32(file_object + FILE_OBJECT_FLAGS_OFFSET)
+    if (flags & FO_REMOTE_ORIGIN_FLAG) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_PsIsHostSilo")
+pub fn nb_fast_ps_is_host_silo(silo: u64) -> u8 {
+    if silo == 0u64 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_FirstEntrySList")
+@overflow(wrap)
+pub fn nb_fast_first_entry_slist(list_head: u64) -> u64 needs { Hal } {
+    // x64 SLIST_HEADER.Region at +0x08; low 4 bits hold header type/flags.
+    Hal.raw_load_u64(list_head + 8u64) & 0xFFFF_FFFF_FFFF_FFF0u64
+}
+
+@export("nb_fast_ReturnNotSupported")
+pub fn nb_fast_return_not_supported() -> u32 {
+    STATUS_NOT_SUPPORTED_U32
+}
+
+@export("nb_fast_ReturnNotImplemented")
+pub fn nb_fast_return_not_implemented() -> u32 {
+    STATUS_NOT_IMPLEMENTED_U32
+}
+
+@export("nb_fast_XIPDispatch")
+pub fn nb_fast_xip_dispatch() -> u32 {
+    STATUS_NO_SUCH_DEVICE_U32
+}

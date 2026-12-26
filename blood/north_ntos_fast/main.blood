@@ -258,6 +258,14 @@ pub fn main() {
     let _ = nb_fast_fsrtl_is_ecp_acknowledged(0u64)
     let _ = nb_fast_fsrtl_is_ecp_from_user_mode(0u64)
     nb_fast_se_set_access_state_generic_mapping(0u64, 0u64)
+    nb_fast_hal_examine_mbr(0u64, 0u32, 0u32, 0u64)
+    nb_fast_se_check_for_critical_ace_removal(0u64, 0u8, 0u64, 0u64)
+    let _ = nb_fast_io_is_file_origin_remote(0u64)
+    let _ = nb_fast_ps_is_host_silo(0u64)
+    let _ = nb_fast_first_entry_slist(0u64)
+    let _ = nb_fast_return_not_supported()
+    let _ = nb_fast_return_not_implemented()
+    let _ = nb_fast_xip_dispatch()
     }
     }
 }
