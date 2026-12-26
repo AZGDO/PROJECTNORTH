@@ -48,7 +48,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v19_minsize_no_inlinehint_atomics"
+NATIVE_IR_POSTPASS_VERSION = "native_v22_entry_rsp_mod16_eq8"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v4_align2m_merge_xdata"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -182,9 +182,11 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         "  %bytes = shl i64 %len, 3\n"
         "  %end = add i64 %base, %bytes\n"
         "  %top = sub i64 %end, 128\n"
-        "  %sel = select i1 %small, i64 %base, i64 %top\n"
+        "  %tm8 = sub i64 %top, 8\n"
+        "  %sel = select i1 %small, i64 %base, i64 %tm8\n"
         "  %aligned = and i64 %sel, -16\n"
-        "  ret i64 %aligned\n"
+        "  %ret = add i64 %aligned, 8\n"
+        "  ret i64 %ret\n"
         "}"
     ),
     "hal_flex_mfence": (

@@ -43,10 +43,14 @@ FLEX_EXPORT uint64_t flex_native_image_base(void) {
  */
 FLEX_EXPORT uint64_t flex_native_frame_top(uint64_t *buf, uint64_t len) {
     if (buf == NULL || len <= 16u) {
-        return (uint64_t)((uintptr_t)buf & ~0xFULL);
+        return (uint64_t)((uintptr_t)buf | 8ULL);
     }
-    uintptr_t top = (uintptr_t)(buf + len) - 128u;
-    return (uint64_t)(top & ~0xFULL);
+    /* MS-x64 ABI invariant: on function entry, RSP % 16 == 8 (post-call retaddr slot).
+     * Returning 16n + 0 misaligns MSVC `movaps`/`movdqa` frame slots by 8 bytes
+     * (e.g. sub_140c2ac10 -> VslQuerySecureDevice+0x104f `movaps (%rdi), %xmm0`).
+     */
+    uintptr_t top = (uintptr_t)(buf + len) - 120u;
+    return (uint64_t)(((top - 8u) & ~0xFULL) + 8u);
 }
 
 /* ---------- Direct 1-Instruction Hardware CR3 Memory Access ---------- */
