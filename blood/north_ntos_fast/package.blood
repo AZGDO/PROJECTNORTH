@@ -1,0 +1,11 @@
+Package {
+    name: "north_ntos_fast"
+    version: "0.1.0"
+    entry: "north_ntos_fast.main"
+    ffi: Ffi {
+        symbols: [
+            "flex_native_*",
+            "nb_fast_*"
+        ]
+    }
+}

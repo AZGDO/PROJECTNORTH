@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Rooting entrypoint for `blood build north_ntos_fast.main --emit ir --release`.
+
+namespace north_ntos_fast
+
+pub fn main() {
+    provide { Hal } {
+        let _ = nb_fast_rtl_copy_memory(0u64, 0u64, 0u64)
+        nb_fast_rtl_fill_memory(0u64, 0u64, 0u64)
+        nb_fast_rtl_zero_memory(0u64, 0u64)
+        nb_fast_ke_zero_pages(0u64, 0u64)
+        let _ = nb_fast_rtl_compare_memory(0u64, 0u64, 0u64)
+        let _ = nb_fast_rtl_compare_memory_ulong(0u64, 0u64, 0u32)
+        let _ = nb_fast_ex_query_depth_slist(0u64)
+        let _ = nb_fast_rtl_find_msb(0u64)
+        let _ = nb_fast_rtl_find_lsb(0u64)
+        nb_fast_rtl_initialize_bitmap(0u64, 0u64, 0u32)
+        nb_fast_rtl_set_bit(0u64, 0u32)
+        nb_fast_rtl_clear_bit(0u64, 0u32)
+        let _ = nb_fast_rtl_test_bit(0u64, 0u32)
+        nb_fast_rtl_set_bits(0u64, 0u32, 0u32)
+        nb_fast_rtl_clear_bits(0u64, 0u32, 0u32)
+        nb_fast_rtl_set_all_bits(0u64)
+        nb_fast_rtl_clear_all_bits(0u64)
+        let _ = nb_fast_rtl_are_bits_set(0u64, 0u32, 0u32)
+        let _ = nb_fast_rtl_are_bits_clear(0u64, 0u32, 0u32)
+        let _ = nb_fast_rtl_num_set_bits(0u64)
+        let _ = nb_fast_rtl_num_clear_bits(0u64)
+        let _ = nb_fast_rtl_find_set_bits(0u64, 0u32, 0u32)
+        let _ = nb_fast_rtl_find_clear_bits(0u64, 0u32, 0u32)
+        nb_fast_rtl_init_ansi_string(0u64, 0u64)
+        nb_fast_rtl_init_unicode_string(0u64, 0u64)
+        nb_fast_rtl_copy_unicode_string(0u64, 0u64)
+    }
+}

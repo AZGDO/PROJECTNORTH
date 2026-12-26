@@ -514,6 +514,57 @@ class TestLinkerSize(unittest.TestCase):
                 subprocess.run([str(clang), "-O2", "-Wall", "-Wextra", "-Werror", f"-I{td_p}", str(c_p), "-o", str(exe_p)], check=True)
                 subprocess.run([str(exe_p)], check=True)
 
+    def test_inline_native_hal_ops_and_strip_fn_names(self) -> None:
+        ir_src = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "declare i64 @flex_native_image_base() nounwind\n"
+            "declare i64 @flex_native_frame_top(ptr, i64) nounwind\n"
+            "declare i64 @flex_native_load_u64(i64) nounwind\n"
+            "declare void @flex_native_store_u32(i64, i32) nounwind\n"
+            "declare void @hal_flex_mfence() nounwind\n"
+            "define i64 @f(ptr %p, i64 %n) {\n"
+            "  %b = call i64 @flex_native_image_base()\n"
+            "  %s = call i64 @flex_native_frame_top(ptr %p, i64 %n)\n"
+            "  %v = call i64 @flex_native_load_u64(i64 %s)\n"
+            "  call void @flex_native_store_u32(i64 %s, i32 7)\n"
+            "  call void @hal_flex_mfence()\n"
+            "  %r = add i64 %b, %v\n"
+            "  ret i64 %r\n"
+            "}\n"
+        )
+        inlined, n_rep = fpl._inline_native_hal_ops(ir_src)
+        self.assertEqual(n_rep, 5)
+        self.assertIn("@g_flex_image_base = external global i64", inlined)
+        self.assertIn("define available_externally i64 @flex_native_load_u64(i64 %addr) alwaysinline nounwind", inlined)
+        self.assertIn("load volatile i64, ptr %p, align 1", inlined)
+        self.assertIn("store volatile i32 %val, ptr %p, align 1", inlined)
+        self.assertIn("fence seq_cst", inlined)
+        clang = nt.find_clang()
+        if clang:
+            with tempfile.TemporaryDirectory() as td:
+                ll_p = pathlib.Path(td) / "inl.ll"
+                obj_p = pathlib.Path(td) / "inl.obj"
+                ll_p.write_text(inlined, encoding="utf-8")
+                subprocess.run(
+                    [str(clang), f"--target={fpl.TARGET_TRIPLE}", "-O2", "-mno-sse", "-mno-avx", "-c", str(ll_p), "-o", str(obj_p)],
+                    check=True,
+                )
+                objdump = nt.find_llvm_objdump()
+                if objdump:
+                    dis = subprocess.check_output([str(objdump), "-d", "--no-show-raw-insn", str(obj_p)], text=True)
+                    self.assertNotIn("callq", dis)
+                    self.assertTrue("mfence" in dis or "lock\n" in dis or "lock " in dis, dis)
+
+        entry_ir = (
+            'source_filename = "entry"\n'
+            '@.fn_abc = private unnamed_addr constant [12 x i8] c"ExampleName\\00", align 1\n'
+            'define i32 @main() { ret i32 0 }\n'
+        )
+        folded, n_c = bbe.extract_entry_consts_text(entry_ir, fpl.TARGET_TRIPLE, strip_fn_names=True)
+        self.assertEqual(n_c, 1)
+        self.assertIn("@.fn_abc = hidden alias i8, ptr @.fn_empty", folded)
+        self.assertNotIn("ExampleName", folded)
+
     def test_cli_help_compatibility(self) -> None:
         checks = {
             "flex_pe_link.py": [

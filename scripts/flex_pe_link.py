@@ -48,9 +48,9 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v2_notls"
+NATIVE_IR_POSTPASS_VERSION = "native_v5_inline_fear_notls"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
-PAYLOAD_CACHE_VERSION = "payload_dll_v3_align2m_merge_xdata"
+PAYLOAD_CACHE_VERSION = "payload_dll_v4_align2m_merge_xdata"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
 
 LARGE_PAGE_ALIGN = 0x200000
@@ -141,6 +141,169 @@ _BLOOD_EXPORT_HOOK_RE = re.compile(
     r"^\s*call\s+void\s+@__blood_export_(?:enter|leave)\([^)]*\)\s*$",
     re.MULTILINE,
 )
+
+# `available_externally alwaysinline` replacements turn every direct CR3 memory access,
+# KASLR image-base read, stack-local frame-top calculation, and simple lock-RMW/fence
+# into 1-2 hardware instructions instead of cross-shard external C calls.
+# All loads/stores use `align 1` because x86-64 permits unaligned scalar accesses and
+# NT structs/buffers are not guaranteed naturally aligned.
+_NATIVE_INLINE_DEFS: dict[str, str] = {
+    "flex_native_image_base": (
+        "define available_externally i64 @flex_native_image_base() alwaysinline nounwind {\n"
+        "  %v = load volatile i64, ptr @g_flex_image_base, align 8\n"
+        "  ret i64 %v\n"
+        "}"
+    ),
+    "flex_native_frame_top": (
+        "define available_externally i64 @flex_native_frame_top(ptr %buf, i64 %len) alwaysinline nounwind {\n"
+        "  %base = ptrtoint ptr %buf to i64\n"
+        "  %small = icmp ule i64 %len, 16\n"
+        "  %bytes = shl i64 %len, 3\n"
+        "  %end = add i64 %base, %bytes\n"
+        "  %top = sub i64 %end, 128\n"
+        "  %sel = select i1 %small, i64 %base, i64 %top\n"
+        "  %aligned = and i64 %sel, -16\n"
+        "  ret i64 %aligned\n"
+        "}"
+    ),
+    "hal_flex_mfence": (
+        "define available_externally void @hal_flex_mfence() alwaysinline nounwind {\n"
+        "  fence seq_cst\n"
+        "  ret void\n"
+        "}"
+    ),
+}
+for _bits in (8, 16, 32, 64):
+    _ty = f"i{_bits}"
+    for _pfx in ("flex_native", "hal_flex"):
+        _NATIVE_INLINE_DEFS[f"{_pfx}_load_u{_bits}"] = (
+            f"define available_externally {_ty} @{_pfx}_load_u{_bits}(i64 %addr) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"  %v = load volatile {_ty}, ptr %p, align 1\n"
+            f"  ret {_ty} %v\n"
+            f"}}"
+        )
+        _NATIVE_INLINE_DEFS[f"{_pfx}_store_u{_bits}"] = (
+            f"define available_externally void @{_pfx}_store_u{_bits}(i64 %addr, {_ty} %val) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"  store volatile {_ty} %val, ptr %p, align 1\n"
+            f"  ret void\n"
+            f"}}"
+        )
+    _NATIVE_INLINE_DEFS[f"hal_flex_xadd_u{_bits}"] = (
+        f"define available_externally {_ty} @hal_flex_xadd_u{_bits}(i64 %addr, {_ty} %val) alwaysinline nounwind {{\n"
+        f"  %p = inttoptr i64 %addr to ptr\n"
+        f"  %old = atomicrmw volatile add ptr %p, {_ty} %val seq_cst, align 1\n"
+        f"  ret {_ty} %old\n"
+        f"}}"
+    )
+    _NATIVE_INLINE_DEFS[f"hal_flex_xchg_u{_bits}"] = (
+        f"define available_externally {_ty} @hal_flex_xchg_u{_bits}(i64 %addr, {_ty} %val) alwaysinline nounwind {{\n"
+        f"  %p = inttoptr i64 %addr to ptr\n"
+        f"  %old = atomicrmw volatile xchg ptr %p, {_ty} %val seq_cst, align 1\n"
+        f"  ret {_ty} %old\n"
+        f"}}"
+    )
+    _NATIVE_INLINE_DEFS[f"hal_flex_cmpxchg_u{_bits}"] = (
+        f"define available_externally {_ty} @hal_flex_cmpxchg_u{_bits}(i64 %addr, {_ty} %exp, {_ty} %des) alwaysinline nounwind {{\n"
+        f"  %p = inttoptr i64 %addr to ptr\n"
+        f"  %r = cmpxchg volatile ptr %p, {_ty} %exp, {_ty} %des seq_cst seq_cst, align 1\n"
+        f"  %old = extractvalue {{ {_ty}, i1 }} %r, 0\n"
+        f"  ret {_ty} %old\n"
+        f"}}"
+    )
+
+_NATIVE_INLINE_DECL_RE = re.compile(
+    r"^declare\s+(?:\w+\s+)*\S+\s+@(" + "|".join(re.escape(k) for k in sorted(_NATIVE_INLINE_DEFS)) + r")\([^)]*\)\s*(?:nounwind)?\s*$",
+    re.MULTILINE,
+)
+
+# Also inline `fear_out`'s cross-shard `declare hidden fastcc` memory, fence, and KASLR
+# base helpers (matched by name prefix + hash suffix so Blood compiler updates stay compatible).
+_FEAR_INLINE_DECL_RE = re.compile(
+    r"^declare\s+hidden\s+fastcc\s+(?:noundef\s+)?(i8|i64)\s+"
+    r"@(blood\$fear_out_fear_out\.(fear_(?:load_u(?:8|16|32|64)|store_u(?:8|16|32|64)|atomic_mfence|img_va))\$[0-9a-f]+)"
+    r"\((.+)\)(?:\s+#\d+)?\s*$",
+    re.MULTILINE,
+)
+
+
+def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
+    if kind == "fear_atomic_mfence":
+        return (
+            f"define available_externally fastcc {ret_ty} @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f"  fence seq_cst\n"
+            f"  ret {ret_ty} 0\n"
+            f"}}"
+        )
+    if kind == "fear_img_va":
+        return (
+            f"define available_externally fastcc {ret_ty} @{sym}(i64 %rva) alwaysinline nounwind {{\n"
+            f"  %b = load volatile i64, ptr @g_flex_image_base, align 8\n"
+            f"  %v = add i64 %b, %rva\n"
+            f"  ret {ret_ty} %v\n"
+            f"}}"
+        )
+    if kind.startswith("fear_load_u"):
+        bits = int(kind[len("fear_load_u"):])
+        ext = "" if bits == 64 else f"  %z = zext i{bits} %v to i64\n"
+        rv = "%v" if bits == 64 else "%z"
+        return (
+            f"define available_externally fastcc {ret_ty} @{sym}(ptr %mem, i64 %addr) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"  %v = load volatile i{bits}, ptr %p, align 1\n"
+            f"{ext}"
+            f"  ret {ret_ty} {rv}\n"
+            f"}}"
+        )
+    if kind.startswith("fear_store_u"):
+        bits = int(kind[len("fear_store_u"):])
+        tr = "" if bits == 64 else f"  %t = trunc i64 %val to i{bits}\n"
+        sv = "%val" if bits == 64 else "%t"
+        return (
+            f"define available_externally fastcc {ret_ty} @{sym}(ptr %mem, i64 %addr, i64 %val) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"{tr}"
+            f"  store volatile i{bits} {sv}, ptr %p, align 1\n"
+            f"  ret {ret_ty} 0\n"
+            f"}}"
+        )
+    return None
+
+
+def _inline_native_hal_ops(text: str) -> tuple[str, int]:
+    """Replace external `declare` lines for trivial native CR3/atomic/base & fear_out ops with inlineable IR."""
+    need_img_base_glob = False
+    replaced = 0
+
+    def _sub(m: re.Match[str]) -> str:
+        nonlocal need_img_base_glob, replaced
+        sym = m.group(1)
+        if sym == "flex_native_image_base":
+            need_img_base_glob = True
+        replaced += 1
+        return _NATIVE_INLINE_DEFS[sym]
+
+    def _sub_fear(m: re.Match[str]) -> str:
+        nonlocal need_img_base_glob, replaced
+        ret_ty, sym, kind = m.group(1), m.group(2), m.group(3)
+        body = _fear_inline_body(kind, ret_ty, sym)
+        if body is None:
+            return m.group(0)
+        if kind == "fear_img_va":
+            need_img_base_glob = True
+        replaced += 1
+        return body
+
+    out = _NATIVE_INLINE_DECL_RE.sub(_sub, text)
+    out = _FEAR_INLINE_DECL_RE.sub(_sub_fear, out)
+    if need_img_base_glob and "@g_flex_image_base =" not in out:
+        out = out.replace(
+            f'target triple = "{TARGET_TRIPLE}"',
+            f'target triple = "{TARGET_TRIPLE}"\n@g_flex_image_base = external global i64',
+            1,
+        )
+    return out, replaced
 
 
 @dataclass
@@ -554,13 +717,21 @@ def _neutralize_native_blood_tls(text: str) -> str:
     return text
 
 
-def _process_native_ll(ll: pathlib.Path, dst_dir: pathlib.Path) -> tuple[str, str | None, int, int, str]:
+def _process_native_ll(
+    ll: pathlib.Path,
+    dst_dir: pathlib.Path,
+    *,
+    strip_fn_names: bool = False,
+    inline_ops: bool = True,
+) -> tuple[str, str | None, int, int, str]:
     name = ll.name
     if name.endswith("-rt.ll") or "-glue_shard_" in name:
         return ("skip", None, 0, 0, "")
     if name.endswith("-entry.ll"):
         text = ll.read_text(encoding="utf-8", errors="strict")
-        out_text, n_consts = bbe.extract_entry_consts_text(text, TARGET_TRIPLE, source_name="native_entry_consts")
+        out_text, n_consts = bbe.extract_entry_consts_text(
+            text, TARGET_TRIPLE, source_name="native_entry_consts", strip_fn_names=strip_fn_names
+        )
         if n_consts > 0:
             out_name = f"{ll.stem}_consts.ll"
             out_bytes = out_text.encode("utf-8")
@@ -572,6 +743,8 @@ def _process_native_ll(ll: pathlib.Path, dst_dir: pathlib.Path) -> tuple[str, st
         return ("skip", None, 0, 0, "")
     stripped, tl_c, _ = bbe.strip_ir_text(text, TARGET_TRIPLE)
     stripped = _neutralize_native_blood_tls(stripped)
+    if inline_ops:
+        stripped, _ = _inline_native_hal_ops(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
     return ("keep", name, len(out_bytes), tl_c, hashlib.sha256(out_bytes).hexdigest())
@@ -619,6 +792,8 @@ def build_payload_dll(
     flex_opt: str,
     workers: int,
     no_ir_cache: bool = False,
+    strip_fn_names: bool = False,
+    inline_ops: bool = True,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -687,7 +862,9 @@ def build_payload_dll(
         ir_raw_root.mkdir(parents=True, exist_ok=True)
         ir_pe_root.mkdir(parents=True, exist_ok=True)
         raw_cache = ir_raw_root / src_hash
-        pe_key = hashlib.sha256(f"{NATIVE_IR_POSTPASS_VERSION}|{src_hash}|{TARGET_TRIPLE}".encode("utf-8")).hexdigest()
+        pe_key = hashlib.sha256(
+            f"{NATIVE_IR_POSTPASS_VERSION}|{src_hash}|{TARGET_TRIPLE}|strip={int(strip_fn_names)}|inl={int(inline_ops)}".encode("utf-8")
+        ).hexdigest()
         pe_cache = ir_pe_root / pe_key
         manifest_path = pe_cache / "manifest.json"
 
@@ -735,7 +912,12 @@ def build_payload_dll(
                 shutil.rmtree(pe_tmp)
             pe_tmp.mkdir(parents=True, exist_ok=True)
             with ThreadPoolExecutor(max_workers=min(workers, max(1, len(ll_files)))) as pool:
-                post_res = list(pool.map(lambda ll: _process_native_ll(ll, pe_tmp), ll_files))
+                post_res = list(
+                    pool.map(
+                        lambda ll: _process_native_ll(ll, pe_tmp, strip_fn_names=strip_fn_names, inline_ops=inline_ops),
+                        ll_files,
+                    )
+                )
 
             man_ents: list[dict[str, object]] = []
             tl_tot = 0
@@ -1972,7 +2154,9 @@ def main() -> int:
     parser.add_argument("--out", type=pathlib.Path, required=True, help="Output drop-in ntoskrnl_blood.exe path")
     parser.add_argument("--opt", default=None, help="Clang -O level for runtime C sources (default: 2, or s with --size-opt)")
     parser.add_argument("--flex-opt", default=None, help="Clang -O level for Blood IR shards (default: 1, or z with --size-opt)")
-    parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z)")
+    parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z --strip-fn-names)")
+    parser.add_argument("--strip-fn-names", action="store_true", help="Fold @.fn_* reflection strings to a shared 1-byte NUL constant")
+    parser.add_argument("--no-inline-ops", action="store_true", help="Disable LLVM IR inlining of flex_native_*/hal_flex_* CR3/atomic ops")
     parser.add_argument("--workers", type=int, default=0)
     parser.add_argument("--no-ir-cache", action="store_true")
     parser.add_argument("--skip-validate", action="store_true")
@@ -2031,6 +2215,8 @@ def main() -> int:
             flex_opt=eff_flex_opt,
             workers=workers,
             no_ir_cache=args.no_ir_cache,
+            strip_fn_names=args.strip_fn_names or args.size_opt,
+            inline_ops=not args.no_inline_ops,
         )
 
     info = merge_pe_dropin(

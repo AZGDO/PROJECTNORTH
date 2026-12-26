@@ -390,10 +390,50 @@ void hal_flex_invlpg(uint64_t addr) {
     __asm__ volatile("invlpg (%0)" : : "r"(addr) : "memory");
 }
 
-uint64_t hal_read_gs_base(void)  { return hal_rdmsr(0xC0000101u); }
-void     hal_write_gs_base(uint64_t val) { hal_wrmsr(0xC0000101u, val); }
-uint64_t hal_read_fs_base(void)  { return hal_rdmsr(0xC0000100u); }
-void     hal_write_fs_base(uint64_t val) { hal_wrmsr(0xC0000100u, val); }
+/* Cache FSGSBASE availability once Windows enables CR4.FSGSBASE (bit 16) so
+ * wrappers that genuinely read gs:/fs: execute 1-2 cycle rdgsbase/rdfsbase
+ * instead of a serializing ~150-cycle rdmsr / VM-exit.
+ */
+static uint8_t g_flex_fsgsbase_ready = 0u;
+
+static inline int flex_can_use_fsgsbase(void) {
+    if (__builtin_expect(g_flex_fsgsbase_ready != 0u, 1)) {
+        return 1;
+    }
+    if ((hal_flex_cpuid_reg(7u, 0u, 1u) & 1u) != 0u &&
+        (hal_read_cr4() & (1ULL << 16)) != 0u) {
+        g_flex_fsgsbase_ready = 1u;
+        return 1;
+    }
+    return 0;
+}
+
+uint64_t hal_read_gs_base(void) {
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
+    if (__builtin_expect(hk != NULL && hk->rdmsr != NULL, 0)) {
+        return hk->rdmsr(0xC0000101u);
+    }
+    if (__builtin_expect(flex_can_use_fsgsbase(), 1)) {
+        uint64_t v;
+        __asm__ volatile(".byte 0xf3, 0x48, 0x0f, 0xae, 0xc8" : "=a"(v)); /* rdgsbase rax */
+        return v;
+    }
+    return hal_rdmsr(0xC0000101u);
+}
+void hal_write_gs_base(uint64_t val) { hal_wrmsr(0xC0000101u, val); }
+uint64_t hal_read_fs_base(void) {
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
+    if (__builtin_expect(hk != NULL && hk->rdmsr != NULL, 0)) {
+        return hk->rdmsr(0xC0000100u);
+    }
+    if (__builtin_expect(flex_can_use_fsgsbase(), 1)) {
+        uint64_t v;
+        __asm__ volatile(".byte 0xf3, 0x48, 0x0f, 0xae, 0xc0" : "=a"(v)); /* rdfsbase rax */
+        return v;
+    }
+    return hal_rdmsr(0xC0000100u);
+}
+void hal_write_fs_base(uint64_t val) { hal_wrmsr(0xC0000100u, val); }
 
 void hal_flex_swapgs(void) {
     const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();

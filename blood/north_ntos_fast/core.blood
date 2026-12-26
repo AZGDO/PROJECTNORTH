@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood algorithms for documented ntoskrnl.exe leaf routines
+// (see analysis/specs/NT-RTL-FAST-0001.md). Zero FFI, zero unsafe, zero heap.
+
+namespace north_ntos_fast
+
+pub const RTL_BITMAP_NOT_FOUND: u32 = 0xFFFF_FFFFu32
+pub const ANSI_STRING_MAX_BYTES: u64 = 0xFFFEu64
+pub const UNICODE_STRING_MAX_BYTES: u64 = 0xFFFCu64
+
+@overflow(wrap)
+pub fn popcount32(x: u32) -> u32 {
+    let v = x - ((x >> 1u32) & 0x5555_5555u32)
+    let w = (v & 0x3333_3333u32) + ((v >> 2u32) & 0x3333_3333u32)
+    (((w + (w >> 4u32)) & 0x0F0F_0F0Fu32) * 0x0101_0101u32) >> 24u32
+}
+
+@overflow(wrap)
+pub fn popcount64(x: u64) -> u32 {
+    let v = x - ((x >> 1u64) & 0x5555_5555_5555_5555u64)
+    let w = (v & 0x3333_3333_3333_3333u64) + ((v >> 2u64) & 0x3333_3333_3333_3333u64)
+    ((((w + (w >> 4u64)) & 0x0F0F_0F0F_0F0F_0F0Fu64) * 0x0101_0101_0101_0101u64) >> 56u64).to_u32()
+}
+
+// RtlFindMostSignificantBit: -1 for 0, else 0..=63.
+@overflow(wrap)
+pub fn msb64(val: u64) -> i8 {
+    if val == 0u64 { return -1i8 }
+    let x = val
+    let r: i32 = 0i32
+    if (x & 0xFFFF_FFFF_0000_0000u64) != 0u64 { x = x >> 32u64; r = r + 32i32 }
+    if (x & 0xFFFF_0000u64) != 0u64 { x = x >> 16u64; r = r + 16i32 }
+    if (x & 0xFF00u64) != 0u64 { x = x >> 8u64; r = r + 8i32 }
+    if (x & 0xF0u64) != 0u64 { x = x >> 4u64; r = r + 4i32 }
+    if (x & 0xCu64) != 0u64 { x = x >> 2u64; r = r + 2i32 }
+    if (x & 0x2u64) != 0u64 { r = r + 1i32 }
+    r.to_i8()
+}
+
+// RtlFindLeastSignificantBit: -1 for 0, else 0..=63.
+@overflow(wrap)
+pub fn lsb64(val: u64) -> i8 {
+    if val == 0u64 { return -1i8 }
+    let iso = val & (0u64 - val)
+    msb64(iso)
+}
+
+@overflow(wrap)
+pub fn broadcast_byte_u64(b: u8) -> u64 {
+    b.to_u64() * 0x0101_0101_0101_0101u64
+}
+
+@overflow(wrap)
+pub fn word_count_for_bits(size_bits: u32) -> u64 {
+    (size_bits.to_u64() + 31u64) >> 5u64
+}
+
+@overflow(wrap)
+pub fn tail_mask_for_bits(size_bits: u32) -> u32 {
+    let rem = size_bits & 31u32
+    if rem == 0u32 { 0xFFFF_FFFFu32 } else { (1u32 << rem) - 1u32 }
+}
+
+// Returns mask covering bits [lo..=hi] within a single 32-bit word (0 <= lo <= hi <= 31).
+@overflow(wrap)
+pub fn range_mask32(lo: u32, hi: u32) -> u32 {
+    let width = hi - lo + 1u32
+    if width >= 32u32 {
+        return 0xFFFF_FFFFu32
+    }
+    ((1u32 << width) - 1u32) << lo
+}
+
+// Pure-slice reference helpers mirroring `exports.blood` for zero-stub unit testing.
+@overflow(wrap)
+pub fn slice_set_bits(mut words: [u32], size_bits: u32, start: u32, count: u32) {
+    if count == 0u32 || start >= size_bits { return }
+    let max_c = size_bits - start
+    let n = if count < max_c { count } else { max_c }
+    let first_w = (start >> 5u32).to_u64()
+    let last_bit = start + n - 1u32
+    let last_w = (last_bit >> 5u32).to_u64()
+    let lo = start & 31u32
+    let hi = last_bit & 31u32
+    if first_w == last_w {
+        words[first_w] = words[first_w] | range_mask32(lo, hi)
+        return
+    }
+    words[first_w] = words[first_w] | range_mask32(lo, 31u32)
+    let w = first_w + 1u64
+    while w < last_w {
+        words[w] = 0xFFFF_FFFFu32
+        w = w + 1u64
+    }
+    words[last_w] = words[last_w] | range_mask32(0u32, hi)
+}
+
+@overflow(wrap)
+pub fn slice_clear_bits(mut words: [u32], size_bits: u32, start: u32, count: u32) {
+    if count == 0u32 || start >= size_bits { return }
+    let max_c = size_bits - start
+    let n = if count < max_c { count } else { max_c }
+    let first_w = (start >> 5u32).to_u64()
+    let last_bit = start + n - 1u32
+    let last_w = (last_bit >> 5u32).to_u64()
+    let lo = start & 31u32
+    let hi = last_bit & 31u32
+    if first_w == last_w {
+        words[first_w] = words[first_w] & (range_mask32(lo, hi) ^ 0xFFFF_FFFFu32)
+        return
+    }
+    words[first_w] = words[first_w] & (range_mask32(lo, 31u32) ^ 0xFFFF_FFFFu32)
+    let w = first_w + 1u64
+    while w < last_w {
+        words[w] = 0u32
+        w = w + 1u64
+    }
+    words[last_w] = words[last_w] & (range_mask32(0u32, hi) ^ 0xFFFF_FFFFu32)
+}
+
+@overflow(wrap)
+pub fn slice_are_bits_val(words: [u32], size_bits: u32, start: u32, count: u32, want_set: bool) -> bool {
+    if count == 0u32 || start > size_bits || count > size_bits - start {
+        return false
+    }
+    let first_w = (start >> 5u32).to_u64()
+    let last_bit = start + count - 1u32
+    let last_w = (last_bit >> 5u32).to_u64()
+    let lo = start & 31u32
+    let hi = last_bit & 31u32
+    if first_w == last_w {
+        let m = range_mask32(lo, hi)
+        let w = words[first_w]
+        return if want_set { (w & m) == m } else { (w & m) == 0u32 }
+    }
+    let m0 = range_mask32(lo, 31u32)
+    let w0 = words[first_w]
+    if want_set { if (w0 & m0) != m0 { return false } }
+    else { if (w0 & m0) != 0u32 { return false } }
+    let wi = first_w + 1u64
+    let full: u32 = if want_set { 0xFFFF_FFFFu32 } else { 0u32 }
+    while wi < last_w {
+        if words[wi] != full { return false }
+        wi = wi + 1u64
+    }
+    let ml = range_mask32(0u32, hi)
+    let wl = words[last_w]
+    if want_set { (wl & ml) == ml } else { (wl & ml) == 0u32 }
+}
+
+@overflow(wrap)
+pub fn slice_num_set_bits(words: [u32], size_bits: u32) -> u32 {
+    if size_bits == 0u32 { return 0u32 }
+    let nw = word_count_for_bits(size_bits)
+    let total: u32 = 0u32
+    let i: u64 = 0u64
+    while i + 1u64 < nw {
+        let v = words[i].to_u64() | (words[i + 1u64].to_u64() << 32u64)
+        total = total + popcount64(v)
+        i = i + 2u64
+    }
+    if i < nw {
+        let last = words[i] & tail_mask_for_bits(size_bits)
+        total = total + popcount32(last)
+    } else if (size_bits & 31u32) != 0u32 {
+        // Masked correction for the final word when nw is even.
+        let last_raw = words[nw - 1u64]
+        let extra = last_raw & (tail_mask_for_bits(size_bits) ^ 0xFFFF_FFFFu32)
+        total = total - popcount32(extra)
+    }
+    total
+}
+
+@overflow(wrap)
+pub fn slice_find_bits(words: [u32], size_bits: u32, count: u32, hint: u32, want_set: bool) -> u32 {
+    if count == 0u32 {
+        return if hint < size_bits { hint } else { 0u32 }
+    }
+    if count > size_bits { return RTL_BITMAP_NOT_FOUND }
+    let start_pos = if hint < size_bits { hint } else { 0u32 }
+    let pass: u32 = 0u32
+    while pass < 2u32 {
+        let lo = if pass == 0u32 { start_pos } else { 0u32 }
+        let limit = if pass == 0u32 { size_bits } else {
+            let wrap_end = start_pos + count - 1u32
+            if wrap_end < start_pos || wrap_end > size_bits { size_bits } else { wrap_end }
+        }
+        let pos = lo
+        let run: u32 = 0u32
+        let run_start = pos
+        while pos < limit {
+            let wi = (pos >> 5u32).to_u64()
+            let bit = pos & 31u32
+            let w = words[wi]
+            let matches = if want_set { ((w >> bit) & 1u32) != 0u32 } else { ((w >> bit) & 1u32) == 0u32 }
+            if matches {
+                if run == 0u32 { run_start = pos }
+                run = run + 1u32
+                if run == count { return run_start }
+                pos = pos + 1u32
+            } else {
+                run = 0u32
+                // Fast-skip whole unmatched aligned 32-bit words.
+                if bit == 0u32 && ((want_set && w == 0u32) || (!want_set && w == 0xFFFF_FFFFu32)) {
+                    pos = pos + 32u32
+                } else {
+                    pos = pos + 1u32
+                }
+            }
+        }
+        if start_pos == 0u32 { break }
+        pass = pass + 1u32
+    }
+    RTL_BITMAP_NOT_FOUND
+}
