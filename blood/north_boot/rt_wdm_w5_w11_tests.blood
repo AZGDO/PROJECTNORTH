@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace north_boot
+
+priv extern service W511TestMem {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn free(ptr: u64) = "free";
+}
+
+@overflow(wrap)
+priv fn w511t_wr_u8(a: u64, v: u8) needs { std.Unsafe } { let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(a); p.write(v) }
+@overflow(wrap)
+priv fn w511t_wr_u16(a: u64, v: u16) needs { std.Unsafe } { let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(a); p.write(v) }
+@overflow(wrap)
+priv fn w511t_wr_u32(a: u64, v: u32) needs { std.Unsafe } { let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(a); p.write(v) }
+@overflow(wrap)
+priv fn w511t_wr_i32(a: u64, v: i32) needs { std.Unsafe } { let p: std.ffi.MutPtr<i32> = std.ffi.MutPtr.from_raw(a); p.write(v) }
+@overflow(wrap)
+priv fn w511t_wr_u64(a: u64, v: u64) needs { std.Unsafe } { let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(a); p.write(v) }
+@overflow(wrap)
+priv fn w511t_rd_u8(a: u64) -> u8 needs { std.Unsafe } { let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(a); p.read() }
+@overflow(wrap)
+priv fn w511t_rd_u16(a: u64) -> u16 needs { std.Unsafe } { let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(a); p.read() }
+@overflow(wrap)
+priv fn w511t_rd_u32(a: u64) -> u32 needs { std.Unsafe } { let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(a); p.read() }
+@overflow(wrap)
+priv fn w511t_rd_i32(a: u64) -> i32 needs { std.Unsafe } { let p: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(a); p.read() }
+@overflow(wrap)
+priv fn w511t_rd_u64(a: u64) -> u64 needs { std.Unsafe } { let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(a); p.read() }
+
+test "w511 init and all 18 data exports" {
+    nb_w511_init()
+    provide { std.Unsafe } {
+        assert w511t_rd_u64(nb_w511_data_hal_dispatch()) == 4u64
+        let p_fo = w511t_rd_u64(nb_w511_data_io_file_obj_type())
+        assert p_fo != 0u64 && w511t_rd_u32(p_fo) == 0x454C4946u32
+        assert w511t_rd_u32(nb_w511_data_init_safe_boot()) == 0u32
+        let p_sys = w511t_rd_u64(nb_w511_data_ps_init_sys_proc())
+        assert p_sys != 0u64 && w511t_rd_u32(p_sys) == 0x50535953u32
+        let se = nb_w511_data_se_exports()
+        assert w511t_rd_u32(se) == 2u32
+        assert w511t_rd_u32(se + 22u64 * 8u64) == 24u32
+        assert w511t_rd_u64(nb_w511_data_mm_highest_user()) == 0x00007FFFFFFEFFFFu64
+        assert w511t_rd_u64(nb_w511_data_mm_user_probe()) == 0x00007FFFFFFF0000u64
+        assert w511t_rd_u32(w511t_rd_u64(nb_w511_data_ex_event_type())) == 0x544E5645u32
+        assert w511t_rd_u8(nb_w511_data_ke_num_procs()) == 4u8
+        assert w511t_rd_u32(w511t_rd_u64(nb_w511_data_ps_proc_type())) == 0x434F5250u32
+        assert w511t_rd_u64(w511t_rd_u64(nb_w511_data_io_dev_type())) == 0x444556544F424A30u64
+        assert w511t_rd_u64(nb_w511_data_mm_bad_ptr()) == 0xFFFFFFFFFFFF0000u64
+        assert w511t_rd_u64(nb_w511_data_mm_sys_start()) == 0xFFFF800000000000u64
+        assert w511t_rd_u64(w511t_rd_u64(nb_w511_data_se_tok_type())) == 0x544F4B4E4F424A30u64
+        assert w511t_rd_u64(w511t_rd_u64(nb_w511_data_tm_tx_type())) == 0x544D54584F424A30u64
+        let legal = nb_w511_data_fsrtl_legal_ansi()
+        assert w511t_rd_u8(legal + 65u64) == 0x17u8 // 'A'
+        assert w511t_rd_u8(legal + 42u64) == 0x08u8 // '*'
+        assert w511t_rd_u8(legal + 92u64) == 0x00u8 // '\\'
+        assert w511t_rd_u8(nb_w511_data_kd_not_present()) == 1u8
+        assert w511t_rd_u64(w511t_rd_u64(nb_w511_data_ps_job_type())) == 0x4A4F42544F424A30u64
+    }
+}
+
+test "w511 dedup constants and null checks" {
+    assert nb_w511_ret_0_u8() == 0u8
+    assert nb_w511_ret_0_u16() == 0u16
+    assert nb_w511_ret_0_u32() == 0u32
+    assert nb_w511_ret_0_u64() == 0u64
+    assert nb_w511_ret_2_u32() == 2u32
+    assert nb_w511_ret_4_u64() == 4u64
+    assert nb_w511_ret_8_u64() == 8u64
+    nb_w511_noop()
+    assert nb_w511_ex_cancel_timer(0u64, 0u64) == 0u8
+    assert nb_w511_rtl_unicode_to_utf8_n(0u64, 0u32, 0u64, 0u64, 0u32) == W511_STATUS_INVALID_PARAMETER
+    assert nb_w511_rtl_utf8_to_unicode_n(0u64, 0u32, 0u64, 0u64, 0u32) == W511_STATUS_INVALID_PARAMETER
+    assert nb_w511_rtl_valid_sd(0u64) == 0u8
+    assert nb_w511_ob_is_kernel_handle(0u64) == 0u8
+    assert nb_w511_ob_is_kernel_handle(0xFFFFFFFFFFFFFFFFu64) == 0u8
+    assert nb_w511_ob_is_kernel_handle(0xFFFFFFFFFFFFFFFEu64) == 0u8
+    assert nb_w511_ob_is_kernel_handle(0xFFFFFFFF80000004u64) == 1u8
+    assert nb_w511_ob_close_handle(0u64, 0i8) == W511_STATUS_INVALID_HANDLE
+    assert nb_w511_ob_close_handle(4u64, 0i8) == W511_STATUS_SUCCESS
+    assert nb_w511_io_is_wdm_ver_avail(1u8, 0u8) == 1u8
+    assert nb_w511_io_is_wdm_ver_avail(6u8, 0u8) == 1u8
+    assert nb_w511_io_is_wdm_ver_avail(6u8, 1u8) == 0u8
+    assert nb_w511_io_sizeof_work_item() == 32u32
+    assert nb_w511_ke_get_shared_align() == 64u32
+    assert nb_w511_rtl_len_required_sid(2u32) == 16u32
+    assert nb_w511_rtl_len_required_sid(16u32) == 0u32
+    assert nb_w511_mm_size_of_mdl(0x100u64, 4096u64) == 64u64
+    assert nb_w511_mm_get_phys_addr(0xFFFF800000123000u64) == 0x123000i64
+    assert nb_w511_mm_is_np_sys_addr_valid(0xFFFF800000000000u64) == 1u8
+    assert nb_w511_mm_is_np_sys_addr_valid(0x00007FFFFFFFFFFFu64) == 0u8
+    assert nb_w511_fsrtl_is_ntstatus_expected(0xC0000005u32.to_i32()) == 0u8
+    assert nb_w511_fsrtl_is_ntstatus_expected(W511_STATUS_NOT_FOUND) == 1u8
+    assert nb_w511_fsrtl_is_total_dev_fail(0xC000000Eu32.to_i32()) == 1u8
+    assert nb_w511_fsrtl_is_total_dev_fail(W511_STATUS_SUCCESS) == 0u8
+    assert nb_w511_rtl_map_sec_err_to_ntstatus(0x8009030Cu32.to_i32()) == W511_STATUS_LOGON_FAILURE
+    assert nb_w511_rtl_map_sec_err_to_ntstatus(0i32) == W511_STATUS_SUCCESS
+}
+
+test "w511 wave5 utf8 and irp and timer and priority" {
+    provide { W511TestMem, std.Unsafe } {
+        let mem = W511TestMem.calloc(512u64, 8u64)
+        assert mem != 0u64
+        // ExCancelTimer
+        w511t_wr_u8(mem, 1u8)
+        assert nb_w511_ex_cancel_timer(mem, 0u64) == 1u8
+        assert nb_w511_ex_cancel_timer(mem, 0u64) == 0u8
+        // Manufacturing mode
+        assert nb_w511_ex_is_mfg_mode() == 0u8
+        nb_w511_set_w5_mfg_mode(1u8)
+        assert nb_w511_ex_is_mfg_mode() == 1u8
+        nb_w511_set_w5_mfg_mode(0u8)
+        assert nb_w511_kd_refresh_dbg_not_present() == 1u8
+        // UTF-16 -> UTF-8 with surrogate pair U+1F600 (D83D DE00) + 'A'
+        let uni = mem + 16u64
+        let out = mem + 64u64
+        let act = mem + 128u64
+        w511t_wr_u16(uni + 0u64, 0xD83Du16)
+        w511t_wr_u16(uni + 2u64, 0xDE00u16)
+        w511t_wr_u16(uni + 4u64, 65u16)
+        assert nb_w511_rtl_unicode_to_utf8_n(out, 16u32, act, uni, 6u32) == W511_STATUS_SUCCESS
+        assert w511t_rd_u32(act) == 5u32
+        assert w511t_rd_u8(out + 0u64) == 0xF0u8
+        assert w511t_rd_u8(out + 1u64) == 0x9Fu8
+        assert w511t_rd_u8(out + 2u64) == 0x98u8
+        assert w511t_rd_u8(out + 3u64) == 0x80u8
+        assert w511t_rd_u8(out + 4u64) == 65u8
+        // UTF-8 -> UTF-16 round trip
+        let uni2 = mem + 160u64
+        assert nb_w511_rtl_utf8_to_unicode_n(uni2, 16u32, act, out, 5u32) == W511_STATUS_SUCCESS
+        assert w511t_rd_u32(act) == 6u32
+        assert w511t_rd_u16(uni2 + 0u64) == 0xD83Du16
+        assert w511t_rd_u16(uni2 + 2u64) == 0xDE00u16
+        assert w511t_rd_u16(uni2 + 4u64) == 65u16
+        // Small buffer returns STATUS_BUFFER_TOO_SMALL
+        assert nb_w511_rtl_unicode_to_utf8_n(out, 2u32, act, uni, 6u32) == W511_STATUS_BUFFER_TOO_SMALL
+        // KeSetPriorityThread clamps and remembers previous
+        assert nb_w511_ke_set_priority_thread(mem + 200u64, 50i32) == 8i32
+        assert nb_w511_ke_set_priority_thread(mem + 200u64, 12i32) == 31i32
+        // RtlGetProductInfo
+        assert nb_w511_rtl_get_product_info(10u32, 0u32, 0u32, 0u32, act) == 1u8
+        assert w511t_rd_u32(act) == 48u32
+        W511TestMem.free(mem)
+    }
+}
+
+test "w511 wave6 uuid, iface, random, version, priv" {
+    provide { W511TestMem, std.Unsafe } {
+        let mem = W511TestMem.calloc(512u64, 8u64)
+        let uuid = mem
+        assert nb_w511_ex_uuid_create(uuid) == W511_STATUS_SUCCESS
+        assert (w511t_rd_u8(uuid + 7u64) & 0xF0u8) == 0x40u8
+        assert (w511t_rd_u8(uuid + 8u64) & 0xC0u8) == 0x80u8
+        // RtlRandomEx deterministic step
+        let seed = mem + 16u64
+        w511t_wr_u32(seed, 1u32)
+        let r1 = nb_w511_rtl_random_ex(seed)
+        assert r1 == w511t_rd_u32(seed) && r1 != 0u32
+        // VerSetConditionMask + RtlVerifyVersionInfo
+        let cm: u64 = 0u64
+        cm = nb_w511_ver_set_condition_mask(cm, 0x02u32, 3u8) // MAJOR >=
+        cm = nb_w511_ver_set_condition_mask(cm, 0x04u32, 3u8) // BUILD >=
+        let vi = mem + 32u64
+        w511t_wr_u32(vi + 4u64, 10u32)
+        w511t_wr_u32(vi + 12u64, 26100u32)
+        assert nb_w511_rtl_verify_version_info(vi, 0x06u32, cm) == W511_STATUS_SUCCESS
+        w511t_wr_u32(vi + 12u64, 30000u32)
+        assert nb_w511_rtl_verify_version_info(vi, 0x04u32, cm) == W511_STATUS_REVISION_MISMATCH
+        // Device interface register -> enable -> enumerate
+        let pdo = mem + 320u64
+        let guid = mem + 336u64
+        let sym = mem + 360u64
+        let list_out = mem + 384u64
+        w511t_wr_u64(guid, 0x123456789ABCDEF0u64)
+        assert nb_w511_io_register_device_interface(pdo, guid, 0u64, sym) == W511_STATUS_SUCCESS
+        assert w511t_rd_u16(sym) == 30u16
+        assert nb_w511_io_set_iface_state(sym, 1u8) == W511_STATUS_SUCCESS
+        assert nb_w511_io_get_device_interfaces(guid, pdo, 0u32, list_out) == W511_STATUS_SUCCESS
+        assert w511t_rd_u64(list_out) != 0u64
+        // SeSinglePrivilegeCheck
+        assert nb_w511_se_single_priv_check(20u64, 1i8) == 1u8
+        assert nb_w511_se_single_priv_check(50u64, 1i8) == 0u8
+        assert nb_w511_se_single_priv_check(50u64, 0i8) == 1u8
+        // Driver object extension alloc/collide/get
+        let drv = mem + 400u64
+        let ext_out = mem + 408u64
+        assert nb_w511_io_alloc_drv_obj_ext(drv, 7u64, 64u32, ext_out) == W511_STATUS_SUCCESS
+        assert nb_w511_io_get_drv_obj_ext(drv, 7u64) == w511t_rd_u64(ext_out)
+        assert nb_w511_io_alloc_drv_obj_ext(drv, 7u64, 64u32, ext_out) == W511_STATUS_OBJECT_NAME_COLLISION
+        W511TestMem.free(mem)
+    }
+}
+
+test "w511 wave7 ecp, wildcard, access check, mapping" {
+    provide { W511TestMem, std.Unsafe } {
+        let mem = W511TestMem.calloc(512u64, 8u64)
+        // ECP list + insert + find + free
+        let lst_out = mem
+        let ecp_out = mem + 8u64
+        let found_out = mem + 16u64
+        let sz_out = mem + 24u64
+        let guid = mem + 32u64
+        w511t_wr_u64(guid, 0xAABBCCDD11223344u64)
+        assert nb_w511_fsrtl_alloc_ecp_list(0u32, lst_out) == W511_STATUS_SUCCESS
+        assert nb_w511_fsrtl_alloc_ecp(guid, 32u32, 0u32, 0u64, 0u32, ecp_out) == W511_STATUS_SUCCESS
+        let lst = w511t_rd_u64(lst_out)
+        let ecp = w511t_rd_u64(ecp_out)
+        assert nb_w511_fsrtl_insert_ecp(lst, ecp) == W511_STATUS_SUCCESS
+        assert nb_w511_fsrtl_find_ecp(lst, guid, found_out, sz_out) == W511_STATUS_SUCCESS
+        assert w511t_rd_u64(found_out) == ecp && w511t_rd_u32(sz_out) == 32u32
+        nb_w511_fsrtl_free_ecp_list(lst)
+        // Wildcard matching: "*.SYS" vs "disk.sys"
+        let expr_buf = mem + 64u64
+        let name_buf = mem + 96u64
+        w511t_wr_u16(expr_buf + 0u64, 42u16) // *
+        w511t_wr_u16(expr_buf + 2u64, 46u16) // .
+        w511t_wr_u16(expr_buf + 4u64, 83u16) // S
+        w511t_wr_u16(expr_buf + 6u64, 89u16) // Y
+        w511t_wr_u16(expr_buf + 8u64, 83u16) // S
+        w511t_wr_u16(name_buf + 0u64, 100u16) // d
+        w511t_wr_u16(name_buf + 2u64, 105u16) // i
+        w511t_wr_u16(name_buf + 4u64, 115u16) // s
+        w511t_wr_u16(name_buf + 6u64, 107u16) // k
+        w511t_wr_u16(name_buf + 8u64, 46u16)  // .
+        w511t_wr_u16(name_buf + 10u64, 115u16) // s
+        w511t_wr_u16(name_buf + 12u64, 121u16) // y
+        w511t_wr_u16(name_buf + 14u64, 115u16) // s
+        let expr_u = mem + 128u64
+        let name_u = mem + 144u64
+        w511t_wr_u16(expr_u, 10u16); w511t_wr_u64(expr_u + 8u64, expr_buf)
+        w511t_wr_u16(name_u, 16u16); w511t_wr_u64(name_u + 8u64, name_buf)
+        assert nb_w511_fsrtl_has_wildcards(expr_u) == 1u8
+        assert nb_w511_fsrtl_has_wildcards(name_u) == 0u8
+        assert nb_w511_fsrtl_is_name_in_expr(expr_u, name_u, 1u8, 0u64) == 1u8
+        assert nb_w511_fsrtl_is_name_in_expr(expr_u, name_u, 0u8, 0u64) == 0u8
+        // SeAccessCheck with self-relative SD allowing mask 0x05
+        let sd = mem + 176u64
+        let dacl = sd + 20u64
+        w511t_wr_u8(sd, 1u8); w511t_wr_u16(sd + 2u64, 0x8004u16); w511t_wr_u32(sd + 16u64, 20u32)
+        w511t_wr_u8(dacl, 2u8); w511t_wr_u16(dacl + 2u64, 20u16); w511t_wr_u16(dacl + 4u64, 1u16)
+        w511t_wr_u8(dacl + 8u64, 0u8); w511t_wr_u16(dacl + 10u64, 12u16); w511t_wr_u32(dacl + 12u64, 0x05u32)
+        let gr = mem + 240u64
+        let st = mem + 248u64
+        assert nb_w511_se_access_check(sd, mem + 256u64, 0u8, 0x01u32, 0u32, 0u64, mem + 272u64, 0i8, gr, st) == 1u8
+        assert w511t_rd_i32(st) == W511_STATUS_SUCCESS
+        assert nb_w511_se_access_check(sd, mem + 256u64, 0u8, 0x02u32, 0u32, 0u64, mem + 272u64, 0i8, gr, st) == 0u8
+        assert w511t_rd_i32(st) == W511_STATUS_ACCESS_DENIED
+        // Mapping address alloc/free
+        let m1 = nb_w511_mm_alloc_mapping_addr(100u64, 0u32)
+        assert m1 != 0u64 && (m1 & 4095u64) == 0u64
+        nb_w511_mm_free_mapping_addr(m1, 0u32)
+        // Token reference/admin
+        let tok = nb_w511_ps_ref_primary_token(0u64)
+        assert nb_w511_se_token_is_admin(tok) == 1u8
+        nb_w511_ps_deref_token(tok)
+        // Obf ref/deref tag
+        let obj = mem + 300u64
+        w511t_wr_i32(obj + 4u64, 1i32)
+        assert nb_w511_obf_ref_obj_with_tag(obj, 0x54534554u32) == 2i64
+        assert nb_w511_obf_deref_obj_with_tag(obj, 0x54534554u32) == 1i64
+        W511TestMem.free(mem)
+    }
+}
+
+test "w511 wave8..11 crc32, itow_s, prefix, sid, silo, rundown" {
+    provide { W511TestMem, std.Unsafe } {
+        let mem = W511TestMem.calloc(1024u64, 8u64)
+        // CRC32("123456789") == 0xCBF43926
+        let s = mem
+        w511t_wr_u8(s + 0u64, 49u8); w511t_wr_u8(s + 1u64, 50u8); w511t_wr_u8(s + 2u64, 51u8)
+        w511t_wr_u8(s + 3u64, 52u8); w511t_wr_u8(s + 4u64, 53u8); w511t_wr_u8(s + 5u64, 54u8)
+        w511t_wr_u8(s + 6u64, 55u8); w511t_wr_u8(s + 7u64, 56u8); w511t_wr_u8(s + 8u64, 57u8)
+        assert nb_w511_rtl_compute_crc32(0u32, s, 9u64) == 0xCBF43926u32
+        // _itow_s: INT32_MIN base 10, ERANGE, EINVAL
+        let wb = mem + 32u64
+        assert nb_w511_itow_s(-2147483647i32 - 1i32, wb, 16u64, 10i32) == 0i32
+        assert w511t_rd_u16(wb) == 45u16 // '-'
+        assert w511t_rd_u16(wb + 2u64) == 50u16 // '2'
+        assert nb_w511_itow_s(12345i32, wb, 3u64, 10i32) == 34i32
+        assert nb_w511_itow_s(10i32, wb, 8u64, 1i32) == 22i32
+        // Cache-aware rundown protection
+        let rp = mem + 96u64
+        nb_w511_ex_init_rp_ca(rp, 16u64)
+        assert nb_w511_ex_acq_rp_ca(rp) == 1u8
+        nb_w511_ex_rel_rp_ca(rp)
+        nb_w511_ex_wait_rp_ca(rp)
+        assert nb_w511_ex_acq_rp_ca(rp) == 0u8
+        // ObReferenceObjectSafe
+        let obj = mem + 128u64
+        w511t_wr_i32(obj + 4u64, 0i32)
+        assert nb_w511_ob_ref_obj_safe(obj) == 0u8
+        w511t_wr_i32(obj + 4u64, 2i32)
+        assert nb_w511_ob_ref_obj_safe(obj) == 1u8
+        assert w511t_rd_i32(obj + 4u64) == 3i32
+        // RtlConvertSidToUnicodeString: S-1-5-32-544
+        let sid = mem + 160u64
+        w511t_wr_u8(sid + 0u64, 1u8)
+        w511t_wr_u8(sid + 1u64, 2u8)
+        w511t_wr_u8(sid + 7u64, 5u8)
+        w511t_wr_u32(sid + 8u64, 32u32)
+        w511t_wr_u32(sid + 12u64, 544u32)
+        let is_mem = mem + 184u64
+        assert nb_w511_rtl_check_token_membership(0u64, sid, is_mem) == W511_STATUS_SUCCESS
+        assert w511t_rd_u8(is_mem) == 1u8
+        let uout = mem + 192u64
+        assert nb_w511_rtl_convert_sid_to_ustr(uout, sid, 1u8) == W511_STATUS_SUCCESS
+        let sbuf = w511t_rd_u64(uout + 8u64)
+        assert w511t_rd_u16(uout) == 24u16 // "S-1-5-32-544" = 12 chars
+        assert w511t_rd_u16(sbuf + 0u64) == 83u16 // 'S'
+        assert w511t_rd_u16(sbuf + 22u64) == 52u16 // '4'
+        // UnicodePrefix insert -> longest boundary find -> remove
+        let ptbl = mem + 224u64
+        let p1_buf = mem + 256u64
+        let p2_buf = mem + 288u64
+        w511t_wr_u16(p1_buf, 92u16); w511t_wr_u16(p1_buf + 2u64, 65u16) // "\A"
+        w511t_wr_u16(p2_buf, 92u16); w511t_wr_u16(p2_buf + 2u64, 65u16)
+        w511t_wr_u16(p2_buf + 4u64, 92u16); w511t_wr_u16(p2_buf + 6u64, 66u16) // "\A\B"
+        let p1 = mem + 320u64; let p2 = mem + 336u64
+        let e1 = mem + 352u64; let e2 = mem + 400u64
+        w511t_wr_u16(p1, 4u16); w511t_wr_u64(p1 + 8u64, p1_buf)
+        w511t_wr_u16(p2, 8u16); w511t_wr_u64(p2 + 8u64, p2_buf)
+        nb_w511_rtl_init_unicode_prefix(ptbl)
+        assert nb_w511_rtl_insert_unicode_prefix(ptbl, p1, e1) == 1u8
+        assert nb_w511_rtl_insert_unicode_prefix(ptbl, p2, e2) == 1u8
+        assert nb_w511_rtl_find_unicode_prefix(ptbl, p2, 1u8) == e2
+        nb_w511_rtl_remove_unicode_prefix(ptbl, e2)
+        assert nb_w511_rtl_find_unicode_prefix(ptbl, p2, 1u8) == e1
+        // NtFreeVirtualMemory validation
+        let ba = mem + 480u64
+        let rs = mem + 488u64
+        w511t_wr_u64(ba, 0u64); w511t_wr_u64(rs, 4096u64)
+        assert nb_w511_nt_free_virtual_mem(0u64, ba, rs, 0x8000u32) == W511_STATUS_INVALID_PARAMETER
+        w511t_wr_u64(rs, 0u64)
+        assert nb_w511_nt_free_virtual_mem(0u64, ba, rs, 0x8000u32) == W511_STATUS_SUCCESS
+        // Silo monitor + slot
+        let mon_out = mem + 496u64
+        assert nb_w511_ps_reg_silo_monitor(mem + 512u64, mon_out) == W511_STATUS_SUCCESS
+        let mon = w511t_rd_u64(mon_out)
+        assert nb_w511_ps_get_silo_mon_slot(mon) >= 1u32
+        assert nb_w511_ps_start_silo_monitor(mon) == W511_STATUS_SUCCESS
+        nb_w511_ps_unreg_silo_monitor(mon)
+        // Paged pool quota limit
+        assert nb_w511_ps_charge_paged_quota(mem + 512u64, 0x40000001u64) == W511_STATUS_QUOTA_EXCEEDED
+        assert nb_w511_ps_charge_paged_quota(mem + 512u64, 1024u64) == W511_STATUS_SUCCESS
+        nb_w511_ps_return_paged_quota(mem + 512u64, 1024u64)
+        // SeQuerySecurityDescriptorInfo + SeAssignSecurity
+        let nsd = mem + 520u64
+        assert nb_w511_se_assign_security(0u64, 0u64, nsd, 0u8, 0u64, 0u64, 0u32) == W511_STATUS_SUCCESS
+        assert nb_w511_rtl_valid_sd(w511t_rd_u64(nsd)) == 1u8
+        let qlen = mem + 528u64
+        let qbuf = mem + 560u64
+        let si = mem + 536u64
+        w511t_wr_u32(qlen, 20u32)
+        assert nb_w511_se_query_sd_info(si, qbuf, qlen, nsd) == W511_STATUS_SUCCESS
+        assert w511t_rd_u32(qlen) == 20u32
+        W511TestMem.free(mem)
+    }
+}
