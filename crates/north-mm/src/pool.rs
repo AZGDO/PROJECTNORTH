@@ -40,7 +40,7 @@ impl PoolBlock {
 /// Keeping `blocks[..block_count]` sorted by `offset` gives O(log B)
 /// deallocation lookup, O(1) neighbor coalescing (at most left and right),
 /// and O(1) accounting queries (`free_bytes`, `allocation_count`, and
-/// amortized O(1) `largest_free_block`).
+/// `largest_free_block`).
 #[repr(align(16))]
 pub struct PoolAllocator<const SIZE: usize, const BLOCKS: usize> {
     storage: [u8; SIZE],
@@ -49,7 +49,6 @@ pub struct PoolAllocator<const SIZE: usize, const BLOCKS: usize> {
     allocated_count: usize,
     free_bytes: usize,
     largest_free: usize,
-    largest_free_dirty: bool,
 }
 
 impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
@@ -70,7 +69,6 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
             allocated_count: 0,
             free_bytes: SIZE,
             largest_free: SIZE,
-            largest_free_dirty: false,
         })
     }
 
@@ -143,10 +141,20 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
         }
         self.allocated_count += 1;
         self.free_bytes -= size;
-        if !self.largest_free_dirty && block.size == self.largest_free {
-            self.largest_free_dirty = true;
+        if block.size == self.largest_free {
+            self.recompute_largest_free();
         }
         NonNull::new((base + aligned_offset) as *mut u8).ok_or(PoolError::OutOfSpace)
+    }
+
+    #[inline]
+    fn recompute_largest_free(&mut self) {
+        self.largest_free = self.blocks[..self.block_count]
+            .iter()
+            .filter(|block| !block.allocated)
+            .map(|block| block.size)
+            .max()
+            .unwrap_or(0);
     }
 
     /// Free a live allocation using the exact pointer and requested size.
@@ -167,7 +175,7 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
         if offset >= SIZE {
             return Err(PoolError::AllocationNotFound);
         }
-        let Ok(mut index) =
+        let Ok(index) =
             self.blocks[..self.block_count].binary_search_by_key(&offset, |block| block.offset)
         else {
             return Err(PoolError::AllocationNotFound);
@@ -200,7 +208,6 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
                 merged_size += left.size;
                 self.blocks[index - 1].size = merged_size;
                 remove_start = index;
-                index -= 1;
             }
         }
         let removed = remove_end - remove_start;
@@ -209,8 +216,7 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
                 .copy_within(remove_end..self.block_count, remove_start);
             self.block_count -= removed;
         }
-        let _ = index;
-        if !self.largest_free_dirty && merged_size > self.largest_free {
+        if merged_size > self.largest_free {
             self.largest_free = merged_size;
         }
         Ok(())
@@ -223,16 +229,9 @@ impl<const SIZE: usize, const BLOCKS: usize> PoolAllocator<SIZE, BLOCKS> {
     }
 
     #[must_use]
-    pub fn largest_free_block(&self) -> usize {
-        if !self.largest_free_dirty {
-            return self.largest_free;
-        }
-        self.blocks[..self.block_count]
-            .iter()
-            .filter(|block| !block.allocated)
-            .map(|block| block.size)
-            .max()
-            .unwrap_or(0)
+    #[inline]
+    pub const fn largest_free_block(&self) -> usize {
+        self.largest_free
     }
 
     #[must_use]
@@ -295,6 +294,33 @@ mod tests {
         assert_eq!(pool.allocate(1, 1), Err(PoolError::OutOfSpace));
         unsafe { pool.deallocate(allocation, 32).unwrap() };
         assert_eq!(pool.free_bytes(), 32);
+    }
+
+    #[test]
+    fn largest_free_block_stays_exact_across_splits_and_coalesces() {
+        let mut pool = PoolAllocator::<256, 16>::new().unwrap();
+        assert_eq!(pool.largest_free_block(), 256);
+        let a = pool.allocate(32, 16).unwrap();
+        assert_eq!(pool.largest_free_block(), 224);
+        let b = pool.allocate(64, 16).unwrap();
+        assert_eq!(pool.largest_free_block(), 160);
+        let c = pool.allocate(32, 16).unwrap();
+        assert_eq!(pool.largest_free_block(), 128);
+        // Free non-largest blocks and verify max tracks accurately.
+        unsafe { pool.deallocate(a, 32).unwrap() };
+        assert_eq!(pool.largest_free_block(), 128);
+        unsafe { pool.deallocate(b, 64).unwrap() };
+        assert_eq!(pool.largest_free_block(), 128);
+        // Allocating from a smaller hole must not disturb the 128-byte max.
+        let d = pool.allocate(16, 16).unwrap();
+        assert_eq!(pool.largest_free_block(), 128);
+        // Freeing the remaining bridge coalesces back to 240 bytes.
+        unsafe { pool.deallocate(c, 32).unwrap() };
+        assert_eq!(pool.largest_free_block(), 240);
+        unsafe { pool.deallocate(d, 16).unwrap() };
+        assert_eq!(pool.largest_free_block(), 256);
+        assert_eq!(pool.free_bytes(), 256);
+        assert_eq!(pool.allocation_count(), 0);
     }
 }
 
