@@ -5,6 +5,7 @@
  *         -mno-red-zone -march=x86-64 -mno-avx -mno-sse -O2 -c hal_x64.c
  */
 #include "north_rt.h"
+#include "flex_native_rt.h"
 
 /* ---------- Mutable HAL state (ring-0 single-core bootstrap) ---------- */
 
@@ -72,14 +73,28 @@ static volatile uint64_t g_batch_event_handle = 0;
 static volatile uint64_t g_batch_luid1 = 0;
 static volatile uint64_t g_batch_mask = 0;
 
-typedef struct HalCpuLocal {
-    uint64_t self;
-    uint64_t kernel_rsp0;
-    uint64_t user_rsp_scratch;
-    uint64_t cpu_index;
-} HalCpuLocal;
+/* Per-CPU NT x64 KPCR / KPRCB + minimal ETHREAD / EPROCESS layout.
+ * Preserves PROJECTNORTH hal_stubs.S syscall offsets verbatim:
+ *   gs:[0x00] = self_compat (HalCpuLocal.self)
+ *   gs:[0x08] = kernel_rsp0 (hal_stubs.S mov %gs:8, %rsp)
+ *   gs:[0x10] = user_rsp_scratch (hal_stubs.S mov %rsp, %gs:16; matches NT KPCR.UserRsp)
+ * Plus canonical Windows 11 26100 x64 KPCR / KPRCB fields:
+ *   gs:[0x18] = KPCR.Self
+ *   gs:[0x20] = KPCR.CurrentPrcb (&kpcr[0x180])
+ *   gs:[0x38] = KPCR.IdtBase
+ *   gs:[0x50] = KPCR.Irql
+ *   gs:[0x180] = KPCR.Prcb (MxCsr +0x00, LegacyNumber +0x04, CurrentThread +0x08,
+ *                           IdleThread +0x18, NestingLevel +0x20, Number +0x24,
+ *                           RspBase +0x28, Group +0xD0, GroupIndex +0xD1, GroupSetMember +0xD8)
+ */
+#define NORTH_MAX_CPUS 8u
+#define NORTH_KPCR_SIZE 1024u
+#define NORTH_ETHREAD_SIZE 2048u
+#define NORTH_EPROCESS_SIZE 2048u
 
-static HalCpuLocal g_default_cpu_local __attribute__((aligned(16)));
+static uint8_t g_kpcr[NORTH_MAX_CPUS][NORTH_KPCR_SIZE] __attribute__((aligned(64)));
+static uint8_t g_boot_ethread[NORTH_MAX_CPUS][NORTH_ETHREAD_SIZE] __attribute__((aligned(64)));
+static uint8_t g_boot_eprocess[NORTH_EPROCESS_SIZE] __attribute__((aligned(64)));
 static HalKernelContext g_ctx_main;
 static HalKernelContext g_ctx_worker;
 static volatile uint64_t g_ctx_switch_seen = 0;
@@ -188,51 +203,250 @@ void hal_cpuid(uint32_t leaf, uint32_t subleaf, HalCpuidResult *out) {
     }
 }
 
-uint64_t hal_rdmsr(uint32_t msr) {
+/* ---------- Phase-0 Hardware-Register Sandbox (BSP-only, IF=0) ----------
+ * Keeps PROJECTNORTH's live CR0/CR3/CR4/CR8/GDT/IDT/STAR/LSTAR/SFMASK/interrupts
+ * 100% intact while decompiled Win11 ntoskrnl Phase-0 init runs natively in Ring-0
+ * with real hardware CPUID, RDTSC, and canonical IA32_GS_BASE.
+ * Zero effect when g_flex_phase0_sandbox == 0 (all normal boot & SMP execution).
+ */
+#define FLEX_P0_MAX_MSRS 64u
+#define FLEX_P0_DP_MAX 64u
+static volatile uint8_t g_flex_phase0_sandbox = 0u;
+static uint64_t g_p0_dp_va[FLEX_P0_DP_MAX];
+static uint8_t  g_p0_dp_pages[FLEX_P0_DP_MAX][4096] __attribute__((aligned(4096)));
+static uint32_t g_p0_dp_count = 0u;
+static uint64_t g_p0_saved_rflags = 0u;
+static uint64_t g_p0_saved_gs_base = 0u;
+static uint64_t g_p0_saved_fs_base = 0u;
+static uint64_t g_p0_saved_cr8 = 0u;
+static uint64_t g_p0_cr0 = 0u;
+static uint64_t g_p0_cr2 = 0u;
+static uint64_t g_p0_cr3 = 0u;
+static uint64_t g_p0_cr4 = 0u;
+static uint64_t g_p0_cr8 = 0u;
+static uint64_t g_p0_gs_base = 0u;
+static uint64_t g_p0_fs_base = 0u;
+static uint64_t g_p0_gdtr_base = 0u;
+static uint64_t g_p0_idtr_base = 0u;
+static uint32_t g_p0_msr_keys[FLEX_P0_MAX_MSRS];
+static uint64_t g_p0_msr_vals[FLEX_P0_MAX_MSRS];
+static uint32_t g_p0_msr_count = 0u;
+static uint64_t g_p0_msr_writes = 0u;
+static uint64_t g_p0_cr_writes = 0u;
+static uint32_t g_p0_pm_timer = 0x1000u;
+
+static inline uint64_t hal_rdmsr_raw(uint32_t msr) {
     uint32_t lo, hi;
     __asm__ volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(msr));
     return ((uint64_t)hi << 32) | (uint64_t)lo;
 }
 
-void hal_wrmsr(uint32_t msr, uint64_t val) {
+static inline void hal_wrmsr_raw(uint32_t msr, uint64_t val) {
     uint32_t lo = (uint32_t)(val & 0xFFFFFFFFu);
     uint32_t hi = (uint32_t)(val >> 32);
     __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi) : "memory");
 }
 
-uint64_t hal_read_cr0(void) {
+static inline uint64_t hal_read_cr0_raw(void) {
     uint64_t v;
     __asm__ volatile("mov %%cr0, %0" : "=r"(v));
     return v;
 }
 
-uint64_t hal_read_cr2(void) {
+static inline uint64_t hal_read_cr2_raw(void) {
     uint64_t v;
     __asm__ volatile("mov %%cr2, %0" : "=r"(v));
     return v;
 }
 
-uint64_t hal_read_cr3(void) {
+static inline uint64_t hal_read_cr3_raw(void) {
     uint64_t v;
     __asm__ volatile("mov %%cr3, %0" : "=r"(v));
     return v;
 }
 
-uint64_t hal_read_cr4(void) {
+static inline uint64_t hal_read_cr4_raw(void) {
     uint64_t v;
     __asm__ volatile("mov %%cr4, %0" : "=r"(v));
     return v;
 }
 
+static inline uint64_t hal_read_cr8_raw(void) {
+    uint64_t v;
+    __asm__ volatile("mov %%cr8, %0" : "=r"(v));
+    return v;
+}
+
+static inline int hal_is_canonical_va(uint64_t va) {
+    uint64_t hi = va >> 47;
+    return (hi == 0ULL) || (hi == 0x1FFFFULL);
+}
+
+static uint64_t hal_p0_rdmsr(uint32_t msr) {
+    if (msr == 0xC0000101u) return hal_rdmsr_raw(0xC0000101u);
+    if (msr == 0xC0000100u) return g_p0_fs_base;
+    for (uint32_t i = 0u; i < g_p0_msr_count; i++) {
+        if (g_p0_msr_keys[i] == msr) {
+            return g_p0_msr_vals[i];
+        }
+    }
+    if (msr == 0xC0000080u) return hal_rdmsr_raw(0xC0000080u); /* IA32_EFER */
+    if (msr == 0x0000001Bu) return hal_rdmsr_raw(0x0000001Bu); /* IA32_APIC_BASE */
+    if (msr == 0x00000277u) return hal_rdmsr_raw(0x00000277u); /* IA32_PAT */
+    if (msr == 0x000000FEu) return 0x0508ULL;                  /* IA32_MTRRCAP */
+    if (msr == 0x0000010Au) return 0x001FULL;                  /* IA32_ARCH_CAPABILITIES */
+    if (msr == 0x000001A0u) return 0x00850089ULL;              /* IA32_MISC_ENABLE */
+    if (msr == 0x000002FFu) return 0x0C06ULL;                  /* IA32_MTRR_DEF_TYPE */
+    if (msr == 0x00000803u) return 0x00050014ULL;              /* x2APIC Version */
+    if (msr == 0x0000080Fu) return 0x01FFULL;                  /* x2APIC SVR */
+    if (msr >= 0x00000832u && msr <= 0x00000837u) return 0x00010000ULL;
+    return 0ULL;
+}
+
+static void hal_p0_wrmsr(uint32_t msr, uint64_t val) {
+    g_p0_msr_writes += 1u;
+    if (msr == 0xC0000101u) {
+        g_p0_gs_base = val;
+        if (hal_is_canonical_va(val)) {
+            hal_wrmsr_raw(0xC0000101u, val);
+        }
+        return;
+    }
+    if (msr == 0xC0000100u) {
+        g_p0_fs_base = val;
+        return;
+    }
+    for (uint32_t i = 0u; i < g_p0_msr_count; i++) {
+        if (g_p0_msr_keys[i] == msr) {
+            g_p0_msr_vals[i] = val;
+            return;
+        }
+    }
+    if (g_p0_msr_count < FLEX_P0_MAX_MSRS) {
+        g_p0_msr_keys[g_p0_msr_count] = msr;
+        g_p0_msr_vals[g_p0_msr_count] = val;
+        g_p0_msr_count += 1u;
+    }
+}
+
+void hal_flex_phase0_sandbox_enter(uint64_t kpcr_va, uint64_t kgdt_va, uint64_t kidt_va) {
+    uint64_t rflags;
+    __asm__ volatile("pushfq; popq %0" : "=r"(rflags));
+    __asm__ volatile("cli" : : : "memory");
+    g_p0_saved_rflags  = rflags;
+    g_p0_saved_gs_base = hal_rdmsr_raw(0xC0000101u);
+    g_p0_saved_fs_base = hal_rdmsr_raw(0xC0000100u);
+    g_p0_saved_cr8     = hal_read_cr8_raw();
+    g_p0_cr0 = hal_read_cr0_raw();
+    g_p0_cr2 = 0u;
+    g_p0_cr3 = hal_read_cr3_raw();
+    g_p0_cr4 = hal_read_cr4_raw();
+    g_p0_cr8 = 0u;
+    g_p0_gs_base = kpcr_va;
+    g_p0_fs_base = 0u;
+    g_p0_gdtr_base = kgdt_va;
+    g_p0_idtr_base = kidt_va;
+    g_p0_msr_count = 0u;
+    g_p0_msr_writes = 0u;
+    g_p0_cr_writes = 0u;
+    g_p0_dp_count = 0u;
+    g_p0_pm_timer = 0x1000u;
+    if (hal_is_canonical_va(kpcr_va)) {
+        hal_wrmsr_raw(0xC0000101u, kpcr_va);
+    }
+    g_flex_phase0_sandbox = 1u;
+    __sync_synchronize();
+}
+
+void hal_flex_phase0_sandbox_leave(void) {
+    __sync_synchronize();
+    g_flex_phase0_sandbox = 0u;
+    hal_wrmsr_raw(0xC0000101u, g_p0_saved_gs_base);
+    hal_wrmsr_raw(0xC0000100u, g_p0_saved_fs_base);
+    __asm__ volatile("mov %0, %%cr8" : : "r"(g_p0_saved_cr8) : "memory");
+    if ((g_p0_saved_rflags & (1ULL << 9)) != 0u) {
+        __asm__ volatile("sti" : : : "memory");
+    }
+}
+
+uint64_t hal_flex_phase0_get_msr(uint32_t msr, uint32_t *was_written_out) {
+    for (uint32_t i = 0u; i < g_p0_msr_count; i++) {
+        if (g_p0_msr_keys[i] == msr) {
+            if (was_written_out) *was_written_out = 1u;
+            return g_p0_msr_vals[i];
+        }
+    }
+    if (was_written_out) *was_written_out = 0u;
+    return 0u;
+}
+
+uint64_t hal_flex_phase0_get_msr_writes(void) {
+    return g_p0_msr_writes;
+}
+
+uint64_t hal_flex_phase0_get_cr_writes(void) {
+    return g_p0_cr_writes;
+}
+
+uint64_t hal_rdmsr(uint32_t msr) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        return hal_p0_rdmsr(msr);
+    }
+    return hal_rdmsr_raw(msr);
+}
+
+void hal_wrmsr(uint32_t msr, uint64_t val) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        hal_p0_wrmsr(msr, val);
+        return;
+    }
+    hal_wrmsr_raw(msr, val);
+}
+
+uint64_t hal_read_cr0(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return g_p0_cr0;
+    return hal_read_cr0_raw();
+}
+
+uint64_t hal_read_cr2(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return g_p0_cr2;
+    return hal_read_cr2_raw();
+}
+
+uint64_t hal_read_cr3(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return g_p0_cr3;
+    return hal_read_cr3_raw();
+}
+
+uint64_t hal_read_cr4(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return g_p0_cr4;
+    return hal_read_cr4_raw();
+}
+
 void hal_write_cr0(uint64_t val) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        g_p0_cr0 = val;
+        g_p0_cr_writes += 1u;
+        return;
+    }
     __asm__ volatile("mov %0, %%cr0" : : "r"(val) : "memory");
 }
 
 void hal_write_cr3(uint64_t val) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        g_p0_cr3 = val;
+        g_p0_cr_writes += 1u;
+        return;
+    }
     __asm__ volatile("mov %0, %%cr3" : : "r"(val) : "memory");
 }
 
 void hal_write_cr4(uint64_t val) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        g_p0_cr4 = val;
+        g_p0_cr_writes += 1u;
+        return;
+    }
     __asm__ volatile("mov %0, %%cr4" : : "r"(val) : "memory");
 }
 
@@ -264,8 +478,14 @@ void hal_sidt(void *idtr_out) {
     hal_asm_sidt(idtr_out);
 }
 
-void hal_cli(void) { __asm__ volatile("cli" : : : "memory"); }
-void hal_sti(void) { __asm__ volatile("sti" : : : "memory"); }
+void hal_cli(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return;
+    __asm__ volatile("cli" : : : "memory");
+}
+void hal_sti(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return;
+    __asm__ volatile("sti" : : : "memory");
+}
 void hal_hlt(void) { __asm__ volatile("hlt" : : : "memory"); }
 void hal_pause(void) { __asm__ volatile("pause" : : : "memory"); }
 
@@ -312,7 +532,7 @@ void hal_write_kernel_gs_base(uint64_t val) {
 }
 
 void hal_halt_forever(void) {
-    hal_cli();
+    __asm__ volatile("cli" : : : "memory");
     for (;;) {
         hal_hlt();
     }
@@ -456,7 +676,7 @@ void hal_install_default_idt(void) {
 
 void hal_exception_dispatch(HalInterruptFrame *frame) {
     uint64_t vec = frame->vector;
-    uint64_t cr2 = (vec == 14u) ? hal_read_cr2() : 0u;
+    uint64_t cr2 = (vec == 14u) ? hal_read_cr2_raw() : 0u;
 
     g_last_exception.vector = vec;
     g_last_exception.error_code = frame->error_code;
@@ -664,6 +884,67 @@ uint64_t hal_syscall_entry_addr(void) {
     return (uint64_t)(uintptr_t)&hal_asm_syscall_entry;
 }
 
+static void hal_init_kpcr_cpu(uint32_t cpu_id, uint64_t kstack_top, uint64_t kstack_limit, uint64_t idt_base) {
+    uint32_t idx = cpu_id & (NORTH_MAX_CPUS - 1u);
+    uint8_t *kpcr = &g_kpcr[idx][0];
+    uint8_t *ethread = &g_boot_ethread[idx][0];
+    uint8_t *eprocess = &g_boot_eprocess[0];
+
+    if (idx == 0u) {
+        memset(eprocess, 0, NORTH_EPROCESS_SIZE);
+    }
+    memset(kpcr, 0, NORTH_KPCR_SIZE);
+    memset(ethread, 0, NORTH_ETHREAD_SIZE);
+
+    /* Minimal Win11 26100 KTHREAD / ETHREAD fields read by decompiled ntoskrnl exports. */
+    *(uint64_t *)(ethread + 0x030u) = kstack_limit;                 /* KTHREAD.StackLimit */
+    *(uint64_t *)(ethread + 0x038u) = kstack_top;                   /* KTHREAD.StackBase */
+    *(uint64_t *)(ethread + 0x0B8u) = (uint64_t)(uintptr_t)eprocess;/* KTHREAD.ApcState.Process */
+    *(uint64_t *)(ethread + 0x220u) = (uint64_t)(uintptr_t)eprocess;/* KTHREAD.Process */
+    *(uint64_t *)(ethread + 0x510u) = (uint64_t)(4u + idx * 4u);    /* ETHREAD.Cid.UniqueThread */
+    *(uint64_t *)(ethread + 0x698u) = 0u;                           /* ETHREAD.Silo (host silo) */
+
+    uint64_t kpcr_va = (uint64_t)(uintptr_t)kpcr;
+    uint64_t prcb_va = kpcr_va + 0x180u;
+
+    /* PROJECTNORTH hal_stubs.S syscall header + NT x64 KPCR fields. */
+    *(uint64_t *)(kpcr + 0x000u) = kpcr_va;                         /* HalCpuLocal.self */
+    *(uint64_t *)(kpcr + 0x008u) = kstack_top;                      /* HalCpuLocal.kernel_rsp0 */
+    *(uint64_t *)(kpcr + 0x010u) = 0u;                              /* HalCpuLocal.user_rsp_scratch / KPCR.UserRsp */
+    *(uint64_t *)(kpcr + 0x018u) = kpcr_va;                         /* KPCR.Self */
+    *(uint64_t *)(kpcr + 0x020u) = prcb_va;                         /* KPCR.CurrentPrcb */
+    *(uint64_t *)(kpcr + 0x038u) = idt_base;                        /* KPCR.IdtBase */
+    *(uint8_t  *)(kpcr + 0x050u) = 0u;                              /* KPCR.Irql (PASSIVE_LEVEL) */
+
+    /* KPCR.Prcb @ +0x180 */
+    uint8_t *prcb = kpcr + 0x180u;
+    *(uint32_t *)(prcb + 0x000u) = 0x1F80u;                         /* KPRCB.MxCsr */
+    *(uint8_t  *)(prcb + 0x004u) = (uint8_t)idx;                    /* KPRCB.LegacyNumber */
+    *(uint64_t *)(prcb + 0x008u) = (uint64_t)(uintptr_t)ethread;    /* KPRCB.CurrentThread (gs:[0x188]) */
+    *(uint64_t *)(prcb + 0x010u) = 0u;                              /* KPRCB.NextThread */
+    *(uint64_t *)(prcb + 0x018u) = (uint64_t)(uintptr_t)ethread;    /* KPRCB.IdleThread */
+    *(uint8_t  *)(prcb + 0x020u) = 0u;                              /* KPRCB.NestingLevel (gs:[0x1A0]) */
+    *(uint32_t *)(prcb + 0x024u) = idx;                             /* KPRCB.Number */
+    *(uint64_t *)(prcb + 0x028u) = kstack_top;                      /* KPRCB.RspBase */
+    *(uint8_t  *)(prcb + 0x0D0u) = 0u;                              /* KPRCB.Group */
+    *(uint8_t  *)(prcb + 0x0D1u) = (uint8_t)idx;                    /* KPRCB.GroupIndex */
+    *(uint64_t *)(prcb + 0x0D8u) = 1ULL << idx;                     /* KPRCB.GroupSetMember */
+
+    hal_write_gs_base(kpcr_va);
+}
+
+uint64_t hal_get_kpcr_addr(uint32_t cpu_id) {
+    return (uint64_t)(uintptr_t)&g_kpcr[cpu_id & (NORTH_MAX_CPUS - 1u)][0];
+}
+
+uint64_t hal_get_boot_thread_addr(uint32_t cpu_id) {
+    return (uint64_t)(uintptr_t)&g_boot_ethread[cpu_id & (NORTH_MAX_CPUS - 1u)][0];
+}
+
+uint64_t hal_get_boot_process_addr(void) {
+    return (uint64_t)(uintptr_t)&g_boot_eprocess[0];
+}
+
 uint64_t hal_enter_ring3(uint64_t entry, uint64_t user_rsp, uint64_t kstack_rsp, uint64_t ucs, uint64_t uds) {
     if (kstack_rsp == 0u) {
         kstack_rsp = ((uint64_t)(uintptr_t)&g_ring3_kstack[sizeof(g_ring3_kstack)]) & ~0xFULL;
@@ -671,15 +952,17 @@ uint64_t hal_enter_ring3(uint64_t entry, uint64_t user_rsp, uint64_t kstack_rsp,
     uint64_t saved_gs = hal_read_gs_base();
     uint64_t saved_kgs = hal_rdmsr(0xC0000102u);
 
-    g_default_cpu_local.self = (uint64_t)(uintptr_t)&g_default_cpu_local;
-    g_default_cpu_local.kernel_rsp0 = kstack_rsp;
-    g_default_cpu_local.user_rsp_scratch = user_rsp;
-    g_default_cpu_local.cpu_index = 0u;
+    uint8_t *kpcr0 = &g_kpcr[0][0];
+    if (*(uint64_t *)(kpcr0 + 0x018u) != (uint64_t)(uintptr_t)kpcr0) {
+        hal_init_kpcr_cpu(0u, kstack_rsp, (uint64_t)(uintptr_t)&g_ring3_kstack[0], (uint64_t)(uintptr_t)&g_idt[0]);
+    }
+    *(uint64_t *)(kpcr0 + 0x008u) = kstack_rsp;
+    *(uint64_t *)(kpcr0 + 0x010u) = user_rsp;
     /* hal_asm_enter_ring3_proof executes `swapgs` right before `iretq`,
-     * leaving GS_BASE=0 in ring-3 and KERNEL_GS_BASE=&g_default_cpu_local
-     * so `syscall`'s `swapgs` brings back the kernel CpuLocalState.
+     * leaving GS_BASE=0 in ring-3 and KERNEL_GS_BASE=&g_kpcr[0]
+     * so `syscall`'s `swapgs` brings back the kernel KPCR / CpuLocalState.
      */
-    hal_write_gs_base((uint64_t)(uintptr_t)&g_default_cpu_local);
+    hal_write_gs_base((uint64_t)(uintptr_t)kpcr0);
     hal_write_kernel_gs_base(0u);
 
     HalRing3ProofParams params;
@@ -752,6 +1035,9 @@ void hal_install_gdt_and_tss(uint64_t kstack_rsp) {
     gdtr.base = (uint64_t)(uintptr_t)&g_gdt[0];
     hal_asm_lgdt_sel(&gdtr, 0x08u, 0x10u);
     hal_asm_ltr(0x28u);
+
+    /* Establish BSP Ring-0 NT KPCR / KPRCB in IA32_GS_BASE right after segment reload. */
+    hal_init_kpcr_cpu(0u, kstack_rsp, (uint64_t)(uintptr_t)&g_ring3_kstack[0], (uint64_t)(uintptr_t)&g_idt[0]);
 }
 
 uint64_t hal_calibrate_lapic_with_hpet(uint64_t lapic_base, uint64_t hpet_base) {
@@ -1342,6 +1628,10 @@ uint64_t hal_efi_set_watchdog(uint64_t fn_addr, uint64_t seconds) {
     return fn(seconds, 0u, 0u, NULL);
 }
 
+static uint8_t g_boot_mmap_buf[32768] __attribute__((aligned(16)));
+static uint64_t g_boot_mmap_size = 0u;
+static uint64_t g_boot_mmap_desc_size = 0u;
+
 void hal_efi_get_memory_map(uint64_t fn_addr, uint64_t buf_addr, uint64_t buf_len, HalMemoryMapResult *out) {
     uint64_t size = buf_len;
     uint64_t key = 0;
@@ -1351,6 +1641,10 @@ void hal_efi_get_memory_map(uint64_t fn_addr, uint64_t buf_addr, uint64_t buf_le
     if (fn_addr != 0 && buf_addr != 0) {
         EfiGetMemoryMapFn fn = (EfiGetMemoryMapFn)(uintptr_t)fn_addr;
         status = fn(&size, (void *)(uintptr_t)buf_addr, &key, &desc_size, &desc_ver);
+        if (status == 0u && buf_addr == (uint64_t)(uintptr_t)&g_boot_mmap_buf[0] && desc_size >= 40u) {
+            g_boot_mmap_size = (size <= sizeof(g_boot_mmap_buf)) ? size : (uint64_t)sizeof(g_boot_mmap_buf);
+            g_boot_mmap_desc_size = desc_size;
+        }
     }
     if (out) {
         out->status = status;
@@ -1362,14 +1656,268 @@ void hal_efi_get_memory_map(uint64_t fn_addr, uint64_t buf_addr, uint64_t buf_le
     }
 }
 
-static uint8_t g_boot_mmap_buf[32768] __attribute__((aligned(16)));
-
 uint64_t hal_get_boot_mmap_buffer(void) {
     return (uint64_t)(uintptr_t)&g_boot_mmap_buf[0];
 }
 
 uint64_t hal_get_boot_mmap_capacity(void) {
     return (uint64_t)sizeof(g_boot_mmap_buf);
+}
+
+/* ---------- Dynamic UEFI Conventional-Memory Physical Allocator ----------
+ * Zero static .bss bloat on default/core builds: carves 4 KiB-aligned contiguous
+ * RAM directly from saved UEFI EfiConventionalMemory (Type == 7) spans inside
+ * identity-mapped [0x02000000 .. 0xB0000000), avoiding the 0x7FE00000..0x80000000
+ * Ring-3 KUSER_SHARED_DATA split-PT window.
+ */
+#define NORTH_PHYS_MAX_SPANS 32u
+typedef struct NorthPhysSpan {
+    uint64_t base;
+    uint64_t end;
+} NorthPhysSpan;
+
+static NorthPhysSpan g_phys_spans[NORTH_PHYS_MAX_SPANS];
+static uint32_t g_phys_span_count = 0u;
+static uint8_t  g_phys_inited = 0u;
+
+static void phys_add_span_clamped(uint64_t lo, uint64_t hi) {
+    const uint64_t min_pa = 0x02000000ULL; /* > 32 MiB: keep low firmware/SMP trampoline untouched */
+    const uint64_t max_pa = 0xB0000000ULL; /* < Q35 PCIe ECAM & 0xC0200000 demand-fault proof */
+    if (lo < min_pa) lo = min_pa;
+    if (hi > max_pa) hi = max_pa;
+    lo = (lo + 0xFFFULL) & ~0xFFFULL;
+    hi = hi & ~0xFFFULL;
+    if (hi <= lo) return;
+
+    /* Split around Ring-3 KUSER_SHARED_DATA split-PT window [0x7FE00000..0x80000000). */
+    const uint64_t kusd_lo = 0x7FE00000ULL;
+    const uint64_t kusd_hi = 0x80000000ULL;
+    if (lo < kusd_hi && hi > kusd_lo) {
+        if (lo < kusd_lo) phys_add_span_clamped(lo, kusd_lo);
+        if (hi > kusd_hi) phys_add_span_clamped(kusd_hi, hi);
+        return;
+    }
+
+    /* Belt-and-suspenders: never overlap our own BOOTX64.EFI .bss variables. */
+    uint64_t self_a = (uint64_t)(uintptr_t)&g_boot_mmap_buf[0];
+    uint64_t self_b = (uint64_t)(uintptr_t)&g_pt_pool[0];
+    if ((self_a >= lo && self_a < hi) || (self_b >= lo && self_b < hi)) {
+        return;
+    }
+
+    /* Coalesce with an existing adjacent span if possible. */
+    for (uint32_t i = 0u; i < g_phys_span_count; i++) {
+        if (g_phys_spans[i].end == lo) {
+            g_phys_spans[i].end = hi;
+            return;
+        }
+        if (hi == g_phys_spans[i].base) {
+            g_phys_spans[i].base = lo;
+            return;
+        }
+    }
+
+    uint64_t sz = hi - lo;
+    if (g_phys_span_count < NORTH_PHYS_MAX_SPANS) {
+        g_phys_spans[g_phys_span_count].base = lo;
+        g_phys_spans[g_phys_span_count].end  = hi;
+        g_phys_span_count += 1u;
+        return;
+    }
+    /* Replace smallest span if this one is larger. */
+    uint32_t min_idx = 0u;
+    uint64_t min_sz = g_phys_spans[0].end - g_phys_spans[0].base;
+    for (uint32_t i = 1u; i < g_phys_span_count; i++) {
+        uint64_t cur_sz = g_phys_spans[i].end - g_phys_spans[i].base;
+        if (cur_sz < min_sz) {
+            min_sz = cur_sz;
+            min_idx = i;
+        }
+    }
+    if (sz > min_sz) {
+        g_phys_spans[min_idx].base = lo;
+        g_phys_spans[min_idx].end  = hi;
+    }
+}
+
+static void phys_alloc_init(void) {
+    if (g_phys_inited != 0u) return;
+    g_phys_inited = 1u;
+    g_phys_span_count = 0u;
+    if (g_boot_mmap_size == 0u || g_boot_mmap_desc_size < 40u) {
+        return;
+    }
+    for (uint64_t off = 0u; off + g_boot_mmap_desc_size <= g_boot_mmap_size; off += g_boot_mmap_desc_size) {
+        const uint8_t *d = &g_boot_mmap_buf[off];
+        uint32_t mtype  = *(const uint32_t *)(d + 0u);
+        uint64_t pstart = *(const uint64_t *)(d + 8u);
+        uint64_t npages = *(const uint64_t *)(d + 24u);
+        if (mtype != 7u || npages == 0u) continue; /* EfiConventionalMemory */
+        if (npages > (0x100000000ULL / 4096ULL)) continue;
+        uint64_t bytes = npages * 4096ULL;
+        uint64_t pend = pstart + bytes;
+        if (pend <= pstart) continue;
+        phys_add_span_clamped(pstart, pend);
+    }
+}
+
+uint64_t hal_phys_alloc_contiguous(uint64_t bytes) {
+    if (bytes == 0u) return 0u;
+    phys_alloc_init();
+    uint64_t aligned = (bytes + 0xFFFULL) & ~0xFFFULL;
+    if (aligned < bytes) return 0u;
+
+    /* Small allocations (< 64 KiB) use best-fit so we preserve the largest contiguous span
+     * for big PE images; large allocations use largest-fit.
+     */
+    int pick = -1;
+    uint64_t pick_sz = 0u;
+    int prefer_small = (aligned < 65536ULL) ? 1 : 0;
+    for (uint32_t i = 0u; i < g_phys_span_count; i++) {
+        uint64_t avail = g_phys_spans[i].end - g_phys_spans[i].base;
+        if (avail < aligned) continue;
+        if (pick < 0 ||
+            (prefer_small && avail < pick_sz) ||
+            (!prefer_small && avail > pick_sz)) {
+            pick = (int)i;
+            pick_sz = avail;
+        }
+    }
+    if (pick < 0) return 0u;
+    uint64_t pa = g_phys_spans[pick].base;
+    g_phys_spans[pick].base += aligned;
+    return pa;
+}
+
+uint64_t hal_phys_free_bytes(void) {
+    phys_alloc_init();
+    uint64_t total = 0u;
+    for (uint32_t i = 0u; i < g_phys_span_count; i++) {
+        total += (g_phys_spans[i].end - g_phys_spans[i].base);
+    }
+    return total;
+}
+
+/* ---------- Real Hardware 4-Level x86-64 CR3 Page Table Mapper ---------- */
+#define NORTH_CR3_FALLBACK_PTS 16u
+static uint8_t g_cr3_fallback_pts[NORTH_CR3_FALLBACK_PTS][4096] __attribute__((aligned(4096)));
+static uint32_t g_cr3_fallback_used = 0u;
+
+static uint64_t hal_cr3_alloc_pt_page(void) {
+    uint64_t pa = hal_phys_alloc_contiguous(4096ULL);
+    if (pa == 0u && g_cr3_fallback_used < NORTH_CR3_FALLBACK_PTS) {
+        pa = (uint64_t)(uintptr_t)&g_cr3_fallback_pts[g_cr3_fallback_used++][0];
+    }
+    if (pa != 0u) {
+        memset((void *)(uintptr_t)pa, 0, 4096u);
+    }
+    return pa;
+}
+
+uint64_t hal_cr3_map_range(uint64_t va, uint64_t pa, uint64_t size, uint64_t flags) {
+    if (size == 0u) return 0u;
+    if ((va & 0xFFFULL) != 0u || (pa & 0xFFFULL) != 0u) return 0u;
+    if (!hal_is_canonical_va(va)) return 0u;
+    uint64_t aligned_sz = (size + 0xFFFULL) & ~0xFFFULL;
+    if (aligned_sz < size) return 0u;
+
+    uint64_t pml4_pa = hal_read_cr3_raw() & 0x000FFFFFFFFFF000ULL;
+    if (pml4_pa == 0u) return 0u;
+    volatile uint64_t *pml4 = (volatile uint64_t *)(uintptr_t)pml4_pa;
+
+    uint64_t pte_flags = (flags != 0u) ? (flags | 0x1ULL) : 0x3ULL;
+    if ((pte_flags & (1ULL << 63)) != 0u && (hal_rdmsr_raw(0xC0000080u) & 0x800ULL) == 0u) {
+        pte_flags &= ~(1ULL << 63);
+    }
+    uint64_t branch_flags = 0x3ULL | (pte_flags & 0x4ULL); /* P | RW [| U] */
+
+    for (uint64_t off = 0u; off < aligned_sz; off += 0x1000ULL) {
+        uint64_t cur_va = va + off;
+        uint64_t cur_pa = pa + off;
+        uint64_t i4 = (cur_va >> 39) & 0x1FFULL;
+        uint64_t i3 = (cur_va >> 30) & 0x1FFULL;
+        uint64_t i2 = (cur_va >> 21) & 0x1FFULL;
+        uint64_t i1 = (cur_va >> 12) & 0x1FFULL;
+
+        uint64_t e4 = pml4[i4];
+        if ((e4 & 0x1ULL) == 0u) {
+            uint64_t npa = hal_cr3_alloc_pt_page();
+            if (npa == 0u) return 0u;
+            e4 = (npa & 0x000FFFFFFFFFF000ULL) | branch_flags;
+            pml4[i4] = e4;
+        } else if ((branch_flags & 0x4ULL) != 0u && (e4 & 0x4ULL) == 0u) {
+            e4 |= 0x4ULL;
+            pml4[i4] = e4;
+        }
+        volatile uint64_t *pdpt = (volatile uint64_t *)(uintptr_t)(e4 & 0x000FFFFFFFFFF000ULL);
+
+        uint64_t e3 = pdpt[i3];
+        if ((e3 & 0x1ULL) == 0u) {
+            uint64_t npa = hal_cr3_alloc_pt_page();
+            if (npa == 0u) return 0u;
+            e3 = (npa & 0x000FFFFFFFFFF000ULL) | branch_flags;
+            pdpt[i3] = e3;
+        } else {
+            if ((e3 & 0x80ULL) != 0u) return 0u; /* Refuse to clobber 1 GiB huge page */
+            if ((branch_flags & 0x4ULL) != 0u && (e3 & 0x4ULL) == 0u) {
+                e3 |= 0x4ULL;
+                pdpt[i3] = e3;
+            }
+        }
+        volatile uint64_t *pd = (volatile uint64_t *)(uintptr_t)(e3 & 0x000FFFFFFFFFF000ULL);
+
+        uint64_t e2 = pd[i2];
+        if ((e2 & 0x1ULL) == 0u) {
+            uint64_t npa = hal_cr3_alloc_pt_page();
+            if (npa == 0u) return 0u;
+            e2 = (npa & 0x000FFFFFFFFFF000ULL) | branch_flags;
+            pd[i2] = e2;
+        } else {
+            if ((e2 & 0x80ULL) != 0u) return 0u; /* Refuse to clobber 2 MiB huge page */
+            if ((branch_flags & 0x4ULL) != 0u && (e2 & 0x4ULL) == 0u) {
+                e2 |= 0x4ULL;
+                pd[i2] = e2;
+            }
+        }
+        volatile uint64_t *pt = (volatile uint64_t *)(uintptr_t)(e2 & 0x000FFFFFFFFFF000ULL);
+        pt[i1] = (cur_pa & 0x000FFFFFFFFFF000ULL) | pte_flags;
+    }
+
+    __sync_synchronize();
+    if (aligned_sz <= 0x10000ULL) {
+        for (uint64_t off = 0u; off < aligned_sz; off += 0x1000ULL) {
+            hal_invlpg(va + off);
+        }
+    } else {
+        uint64_t cur_cr3 = hal_read_cr3_raw();
+        __asm__ volatile("mov %0, %%cr3" : : "r"(cur_cr3) : "memory");
+    }
+    return aligned_sz;
+}
+
+uint64_t hal_cr3_virt_to_phys(uint64_t va) {
+    if (!hal_is_canonical_va(va)) return 0u;
+    uint64_t pml4_pa = hal_read_cr3_raw() & 0x000FFFFFFFFFF000ULL;
+    if (pml4_pa == 0u) return 0u;
+    const volatile uint64_t *pml4 = (const volatile uint64_t *)(uintptr_t)pml4_pa;
+    uint64_t e4 = pml4[(va >> 39) & 0x1FFULL];
+    if ((e4 & 0x1ULL) == 0u) return 0u;
+    const volatile uint64_t *pdpt = (const volatile uint64_t *)(uintptr_t)(e4 & 0x000FFFFFFFFFF000ULL);
+    uint64_t e3 = pdpt[(va >> 30) & 0x1FFULL];
+    if ((e3 & 0x1ULL) == 0u) return 0u;
+    if ((e3 & 0x80ULL) != 0u) {
+        return (e3 & 0x000FFFFFC0000000ULL) | (va & 0x3FFFFFFFULL);
+    }
+    const volatile uint64_t *pd = (const volatile uint64_t *)(uintptr_t)(e3 & 0x000FFFFFFFFFF000ULL);
+    uint64_t e2 = pd[(va >> 21) & 0x1FFULL];
+    if ((e2 & 0x1ULL) == 0u) return 0u;
+    if ((e2 & 0x80ULL) != 0u) {
+        return (e2 & 0x000FFFFFFFE00000ULL) | (va & 0x1FFFFFULL);
+    }
+    const volatile uint64_t *pt = (const volatile uint64_t *)(uintptr_t)(e2 & 0x000FFFFFFFFFF000ULL);
+    uint64_t e1 = pt[(va >> 12) & 0x1FFULL];
+    if ((e1 & 0x1ULL) == 0u) return 0u;
+    return (e1 & 0x000FFFFFFFFFF000ULL) | (va & 0xFFFULL);
 }
 
 uint64_t hal_efi_exit_boot_services(uint64_t fn_addr, uint64_t image_handle, uint64_t map_key) {
@@ -1385,7 +1933,7 @@ uint64_t hal_efi_exit_boot_services(uint64_t fn_addr, uint64_t image_handle, uin
 #define SMP_GDT_ADDR        0x8300ULL
 #define SMP_GDTR_ADDR       0x8320ULL
 
-static uint8_t g_ap_stacks[4][4096] __attribute__((aligned(16)));
+static uint8_t g_ap_stacks[4][65536] __attribute__((aligned(16)));
 static IdtGate g_ap_idt[256] __attribute__((aligned(16)));
 static volatile uint64_t g_smp_online_count = 1u;
 static volatile uint64_t g_ap_apic_id = 0xFFFFFFFFULL;
@@ -1396,6 +1944,11 @@ volatile uint64_t g_ap_work_arg[8] = { 0 };
 volatile uint64_t g_ap_work_out[8] = { 0 };
 volatile uint64_t g_ap_work_done = 0u;
 volatile uint64_t g_lapic_base_va = 0xFEE00000ULL;
+static volatile uint64_t g_ap_flex_fn_ptr = 0u;
+static volatile uint64_t g_ap_flex_epoch = 0u;
+static volatile uint64_t g_ap_flex_done = 0u;
+static volatile uint64_t g_smp_bsp_cr0 = 0u;
+static volatile uint64_t g_smp_bsp_cr4 = 0u;
 
 static void ap_idt_set_gate(uint8_t vec, uint64_t handler, uint16_t sel, uint8_t attr) {
     g_ap_idt[vec].offset_low  = (uint16_t)(handler & 0xFFFFu);
@@ -1408,6 +1961,22 @@ static void ap_idt_set_gate(uint8_t vec, uint64_t handler, uint16_t sel, uint8_t
 }
 
 void hal_ap_entry64(void) {
+    /* Mirror BSP CR0 (clear EM/TS, enable MP/NE/WP/CD=0/NW=0) and CR4 (PAE | OSFXSR | OSXMMEXCPT)
+     * so APs support SSE/SSE2 instructions emitted by Blood-compiled flex_nt_* functions! */
+    uint64_t ap_cr0 = hal_read_cr0();
+    ap_cr0 &= ~((1ULL << 2) | (1ULL << 3) | (1ULL << 29) | (1ULL << 30)); /* clear EM, TS, NW, CD */
+    ap_cr0 |= (1ULL << 1) | (1ULL << 5); /* set MP, NE */
+    if (g_smp_bsp_cr0 & (1ULL << 16)) {
+        ap_cr0 |= (1ULL << 16); /* mirror WP */
+    }
+    hal_write_cr0(ap_cr0);
+
+    uint64_t ap_cr4 = hal_read_cr4() | (1ULL << 5) | (1ULL << 9) | (1ULL << 10); /* PAE | OSFXSR | OSXMMEXCPT */
+    if (g_smp_bsp_cr4 != 0u) {
+        ap_cr4 |= (g_smp_bsp_cr4 & ((1ULL << 9) | (1ULL << 10) | (1ULL << 16) | (1ULL << 18)));
+    }
+    hal_write_cr4(ap_cr4);
+
     HalDescriptorTablePtr idtr;
     idtr.limit = (uint16_t)(sizeof(g_ap_idt) - 1u);
     idtr.base  = (uint64_t)(uintptr_t)&g_ap_idt[0];
@@ -1424,13 +1993,35 @@ void hal_ap_entry64(void) {
 
     HalCpuidResult regs;
     hal_cpuid(1u, 0u, &regs);
-    g_ap_apic_id = (uint64_t)((regs.ebx >> 24) & 0xFFu);
+    uint32_t ap_id = (regs.ebx >> 24) & 0xFFu;
+    uint32_t stack_idx = ap_id & 3u;
+    uint64_t ap_stack_base = (uint64_t)(uintptr_t)&g_ap_stacks[stack_idx][0];
+    uint64_t ap_stack_top = ((uint64_t)(uintptr_t)&g_ap_stacks[stack_idx][sizeof(g_ap_stacks[stack_idx])]) & ~0xFULL;
+    hal_init_kpcr_cpu(ap_id, ap_stack_top, ap_stack_base, (uint64_t)(uintptr_t)&g_ap_idt[0]);
+
+    g_ap_apic_id = (uint64_t)ap_id;
     __sync_synchronize();
     __sync_fetch_and_add(&g_smp_online_count, 1u);
 
-    __asm__ volatile("sti" : : : "memory");
+    /* Race-free AP wait & flex workload loop (cli -> check epoch -> sti; hlt). */
+    uint64_t last_epoch = 0u;
     for (;;) {
-        __asm__ volatile("hlt" : : : "memory");
+        __asm__ volatile("cli" : : : "memory");
+        uint64_t cur = __atomic_load_n(&g_ap_flex_epoch, __ATOMIC_ACQUIRE);
+        if (cur != last_epoch) {
+            last_epoch = cur;
+            __asm__ volatile("sti" : : : "memory");
+            /* Refresh AP TLB so any newly mapped high-half CR3 KASLR pages are immediately visible. */
+            uint64_t ap_cr3 = hal_read_cr3_raw();
+            __asm__ volatile("mov %0, %%cr3" : : "r"(ap_cr3) : "memory");
+            HalApFlexFn fn = (HalApFlexFn)(uintptr_t)__atomic_load_n(&g_ap_flex_fn_ptr, __ATOMIC_ACQUIRE);
+            if (fn != NULL) {
+                fn(ap_id);
+            }
+            __atomic_add_fetch(&g_ap_flex_done, 1u, __ATOMIC_SEQ_CST);
+            continue;
+        }
+        __asm__ volatile("sti; hlt" : : : "memory");
     }
 }
 
@@ -1465,6 +2056,11 @@ void hal_smp_init(uint64_t lapic_base) {
     g_tlb_ack_count = 0u;
     g_shootdown_va = 0u;
     g_ap_work_done = 0u;
+    g_ap_flex_fn_ptr = 0u;
+    g_ap_flex_epoch = 0u;
+    g_ap_flex_done = 0u;
+    g_smp_bsp_cr0 = hal_read_cr0();
+    g_smp_bsp_cr4 = hal_read_cr4();
     memset((void *)g_ap_work_arg, 0, sizeof(g_ap_work_arg));
     memset((void *)g_ap_work_out, 0, sizeof(g_ap_work_out));
 
@@ -1472,6 +2068,11 @@ void hal_smp_init(uint64_t lapic_base) {
     for (uint32_t v = 0; v < 256u; v++) {
         ap_idt_set_gate((uint8_t)v, (uint64_t)(uintptr_t)&hal_isr_ap_noop, 0x18u, 0x8Eu);
     }
+    ap_idt_set_gate(0u,    (uint64_t)(uintptr_t)&hal_isr_vec0,  0x18u, 0x8Eu);
+    ap_idt_set_gate(6u,    (uint64_t)(uintptr_t)&hal_isr_vec6,  0x18u, 0x8Eu);
+    ap_idt_set_gate(8u,    (uint64_t)(uintptr_t)&hal_isr_vec8,  0x18u, 0x8Eu);
+    ap_idt_set_gate(13u,   (uint64_t)(uintptr_t)&hal_isr_vec13, 0x18u, 0x8Eu);
+    ap_idt_set_gate(14u,   (uint64_t)(uintptr_t)&hal_isr_vec14, 0x18u, 0x8Eu);
     ap_idt_set_gate(0x40u, (uint64_t)(uintptr_t)&hal_isr_ipi_ack, 0x18u, 0x8Eu);
     ap_idt_set_gate(0x41u, (uint64_t)(uintptr_t)&hal_isr_tlb_shootdown, 0x18u, 0x8Eu);
     ap_idt_set_gate(0x42u, (uint64_t)(uintptr_t)&hal_isr_ap_work, 0x18u, 0x8Eu);
@@ -1688,6 +2289,36 @@ uint64_t hal_smp_run_ap_work_and_verify(uint64_t lapic_base, uint64_t expected_d
     return verified;
 }
 
+uint64_t hal_smp_run_flex_all_cpus(HalApFlexFn fn) {
+    if (!fn) return 0u;
+    uint64_t online = g_smp_online_count;
+    uint64_t expected_aps = (online > 1u) ? (online - 1u) : 0u;
+    if (expected_aps > 0u) {
+        uint64_t lapic_base = g_lapic_base_va;
+        if (lapic_base == 0u) lapic_base = 0xFEE00000ULL;
+        __atomic_store_n(&g_ap_flex_done, 0u, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_ap_flex_fn_ptr, (uint64_t)(uintptr_t)fn, __ATOMIC_RELEASE);
+        __atomic_add_fetch(&g_ap_flex_epoch, 1u, __ATOMIC_SEQ_CST);
+        /* Broadcast Fixed IPI vector 0x40 (All Excluding Self) to wake all APs from hlt. */
+        lapic_wait_icr_idle(lapic_base);
+        hal_mmio_write32(lapic_base + 0x310u, 0u);
+        hal_mmio_write32(lapic_base + 0x300u, 0x000C4040u);
+        lapic_wait_icr_idle(lapic_base);
+    }
+    /* Execute BSP workload concurrently with all APs! */
+    fn(0u);
+    if (expected_aps > 0u) {
+        for (uint32_t i = 0u; i < 500000000u; i++) {
+            if (__atomic_load_n(&g_ap_flex_done, __ATOMIC_ACQUIRE) >= expected_aps) {
+                break;
+            }
+            hal_pause();
+        }
+        return 1u + __atomic_load_n(&g_ap_flex_done, __ATOMIC_ACQUIRE);
+    }
+    return 1u;
+}
+
 uint64_t hal_smp_get_ap_work_out(uint32_t apic_id) {
     return g_ap_work_out[apic_id & 7u];
 }
@@ -1706,4 +2337,829 @@ uint64_t hal_smp_get_ipi_ack_count(void) {
 
 uint64_t hal_smp_get_tlb_ack_count(void) {
     return g_tlb_ack_count;
+}
+
+/* ---------- flex --fear-kernel Hardware HAL Bridge ----------
+ * Exact C ABI contract matching emit/kernel_prelude/fear_prelude_kernel.blood.
+ */
+
+typedef struct FlexMemWindow {
+    uint64_t virt_base;
+    uint64_t real_base;
+    uint64_t file_size;
+    uint64_t mem_size;
+} FlexMemWindow;
+
+#define FLEX_MAX_WINDOWS 48u
+#define FLEX_DATA_BUF_SIZE (14u * 1024u * 1024u)
+#define FLEX_RW_ARENA_SIZE (4u * 1024u * 1024u)
+static FlexMemWindow g_flex_windows[FLEX_MAX_WINDOWS];
+static volatile uint32_t g_flex_window_count = 0u;
+/* 14 MiB static .bss buffer for optional /NORTH/NTOSRDAT.BIN PE bundle (0 B on disk).
+ * Supports core (4 win, 991 KiB), Tier-A (10 win, 1.06 MiB), Tier-B (16 win, 2.02 MiB),
+ * AND full Win11 26100 ntoskrnl.exe PE image (~12.5 MiB, all non-Pad sections) for live Phase-0 boot.
+ */
+static uint8_t g_flex_data_buf[FLEX_DATA_BUF_SIZE] __attribute__((aligned(4096)));
+/* 4 MiB static .bss RW arena backing PE sections with mem_size > file_size (.data/ALMOSTRO/CACHEALI/
+ * PAGEDATA/INITDATA + zero-initialized .bss tails so stateful flex_nt_* functions can mutate NT globals).
+ */
+static uint8_t g_flex_rw_arena[FLEX_RW_ARENA_SIZE] __attribute__((aligned(4096)));
+static volatile uint64_t g_flex_rw_arena_used = 0u;
+/* Fallback zeroed 8-byte sink if an oversized bundle ever exceeds g_flex_rw_arena. */
+static uint64_t g_flex_bss_zero = 0u;
+static volatile uint64_t g_flex_trap_count = 0u;
+static volatile uint64_t g_flex_last_trap_kind = 0u;
+
+void hal_flex_set_image_window(uint64_t virt_base, uint64_t real_base, uint64_t size) {
+    g_flex_windows[0].virt_base = virt_base;
+    g_flex_windows[0].real_base = real_base;
+    g_flex_windows[0].file_size = size;
+    g_flex_windows[0].mem_size = size;
+    if (size != 0u && g_flex_window_count == 0u) {
+        g_flex_window_count = 1u;
+    } else if (size == 0u && g_flex_window_count == 1u) {
+        g_flex_window_count = 0u;
+    }
+}
+
+uint64_t hal_flex_data_buf_ptr(void) {
+    return (uint64_t)(uintptr_t)&g_flex_data_buf[0];
+}
+
+uint64_t hal_flex_data_buf_size(void) {
+    return (uint64_t)sizeof(g_flex_data_buf);
+}
+
+uint64_t hal_flex_data_window_count(void) {
+    return (uint64_t)g_flex_window_count;
+}
+
+uint64_t hal_flex_rw_arena_used(void) {
+    return g_flex_rw_arena_used;
+}
+
+static inline uint64_t flex_translate_addr(uint64_t addr, int *is_bss_zero);
+
+uint64_t hal_flex_load_data_bundle(uint64_t buf_ptr, uint64_t buf_len) {
+    if (buf_ptr == 0u || buf_len < 8u) return 0u;
+    const uint8_t *p = (const uint8_t *)(uintptr_t)buf_ptr;
+    uint32_t magic = *(const uint32_t *)(p + 0u);
+    uint32_t count = *(const uint32_t *)(p + 4u);
+    if (magic != 0x5444524Eu) return 0u; /* "NRDT" */
+    if (count > FLEX_MAX_WINDOWS) count = FLEX_MAX_WINDOWS;
+    if (8u + (uint64_t)count * 24u > buf_len) return 0u;
+    uint32_t loaded = 0u;
+    uint64_t rw_pos = 0u;
+    for (uint32_t i = 0u; i < count; i++) {
+        const uint8_t *e = p + 8u + (uint64_t)i * 24u;
+        uint64_t virt_base = *(const uint64_t *)(e + 0u);
+        uint32_t mem_size = *(const uint32_t *)(e + 8u);
+        uint32_t file_size = *(const uint32_t *)(e + 12u);
+        uint32_t file_off = *(const uint32_t *)(e + 16u);
+        if (virt_base == 0u || mem_size == 0u) continue;
+        if (file_size > mem_size) file_size = mem_size;
+        if ((uint64_t)file_off + (uint64_t)file_size > buf_len) continue;
+        uint64_t real_base = buf_ptr + (uint64_t)file_off;
+        uint64_t backed_file_sz = (uint64_t)file_size;
+        if (mem_size > file_size) {
+            uint64_t aligned = (rw_pos + 4095u) & ~4095ULL;
+            if (aligned + (uint64_t)mem_size <= (uint64_t)FLEX_RW_ARENA_SIZE) {
+                uint8_t *dst = &g_flex_rw_arena[aligned];
+                if (file_size > 0u) {
+                    memcpy(dst, (const void *)(uintptr_t)real_base, (size_t)file_size);
+                }
+                memset(dst + file_size, 0, (size_t)(mem_size - file_size));
+                real_base = (uint64_t)(uintptr_t)dst;
+                backed_file_sz = (uint64_t)mem_size;
+                rw_pos = aligned + (uint64_t)mem_size;
+            }
+        }
+        g_flex_windows[loaded].virt_base = virt_base;
+        g_flex_windows[loaded].real_base = real_base;
+        g_flex_windows[loaded].file_size = backed_file_sz;
+        g_flex_windows[loaded].mem_size = (uint64_t)mem_size;
+        loaded += 1u;
+    }
+    g_flex_rw_arena_used = rw_pos;
+    g_flex_window_count = loaded;
+    __sync_synchronize();
+
+    /* Real Ring-0 winload-style PE32+ DIR64 relocation pass:
+     * When Tier-B NRDT maps the PE header (0xFFFFF80000000000) and .reloc section,
+     * rebase all DIR64 pointers inside mapped data sections (.rdata/.data/ALMOSTRO/
+     * CACHEALI/PAGEDATA/INITDATA/CFGRO) from link-time ImageBase (0x140000000) to
+     * canonical Ring-0 base (0xFFFFF80000000000). Idempotent via OptionalHeader.ImageBase.
+     */
+    const uint64_t pe_base = 0xFFFFF80000000000ULL;
+    if (hal_flex_addr_is_mapped(pe_base) != 0u &&
+        hal_flex_load_u16(pe_base) == 0x5A4Du) {
+        uint32_t lfanew = hal_flex_load_u32(pe_base + 0x3Cu);
+        if (lfanew <= 0x800u && hal_flex_load_u32(pe_base + lfanew) == 0x00004550u) {
+            uint64_t opt = pe_base + (uint64_t)lfanew + 24u;
+            uint16_t magic = hal_flex_load_u16(opt);
+            uint32_t nrvas = hal_flex_load_u32(opt + 108u);
+            if (magic == 0x020Bu && nrvas > 5u) {
+                uint64_t orig_base = hal_flex_load_u64(opt + 24u);
+                uint32_t reloc_rva = hal_flex_load_u32(opt + 112u + 5u * 8u);
+                uint32_t reloc_sz  = hal_flex_load_u32(opt + 112u + 5u * 8u + 4u);
+                if (orig_base != pe_base && reloc_rva != 0u && reloc_sz >= 8u &&
+                    hal_flex_addr_is_mapped(pe_base + (uint64_t)reloc_rva) != 0u) {
+                    uint64_t delta = pe_base - orig_base;
+                    uint64_t cur = pe_base + (uint64_t)reloc_rva;
+                    uint64_t end = cur + (uint64_t)reloc_sz;
+                    uint64_t applied = 0u;
+                    while (cur + 8u <= end) {
+                        uint32_t page_rva = hal_flex_load_u32(cur + 0u);
+                        uint32_t blk_sz   = hal_flex_load_u32(cur + 4u);
+                        if (blk_sz < 8u || cur + (uint64_t)blk_sz > end) break;
+                        uint32_t nent = (blk_sz - 8u) / 2u;
+                        for (uint32_t ri = 0u; ri < nent; ri++) {
+                            uint16_t ent = hal_flex_load_u16(cur + 8u + (uint64_t)ri * 2u);
+                            uint16_t rtype = (uint16_t)(ent >> 12);
+                            uint16_t roff  = (uint16_t)(ent & 0x0FFFu);
+                            if (rtype == 10u) { /* IMAGE_REL_BASED_DIR64 */
+                                uint64_t tva = pe_base + (uint64_t)page_rva + (uint64_t)roff;
+                                int bz = 0;
+                                uint64_t mapped = flex_translate_addr(tva, &bz);
+                                if (!bz && mapped != tva && mapped >= 0x1000ULL) {
+                                    uint64_t v = *(volatile uint64_t *)(uintptr_t)mapped;
+                                    *(volatile uint64_t *)(uintptr_t)mapped = v + delta;
+                                    applied += 1u;
+                                }
+                            }
+                        }
+                        cur += (uint64_t)blk_sz;
+                    }
+                    hal_flex_store_u64(opt + 24u, pe_base);
+                    hal_serial_write_cstr("NORTH: flex_rdata_relocs dir64 ");
+                    hal_serial_write_dec64(applied);
+                    hal_serial_write_cstr(" ok\n");
+                }
+            }
+        }
+    }
+    return (uint64_t)loaded;
+}
+
+uint64_t hal_flex_addr_is_mapped(uint64_t addr) {
+    uint32_t count = g_flex_window_count;
+    for (uint32_t i = 0u; i < count; i++) {
+        uint64_t vbase = g_flex_windows[i].virt_base;
+        uint64_t msize = g_flex_windows[i].mem_size;
+        if (msize != 0u && addr >= vbase && (addr - vbase) < msize) {
+            return 1u;
+        }
+    }
+    return 0u;
+}
+
+uint64_t hal_flex_push_window(uint64_t virt_base, uint64_t real_base, uint64_t size) {
+    uint32_t idx = g_flex_window_count;
+    if (idx >= FLEX_MAX_WINDOWS || virt_base == 0u || real_base == 0u || size == 0u) {
+        return 0u;
+    }
+    g_flex_windows[idx].virt_base = virt_base;
+    g_flex_windows[idx].real_base = real_base;
+    g_flex_windows[idx].file_size = size;
+    g_flex_windows[idx].mem_size  = size;
+    __sync_synchronize();
+    g_flex_window_count = idx + 1u;
+    return 1u;
+}
+
+void hal_flex_pop_window(void) {
+    uint32_t count = g_flex_window_count;
+    if (count > 0u) {
+        g_flex_window_count = count - 1u;
+        __sync_synchronize();
+    }
+}
+
+static inline uint64_t flex_translate_addr(uint64_t addr, int *is_bss_zero) {
+    uint32_t count = g_flex_window_count;
+    for (uint32_t i = 0u; i < count; i++) {
+        uint64_t vbase = g_flex_windows[i].virt_base;
+        uint64_t msize = g_flex_windows[i].mem_size;
+        if (msize != 0u && addr >= vbase && (addr - vbase) < msize) {
+            uint64_t off = addr - vbase;
+            if (off < g_flex_windows[i].file_size) {
+                if (is_bss_zero) *is_bss_zero = 0;
+                return g_flex_windows[i].real_base + off;
+            }
+            if (is_bss_zero) *is_bss_zero = 1;
+            return (uint64_t)(uintptr_t)&g_flex_bss_zero;
+        }
+    }
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        /* On-demand zeroed 4 KiB pages strictly for NT x64 self-map PT/PD/PDPT/PML4
+         * hierarchy (0xFFFFF680..0xFFFFF700) and Phase-0 boot/HAL VA scratch
+         * (0xFFFFF78040000000..0xFFFFF78080000000, 0xFFFFF801..0xFFFFF803).
+         * Never shadows 0xFFFFF80000000000..0xFFFFF80001500000 (real ntoskrnl PE image).
+         */
+        int in_selfmap = (addr >= 0xFFFFF68000000000ULL && addr < 0xFFFFF70000000000ULL);
+        int in_hal_va  = (addr >= 0xFFFFF78040000000ULL && addr < 0xFFFFF78080000000ULL);
+        int in_boot_va = (addr >= 0xFFFFF80100000000ULL && addr < 0xFFFFF80300000000ULL);
+        if (in_selfmap || in_hal_va || in_boot_va) {
+            uint64_t pva = addr & ~0xFFFULL;
+            uint64_t poff = addr & 0xFFFULL;
+            for (uint32_t j = 0u; j < g_p0_dp_count; j++) {
+                if (g_p0_dp_va[j] == pva) {
+                    if (is_bss_zero) *is_bss_zero = 0;
+                    return (uint64_t)(uintptr_t)&g_p0_dp_pages[j][poff];
+                }
+            }
+            if (g_p0_dp_count < FLEX_P0_DP_MAX) {
+                uint32_t slot = g_p0_dp_count++;
+                g_p0_dp_va[slot] = pva;
+                memset(&g_p0_dp_pages[slot][0], 0, 4096u);
+                if (is_bss_zero) *is_bss_zero = 0;
+                return (uint64_t)(uintptr_t)&g_p0_dp_pages[slot][poff];
+            }
+        }
+    }
+    if (is_bss_zero) *is_bss_zero = 0;
+    return addr;
+}
+
+uint8_t hal_flex_load_u8(uint64_t addr) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz) return 0u;
+    if (mapped < 0x1000ULL) return 0u;
+    return *(const volatile uint8_t *)(uintptr_t)mapped;
+}
+
+uint16_t hal_flex_load_u16(uint64_t addr) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz) return 0u;
+    if (mapped < 0x1000ULL) return 0u;
+    return *(const volatile uint16_t *)(uintptr_t)mapped;
+}
+
+uint32_t hal_flex_load_u32(uint64_t addr) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz) return 0u;
+    if (mapped < 0x1000ULL) return 0u;
+    return *(const volatile uint32_t *)(uintptr_t)mapped;
+}
+
+uint64_t hal_flex_load_u64(uint64_t addr) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz) return 0u;
+    if (mapped < 0x1000ULL) return 0u;
+    return *(const volatile uint64_t *)(uintptr_t)mapped;
+}
+
+void hal_flex_store_u8(uint64_t addr, uint8_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return;
+    *(volatile uint8_t *)(uintptr_t)mapped = val;
+}
+
+void hal_flex_store_u16(uint64_t addr, uint16_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return;
+    *(volatile uint16_t *)(uintptr_t)mapped = val;
+}
+
+void hal_flex_store_u32(uint64_t addr, uint32_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return;
+    *(volatile uint32_t *)(uintptr_t)mapped = val;
+}
+
+void hal_flex_store_u64(uint64_t addr, uint64_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return;
+    *(volatile uint64_t *)(uintptr_t)mapped = val;
+}
+
+/* ---------- Hardware SMP Atomic Hal Primitives for flex --kernel ---------- */
+
+uint8_t hal_flex_cmpxchg_u8(uint64_t addr, uint8_t expected, uint8_t desired) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    __atomic_compare_exchange_n((volatile uint8_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+uint16_t hal_flex_cmpxchg_u16(uint64_t addr, uint16_t expected, uint16_t desired) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    __atomic_compare_exchange_n((volatile uint16_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+uint32_t hal_flex_cmpxchg_u32(uint64_t addr, uint32_t expected, uint32_t desired) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    __atomic_compare_exchange_n((volatile uint32_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+uint64_t hal_flex_cmpxchg_u64(uint64_t addr, uint64_t expected, uint64_t desired) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    __atomic_compare_exchange_n((volatile uint64_t *)(uintptr_t)mapped, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+uint8_t hal_flex_xadd_u8(uint64_t addr, uint8_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_fetch_add((volatile uint8_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint16_t hal_flex_xadd_u16(uint64_t addr, uint16_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_fetch_add((volatile uint16_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint32_t hal_flex_xadd_u32(uint64_t addr, uint32_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_fetch_add((volatile uint32_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint64_t hal_flex_xadd_u64(uint64_t addr, uint64_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_fetch_add((volatile uint64_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint8_t hal_flex_xchg_u8(uint64_t addr, uint8_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_exchange_n((volatile uint8_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint16_t hal_flex_xchg_u16(uint64_t addr, uint16_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_exchange_n((volatile uint16_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint32_t hal_flex_xchg_u32(uint64_t addr, uint32_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_exchange_n((volatile uint32_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint64_t hal_flex_xchg_u64(uint64_t addr, uint64_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    return __atomic_exchange_n((volatile uint64_t *)(uintptr_t)mapped, val, __ATOMIC_SEQ_CST);
+}
+
+uint8_t hal_flex_lock_rmw_u8(uint32_t op, uint64_t addr, uint8_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    volatile uint8_t *p = (volatile uint8_t *)(uintptr_t)mapped;
+    switch (op) {
+        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
+        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
+        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
+        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
+        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
+        default: return 0u;
+    }
+}
+
+uint16_t hal_flex_lock_rmw_u16(uint32_t op, uint64_t addr, uint16_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)mapped;
+    switch (op) {
+        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
+        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
+        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
+        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
+        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
+        default: return 0u;
+    }
+}
+
+uint32_t hal_flex_lock_rmw_u32(uint32_t op, uint64_t addr, uint32_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)mapped;
+    switch (op) {
+        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
+        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
+        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
+        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
+        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
+        default: return 0u;
+    }
+}
+
+uint64_t hal_flex_lock_rmw_u64(uint32_t op, uint64_t addr, uint64_t val) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)mapped;
+    switch (op) {
+        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
+        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
+        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
+        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
+        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
+        default: return 0u;
+    }
+}
+
+static inline uint64_t flex_bt_word_offset(uint64_t bit, uint32_t shift) {
+    int64_t sbit = (int64_t)bit;
+    if (sbit >= 0) {
+        return (uint64_t)sbit >> shift;
+    }
+    /* Portable arithmetic right shift (floor division by 2^shift) without UB. */
+    return (uint64_t)(-1LL - (int64_t)((~(uint64_t)sbit) >> shift));
+}
+
+uint64_t hal_flex_lock_bt_u16(uint32_t op, uint64_t addr, uint64_t bit) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    uint64_t w_off = flex_bt_word_offset(bit, 4u);
+    uint64_t target = mapped + (w_off << 1u);
+    if (target < 0x1000ULL) return 0u;
+    uint16_t mask = (uint16_t)(1u << (bit & 15u));
+    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)target;
+    uint16_t old;
+    switch (op) {
+        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
+        case 1u: old = __atomic_fetch_and(p, (uint16_t)(~mask), __ATOMIC_SEQ_CST); break;
+        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
+        default: return 0u;
+    }
+    return ((old & mask) != 0u) ? 1u : 0u;
+}
+
+uint64_t hal_flex_lock_bt_u32(uint32_t op, uint64_t addr, uint64_t bit) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    uint64_t w_off = flex_bt_word_offset(bit, 5u);
+    uint64_t target = mapped + (w_off << 2u);
+    if (target < 0x1000ULL) return 0u;
+    uint32_t mask = 1u << (bit & 31u);
+    volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)target;
+    uint32_t old;
+    switch (op) {
+        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
+        case 1u: old = __atomic_fetch_and(p, ~mask, __ATOMIC_SEQ_CST); break;
+        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
+        default: return 0u;
+    }
+    return ((old & mask) != 0u) ? 1u : 0u;
+}
+
+uint64_t hal_flex_lock_bt_u64(uint32_t op, uint64_t addr, uint64_t bit) {
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return 0u;
+    uint64_t w_off = flex_bt_word_offset(bit, 6u);
+    uint64_t target = mapped + (w_off << 3u);
+    if (target < 0x1000ULL) return 0u;
+    uint64_t mask = 1ULL << (bit & 63u);
+    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)target;
+    uint64_t old;
+    switch (op) {
+        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
+        case 1u: old = __atomic_fetch_and(p, ~mask, __ATOMIC_SEQ_CST); break;
+        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
+        default: return 0u;
+    }
+    return ((old & mask) != 0u) ? 1u : 0u;
+}
+
+void hal_flex_mfence(void) {
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+}
+
+typedef struct __attribute__((aligned(64))) FlexCmpxchg16bSlot {
+    uint64_t old_lo;
+    uint64_t old_hi;
+} FlexCmpxchg16bSlot;
+
+#define FLEX_MAX_CPU_SLOTS 64u
+static FlexCmpxchg16bSlot g_flex_c16b_slots[FLEX_MAX_CPU_SLOTS];
+
+static inline uint32_t flex_apic_slot(void) {
+    HalCpuidResult r;
+    hal_cpuid(1u, 0u, &r);
+    return (r.ebx >> 24) & (FLEX_MAX_CPU_SLOTS - 1u);
+}
+
+uint64_t hal_flex_cmpxchg16b(uint64_t addr, uint64_t exp_lo, uint64_t exp_hi, uint64_t des_lo, uint64_t des_hi) {
+    uint32_t slot = flex_apic_slot();
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL || (mapped & 15ULL) != 0ULL) {
+        g_flex_c16b_slots[slot].old_lo = 0u;
+        g_flex_c16b_slots[slot].old_hi = 0u;
+        return 0u;
+    }
+    uint64_t old_lo = exp_lo;
+    uint64_t old_hi = exp_hi;
+    uint64_t ok_reg = des_hi;
+    __asm__ volatile(
+        "pushq %%rbx\n\t"
+        "movq %[dlo], %%rbx\n\t"
+        "lock cmpxchg16b (%[ptr])\n\t"
+        "popq %%rbx\n\t"
+        "sete %%cl\n\t"
+        "movzbl %%cl, %%ecx"
+        : "+a"(old_lo), "+d"(old_hi), "+c"(ok_reg)
+        : [ptr] "S"(mapped), [dlo] "D"(des_lo)
+        : "memory", "cc"
+    );
+    g_flex_c16b_slots[slot].old_lo = old_lo;
+    g_flex_c16b_slots[slot].old_hi = old_hi;
+    return ok_reg;
+}
+
+uint64_t hal_flex_cmpxchg16b_old_lo(void) {
+    return g_flex_c16b_slots[flex_apic_slot()].old_lo;
+}
+
+uint64_t hal_flex_cmpxchg16b_old_hi(void) {
+    return g_flex_c16b_slots[flex_apic_slot()].old_hi;
+}
+
+uint32_t hal_flex_cpuid_reg(uint32_t leaf, uint32_t subleaf, uint32_t reg) {
+    HalCpuidResult r;
+    hal_cpuid(leaf, subleaf, &r);
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        /* Keep real hardware CPU vendor/family/model/topology while ensuring baseline
+         * Win11 26100 (24H2) x86-64-v2 CPUID feature bits (CMPXCHG16B, SSE4.1/4.2,
+         * POPCNT, LAHF_LM, PREFETCHW, NX, SYSCALL, LM) that QEMU's default `-cpu qemu64`
+         * omits even when the host Ryzen silicon natively supports them.
+         */
+        if (leaf == 1u) {
+            r.ecx |= (1u << 13) | (1u << 19) | (1u << 20) | (1u << 23);
+            r.edx |= 0x0789F3FDu;
+        } else if (leaf == 0x80000001u) {
+            r.ecx |= (1u << 0) | (1u << 8);
+            r.edx |= (1u << 11) | (1u << 20) | (1u << 29);
+        }
+    }
+    switch (reg) {
+        case 0u: return r.eax;
+        case 1u: return r.ebx;
+        case 2u: return r.ecx;
+        case 3u: return r.edx;
+        default: return 0u;
+    }
+}
+
+uint64_t hal_read_cr8(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return g_p0_cr8;
+    return hal_read_cr8_raw();
+}
+
+void hal_write_cr8(uint64_t val) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        g_p0_cr8 = val & 0xFu;
+        g_p0_cr_writes += 1u;
+        return;
+    }
+    __asm__ volatile("mov %0, %%cr8" : : "r"(val) : "memory");
+}
+
+uint32_t hal_flex_in(uint16_t port, uint8_t width) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        if (port == 0x0408u) {
+            g_p0_pm_timer += 358u;
+            return g_p0_pm_timer & 0x00FFFFFFu;
+        }
+        return 0u;
+    }
+    switch (width) {
+        case 1u: return (uint32_t)hal_inb(port);
+        case 2u: return (uint32_t)hal_inw(port);
+        case 4u: return hal_inl(port);
+        default: return 0u;
+    }
+}
+
+void hal_flex_out(uint16_t port, uint32_t val, uint8_t width) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        (void)port; (void)val; (void)width;
+        return;
+    }
+    switch (width) {
+        case 1u: hal_outb(port, (uint8_t)val); break;
+        case 2u: hal_outw(port, (uint16_t)val); break;
+        case 4u: hal_outl(port, val); break;
+        default: break;
+    }
+}
+
+void hal_flex_lgdt(uint64_t addr) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        (void)addr;
+        return;
+    }
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return;
+    __asm__ volatile("lgdt (%0)" : : "r"(mapped) : "memory");
+}
+
+void hal_flex_lidt(uint64_t addr) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        (void)addr;
+        return;
+    }
+    int bz = 0;
+    uint64_t mapped = flex_translate_addr(addr, &bz);
+    if (bz || mapped < 0x1000ULL) return;
+    hal_asm_lidt((const void *)(uintptr_t)mapped);
+}
+
+void hal_flex_invlpg(uint64_t addr) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) {
+        (void)addr;
+        return;
+    }
+    if (addr < 0x1000ULL) return;
+    hal_invlpg(addr);
+}
+
+uint64_t hal_read_fs_base(void) {
+    return hal_rdmsr(0xC0000100u);
+}
+
+void hal_write_fs_base(uint64_t val) {
+    hal_wrmsr(0xC0000100u, val);
+}
+
+void hal_flex_swapgs(void) {
+    if (__builtin_expect(g_flex_phase0_sandbox != 0u, 0)) return;
+    __asm__ volatile("swapgs" : : : "memory");
+}
+
+uint64_t hal_flex_xgetbv(uint32_t idx) {
+    if ((hal_read_cr4() & (1ULL << 18)) == 0u) {
+        return 0u;
+    }
+    uint32_t lo = 0u, hi = 0u;
+    __asm__ volatile(
+        ".byte 0x0f, 0x01, 0xd0" /* xgetbv */
+        : "=a"(lo), "=d"(hi)
+        : "c"(idx)
+    );
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+
+uint64_t hal_flex_rdrand(void) {
+    HalCpuidResult r;
+    hal_cpuid(1u, 0u, &r);
+    if ((r.ecx & (1u << 30)) != 0u) {
+        uint64_t val = 0u;
+        uint8_t ok = 0u;
+        for (uint32_t retry = 0u; retry < 10u; retry++) {
+            __asm__ volatile(
+                ".byte 0x48, 0x0f, 0xc7, 0xf0\n\t" /* rdrand %rax */
+                "setc %1"
+                : "=a"(val), "=q"(ok)
+                :
+                : "cc"
+            );
+            if (ok != 0u) {
+                return val;
+            }
+        }
+    }
+    uint64_t z = hal_rdtsc() + 0x9E3779B97F4A7C15ULL;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+}
+
+void hal_flex_trap(uint64_t kind) {
+    uint64_t cnt = __atomic_add_fetch(&g_flex_trap_count, 1u, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_flex_last_trap_kind, kind, __ATOMIC_RELEASE);
+    hal_serial_write_cstr("NORTH: flex_trap kind 0x");
+    hal_serial_write_hex64(kind);
+    hal_serial_write_cstr(" count ");
+    hal_serial_write_dec64(cnt);
+    hal_serial_write_cstr("\n");
+}
+
+uint64_t hal_flex_get_trap_count(void) {
+    return __atomic_load_n(&g_flex_trap_count, __ATOMIC_ACQUIRE);
+}
+
+uint64_t hal_flex_get_last_trap_kind(void) {
+    return __atomic_load_n(&g_flex_last_trap_kind, __ATOMIC_ACQUIRE);
+}
+
+/* Lock-free SMP-safe nested guest stack pool for flex --fear-kernel MS-x64 ABI entry trampolines:
+ * 32 64 KiB frames (2 MiB total in .bss, 0 B on disk) with 128-byte shadow/arg headroom above sp
+ * so deep Phase-0 Win11 ntoskrnl call chains (KiInitializeBootStructures) have full stack headroom.
+ */
+#define FLEX_KSTACK_SLOTS 32u
+#define FLEX_KSTACK_STRIDE 65536u
+#define FLEX_KSTACK_HEADROOM 128u
+static uint8_t __attribute__((aligned(16))) g_flex_kstack_pool[FLEX_KSTACK_SLOTS * FLEX_KSTACK_STRIDE];
+static uint32_t g_flex_kstack_mask = 0u;
+
+uint64_t hal_flex_kstack_enter(void) {
+    uint32_t slot = FLEX_KSTACK_SLOTS - 1u;
+    uint32_t cur = __atomic_load_n(&g_flex_kstack_mask, __ATOMIC_RELAXED);
+    for (;;) {
+        uint32_t free_bits = ~cur;
+        if (free_bits == 0u) {
+            slot = FLEX_KSTACK_SLOTS - 1u;
+            break;
+        }
+        uint32_t cand = (uint32_t)__builtin_ctz(free_bits);
+        uint32_t next = cur | (1u << cand);
+        if (__atomic_compare_exchange_n(&g_flex_kstack_mask, &cur, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            slot = cand;
+            break;
+        }
+    }
+    uintptr_t top = (uintptr_t)&g_flex_kstack_pool[(slot + 1u) * FLEX_KSTACK_STRIDE - FLEX_KSTACK_HEADROOM];
+    return (uint64_t)(top & ~0xFULL);
+}
+
+void hal_flex_kstack_leave(uint64_t sp) {
+    uintptr_t base = (uintptr_t)g_flex_kstack_pool;
+    uintptr_t p = (uintptr_t)sp;
+    if (p >= base && p < base + (FLEX_KSTACK_SLOTS * FLEX_KSTACK_STRIDE)) {
+        uint32_t slot = (uint32_t)((p - base) / FLEX_KSTACK_STRIDE);
+        if (slot < FLEX_KSTACK_SLOTS) {
+            __atomic_fetch_and(&g_flex_kstack_mask, ~(1u << slot), __ATOMIC_RELEASE);
+        }
+    }
+}
+
+uint32_t hal_flex_kstack_mask_snapshot(void) {
+    return __atomic_load_n(&g_flex_kstack_mask, __ATOMIC_ACQUIRE);
+}
+
+static uint64_t hal_p0_read_cr_idx(uint32_t idx) {
+    switch (idx) {
+        case 0u: return hal_read_cr0();
+        case 2u: return hal_read_cr2();
+        case 3u: return hal_read_cr3();
+        case 4u: return hal_read_cr4();
+        case 8u: return hal_read_cr8();
+        default: return 0u;
+    }
+}
+
+static void hal_p0_write_cr_idx(uint32_t idx, uint64_t val) {
+    switch (idx) {
+        case 0u: hal_write_cr0(val); break;
+        case 3u: hal_write_cr3(val); break;
+        case 4u: hal_write_cr4(val); break;
+        case 8u: hal_write_cr8(val); break;
+        default: break;
+    }
+}
+
+void hal_flex_phase0_get_native_hooks(void *hooks_out) {
+    if (!hooks_out) return;
+    FlexNativeP0Hooks *h = (FlexNativeP0Hooks *)hooks_out;
+    h->rdmsr     = &hal_rdmsr;
+    h->wrmsr     = &hal_wrmsr;
+    h->read_cr   = &hal_p0_read_cr_idx;
+    h->write_cr  = &hal_p0_write_cr_idx;
+    h->cpuid_reg = &hal_flex_cpuid_reg;
+    h->cli       = &hal_cli;
+    h->sti       = &hal_sti;
+    h->port_in   = &hal_flex_in;
+    h->port_out  = &hal_flex_out;
+    h->lgdt      = &hal_flex_lgdt;
+    h->lidt      = &hal_flex_lidt;
+    h->invlpg    = &hal_flex_invlpg;
+    h->swapgs    = &hal_flex_swapgs;
 }

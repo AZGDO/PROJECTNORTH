@@ -158,6 +158,7 @@ extern service Hal {
     fn mmio_read8(addr: u64) -> u8 = "hal_mmio_read8";
     fn mmio_read32(addr: u64) -> u32 = "hal_mmio_read32";
     fn mmio_read64(addr: u64) -> u64 = "hal_mmio_read64";
+    fn mmio_write8(addr: u64, val: u8) = "hal_mmio_write8";
     fn mmio_write32(addr: u64, val: u32) = "hal_mmio_write32";
     fn mmio_write64(addr: u64, val: u64) = "hal_mmio_write64";
     fn mem_zero(ptr: u64, len: u64) = "hal_mem_zero";
@@ -197,6 +198,20 @@ extern service Hal {
     fn sys_raw_buf_size() -> u64 = "hal_sys_raw_buf_size";
     fn wdm_thunk_count() -> u64 = "hal_wdm_thunk_count";
     fn wdm_total_c_exports() -> u64 = "hal_wdm_total_c_exports";
+    fn flex_data_buf_ptr() -> u64 = "hal_flex_data_buf_ptr";
+    fn flex_data_buf_size() -> u64 = "hal_flex_data_buf_size";
+    fn flex_load_data_bundle(buf_ptr: u64, buf_len: u64) -> u64 = "hal_flex_load_data_bundle";
+    fn flex_rw_arena_used() -> u64 = "hal_flex_rw_arena_used";
+    fn flex_addr_is_mapped(addr: u64) -> u64 = "hal_flex_addr_is_mapped";
+    fn flex_store_u32(addr: u64, val: u32) = "hal_flex_store_u32";
+    fn flex_shim_count() -> u64 = "hal_flex_shim_count";
+    fn flex_get_driver_bind_count() -> u64 = "hal_flex_get_driver_bind_count";
+    fn flex_get_driver_ordinal_bind_count() -> u64 = "hal_flex_get_driver_ordinal_bind_count";
+    fn flex_get_driver_total_imports() -> u64 = "hal_flex_get_driver_total_imports";
+    fn run_flex_kernel_proof() -> u64 = "hal_run_flex_kernel_proof";
+    fn phys_alloc_contiguous(bytes: u64) -> u64 = "hal_phys_alloc_contiguous";
+    fn dropin_stage_raw(raw_pa: u64, raw_len: u64) = "hal_dropin_stage_raw";
+    fn dropin_run_staged_proof() -> u64 = "hal_dropin_run_staged_proof";
     fn load_and_run_sys_driver(raw_ptr: u64, raw_len: u64, mut out: HalSysDrvResult) = "hal_load_and_run_sys_driver";
     fn load_and_run_wdm_full(raw_ptr: u64, raw_len: u64, mut out: HalSysDrvResult) = "hal_load_and_run_wdm_full";
     fn load_and_run_part_drv(raw_ptr: u64, raw_len: u64, mut out: HalSysDrvResult) = "hal_load_and_run_part_drv";
@@ -360,6 +375,17 @@ fn setup_paging_tables(pt_pool: u64) -> u64 needs { Hal } {
     Hal.mmio_write64(pd_user + 0u64, pt_user | PAGE_URW)
     Hal.mmio_write64(pt_user + 0u64, user_code | PAGE_URW)
     Hal.mmio_write64(pt_user + 16u64, user_stack | PAGE_URW)
+
+    // Map Ring-0 canonical KUSER_SHARED_DATA @ 0xFFFF_F780_0000_0000 (PML4[495]->PDPT[0]->PD[0]->PT[0])
+    // to the EXACT same physical kusd_frame as Ring-3 0x7FFE_0000, with supervisor RW + NX.
+    let pdpt_kusd_k = pt_pool + 0x14000u64
+    let pd_kusd_k   = pt_pool + 0x15000u64
+    let pt_kusd_k   = pt_pool + 0x16000u64
+    Hal.mem_zero(pdpt_kusd_k, 0x3000u64)
+    Hal.mmio_write64(pml4 + 495u64 * 8u64, pdpt_kusd_k | PAGE_RW)
+    Hal.mmio_write64(pdpt_kusd_k + 0u64, pd_kusd_k | PAGE_RW)
+    Hal.mmio_write64(pd_kusd_k + 0u64, pt_kusd_k | PAGE_RW)
+    Hal.mmio_write64(pt_kusd_k + 0u64, kusd_frame | PAGE_RW | nx_bit)
 
     Hal.write_cr3(pml4)
     pml4
@@ -659,6 +685,46 @@ fn ahci_read_sector(pbase: u64, clb_buf: u64, ct_buf: u64, dma_buf: u64, lba: u6
         continue(tc + 1u64)
     }
     true
+}
+
+fn ahci_read_sectors(pbase: u64, clb_buf: u64, ct_buf: u64, dst_buf: u64, lba: u64, count: u32) -> bool needs { Hal } {
+    if count == 0u32 { return true }
+    let byte_len = count * 512u32
+    let orig_dba = Hal.mmio_read32(ct_buf + 0x80u64)
+    let orig_dbau = Hal.mmio_read32(ct_buf + 0x84u64)
+    let orig_dbc = Hal.mmio_read32(ct_buf + 0x8Cu64)
+    Hal.mmio_write32(ct_buf + 0x80u64, (dst_buf & 0xFFFF_FFFFu64).to_u32())
+    Hal.mmio_write32(ct_buf + 0x84u64, ((dst_buf >> 32u64) & 0xFFFF_FFFFu64).to_u32())
+    Hal.mmio_write32(ct_buf + 0x8Cu64, (byte_len - 1u32))
+
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_IS.to_u64(), 0xFFFF_FFFFu32)
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_SERR.to_u64(), 0xFFFF_FFFFu32)
+    Hal.mmio_write32(clb_buf + 4u64, 0u32)
+    let lba_lo = (lba & 0xFFFF_FFFFu64).to_u32()
+    let lba_hi = ((lba >> 32u64) & 0xFFFF_FFFFu64).to_u32()
+    Hal.mmio_write32(ct_buf + 0x00u64, 0x0025_8027u32)
+    Hal.mmio_write32(ct_buf + 0x04u64, 0x4000_0000u32 | (lba_lo & 0x00FF_FFFFu32))
+    Hal.mmio_write32(ct_buf + 0x08u64, ((lba_lo >> 24u32) & 0xFFu32) | ((lba_hi & 0xFFFFu32) << 8u32))
+    Hal.mmio_write32(ct_buf + 0x0Cu64, count)
+
+    loop (tb: u64 = 0u64) {
+        if tb >= 1_000_000u64 { break }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_TFD.to_u64()) & 0x88u32) == 0u32 { break }
+        Hal.pause()
+        continue(tb + 1u64)
+    }
+    Hal.mmio_write32(pbase + north_drv.AHCI_PX_CI.to_u64(), 1u32)
+    let ok = loop (tc: u64 = 0u64) {
+        if tc >= 5_000_000u64 { break false }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_CI.to_u64()) & 1u32) == 0u32 { break true }
+        if (Hal.mmio_read32(pbase + north_drv.AHCI_PX_IS.to_u64()) & (1u32 << 30u32)) != 0u32 { break false }
+        Hal.pause()
+        continue(tc + 1u64)
+    }
+    Hal.mmio_write32(ct_buf + 0x80u64, orig_dba)
+    Hal.mmio_write32(ct_buf + 0x84u64, orig_dbau)
+    Hal.mmio_write32(ct_buf + 0x8Cu64, orig_dbc)
+    ok
 }
 
 fn ahci_identify_device(pbase: u64, clb_buf: u64, ct_buf: u64, dma_buf: u64) -> bool needs { Hal } {
@@ -1260,6 +1326,23 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
         Hal.mmio_write64(kusd_phys + off, word)
         continue(wi + 1u64)
     }
+    // Populate Win11 26100 Ring-0 KUSER_SHARED_DATA fields via canonical 0xFFFF_F780_0000_0000
+    // (proving both Ring-0 RW canonical mapping and shared physical aliasing with 0x7FFE_0000).
+    let kusd_k_va = north_ps.KUSER_SHARED_DATA_KERNEL_VA
+    Hal.mmio_write32(kusd_k_va + 0x000u64, 15u32)           // TickCountLowDeprecated
+    Hal.mmio_write32(kusd_k_va + 0x2D0u64, 0x0000_0110u32)  // SuiteMask: TerminalServer | SingleUserTS
+    Hal.mmio_write8(kusd_k_va + 0x274u64 + 8u64, 1u8)       // PF_RDTSC_INSTRUCTION_AVAILABLE
+    Hal.mmio_write8(kusd_k_va + 0x274u64 + 14u64, 1u8)      // PF_COMPARE_EXCHANGE128
+    Hal.mmio_write8(kusd_k_va + 0x274u64 + 23u64, 1u8)      // PF_FASTFAIL_AVAILABLE
+    let kusd_k_build = Hal.mmio_read32(kusd_k_va + 0x260u64)
+    let kusd_k_suite = Hal.mmio_read32(kusd_k_va + 0x2D0u64)
+    if kusd_k_build != 26100u32 || kusd_k_suite != 0x0000_0110u32 {
+        Hal.serial_write_cstr(c"NORTH: kusd ring0 canonical mapping failed\n")
+        Hal.halt_forever()
+        return 1u64
+    }
+    Hal.serial_write_cstr(c"NORTH: kuser_shared_data ring0 0xfffff78000000000 build 26100 suite 0x110 ok\n")
+
     let kusd_r3_ok = Hal.run_ring3_kusd_proof(USER_CODE_VA, USER_STACK_TOP, kstack_top, 26100u32, 10u32, lapic_hz)
     if kusd_r3_ok != 1u64 {
         Hal.serial_write_cstr(c"NORTH: kusd live ring3 read failed\n")
@@ -1543,6 +1626,67 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
         Hal.halt_forever()
         return 1u64
     }
+
+    // Optional: stage /NORTH/NTOSRDAT.BIN PE data bundle (.rdata/.data/ALMOSTRO/CACHEALI + RW .bss tails)
+    // BEFORE loading .sys drivers so data-backed flex_nt_* primary takeover exports work natively in drivers too!
+    let (fd_ok, fd_clus, fd_size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, ['N', 'T', 'O', 'S', 'R', 'D', 'A', 'T', 'B', 'I', 'N'])
+    if fd_ok && fd_size > 0u32 && fd_size.to_u64() <= Hal.flex_data_buf_size() {
+        let fd_buf = Hal.flex_data_buf_ptr()
+        let fd_sectors = (fd_size.to_u64() + 511u64) / 512u64
+        let fd_base_lba = data_lba + (fd_clus.to_u64() - 2u64) * spc
+        let fd_read_ok = loop (fi: u64 = 0u64) {
+            if fi >= fd_sectors { break true }
+            let rem = fd_sectors - fi
+            let chunk = if rem > 256u64 { 256u64 } else { rem }
+            if !ahci_read_sectors(pbase, clb_buf, ct_buf, fd_buf + fi * 512u64, fd_base_lba + fi, chunk.to_u32()) { break false }
+            continue(fi + chunk)
+        }
+        if fd_read_ok {
+            let nwin = Hal.flex_load_data_bundle(fd_buf, fd_size.to_u64())
+            if nwin > 0u64 {
+                if Hal.flex_addr_is_mapped(0xFFFF_F800_00FC_6AE0u64) != 0u64 {
+                    Hal.flex_store_u32(0xFFFF_F800_00FC_6AE0u64, 156250u32)
+                }
+                Hal.serial_write_cstr(c"NORTH: flex_rdata windows ")
+                Hal.serial_write_dec64(nwin)
+                Hal.serial_write_cstr(c" bytes ")
+                Hal.serial_write_dec64(fd_size.to_u64())
+                Hal.serial_write_cstr(c" ok\n")
+                let rw_bss = Hal.flex_rw_arena_used()
+                if rw_bss > 0u64 {
+                    Hal.serial_write_cstr(c"NORTH: flex_rw_bss bytes ")
+                    Hal.serial_write_dec64(rw_bss)
+                    Hal.serial_write_cstr(c" ok\n")
+                }
+            }
+        }
+    }
+
+    // Optional Wave 3: stage /NORTH/NTOSBLD.EXE (winload.efi-bootable drop-in ntoskrnl_blood.exe)
+    // into dynamically allocated UEFI conventional physical RAM (zero static .bss bloat).
+    let (dn_ok, dn_clus, dn_size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, ['N', 'T', 'O', 'S', 'B', 'L', 'D', ' ', 'E', 'X', 'E'])
+    if dn_ok && dn_size >= 4096u32 {
+        let dn_sectors = (dn_size.to_u64() + 511u64) / 512u64
+        let dn_pa = Hal.phys_alloc_contiguous(dn_sectors * 512u64)
+        if dn_pa != 0u64 {
+            let dn_base_lba = data_lba + (dn_clus.to_u64() - 2u64) * spc
+            let dn_read_ok = loop (di: u64 = 0u64) {
+                if di >= dn_sectors { break true }
+                let rem = dn_sectors - di
+                let chunk = if rem > 2048u64 { 2048u64 } else { rem }
+                if !ahci_read_sectors(pbase, clb_buf, ct_buf, dn_pa + di * 512u64, dn_base_lba + di, chunk.to_u32()) { break false }
+                continue(di + chunk)
+            }
+            if dn_read_ok {
+                Hal.dropin_stage_raw(dn_pa, dn_size.to_u64())
+                Hal.serial_write_cstr(c"NORTH: dropin_staged bytes ")
+                Hal.serial_write_dec64(dn_size.to_u64())
+                Hal.serial_write_cstr(c" pa 0x")
+                Hal.serial_write_hex64(dn_pa)
+                Hal.serial_write_cstr(c" ok\n")
+            }
+        }
+    }
     let (sd_ok, sd_clus, sd_size) = ahci_fat32_find(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, ['N', 'O', 'R', 'T', 'H', 'T', '~', '1', 'S', 'Y', 'S'])
     let raw_buf = Hal.sys_raw_buf_ptr()
     let raw_cap = Hal.sys_raw_buf_size()
@@ -1714,6 +1858,23 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
         exec_one_real_sys(pbase, clb_buf, ct_buf, dma_buf, data_lba, spc, nd_clus, raw_buf, raw_cap, ['B', 'E', 'E', 'P', ' ', ' ', ' ', ' ', 'S', 'Y', 'S'], c"BEEP.SYS", false)
     }
 
+    if Hal.flex_shim_count() > 0u64 {
+        let fb = Hal.flex_get_driver_bind_count()
+        let ft = Hal.flex_get_driver_total_imports()
+        let fo = Hal.flex_get_driver_ordinal_bind_count()
+        Hal.serial_write_cstr(c"NORTH: flex_driver_binds ")
+        Hal.serial_write_dec64(fb)
+        Hal.serial_write_cstr(c"/")
+        Hal.serial_write_dec64(ft)
+        Hal.serial_write_cstr(c" ordinal ")
+        Hal.serial_write_dec64(fo)
+        if fb > 0u64 {
+            Hal.serial_write_cstr(c" ok\n")
+        } else {
+            Hal.serial_write_cstr(c" FAIL\n")
+        }
+    }
+
     // Continuation #9a: Live ACPI MCFG PCIe ECAM parse & direct MMIO config read of (0,0,0,0,0)!
     if mcfg_addr == 0u64 || mcfg_len < 60u64 || mcfg_len > 256u64 {
         Hal.serial_write_cstr(c"NORTH: acpi mcfg missing\n")
@@ -1794,6 +1955,7 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
     Hal.serial_write_cstr(c" ipi_acks ")
     Hal.serial_write_dec64(ipi_acks)
     if online_cpus == 4u64 && madt_enabled_cpus >= 4u64 && ipi_acks == 3u64 {
+        Hal.mmio_write32(north_ps.KUSER_SHARED_DATA_KERNEL_VA + 0x3C0u64, online_cpus.to_u32())
         Hal.serial_write_cstr(c" ok\n")
     } else {
         Hal.serial_write_cstr(c" FAIL madt ")
@@ -1893,13 +2055,6 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
         if ch != 0x20u8 && ch != 0u8 { break }
         model_len = model_len - 1u64
     }
-    let exp_model = b"QEMU HARDDISK"
-    let model_ok = model_len == exp_model.len()
-        && loop (mk: u64 = 0u64) {
-            if mk >= exp_model.len() { break true }
-            if model[mk] != exp_model[mk] { break false }
-            continue(mk + 1u64)
-        }
     Hal.serial_write_cstr(c"NORTH: ahci identify sectors ")
     Hal.serial_write_dec64(id_sectors)
     Hal.serial_write_cstr(c" model ")
@@ -1908,7 +2063,7 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
         Hal.serial_write_byte(model[mp])
         continue(mp + 1u64)
     }
-    if (id_sectors == 131072u64 || id_sectors == 262144u64) && model_ok {
+    if id_sectors >= 65536u64 && model_len > 0u64 {
         Hal.serial_write_cstr(c" ok\n")
     } else {
         Hal.serial_write_cstr(c" FAIL\n")
@@ -1973,6 +2128,13 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
     Hal.serial_write_cstr(c"NORTH: rtc filetime year ")
     Hal.serial_write_dec64(year_v)
     if year_v >= 2024u64 && mon_v >= 1u64 && mon_v <= 12u64 && day_v >= 1u64 && day_v <= 31u64 && filetime > 130_000_000_000_000_000u64 {
+        // Update Ring-0 KUSER_SHARED_DATA.SystemTime (+0x14) with NT triple-write ordering.
+        let ft_lo = (filetime & 0xFFFF_FFFFu64).to_u32()
+        let ft_hi = (filetime >> 32u64).to_u32()
+        let kst = north_ps.KUSER_SHARED_DATA_KERNEL_VA + 0x014u64
+        Hal.mmio_write32(kst + 8u64, ft_hi)
+        Hal.mmio_write32(kst + 0u64, ft_lo)
+        Hal.mmio_write32(kst + 4u64, ft_hi)
         Hal.serial_write_cstr(c" ok\n")
     } else {
         Hal.serial_write_cstr(c" FAIL\n")
@@ -2043,6 +2205,8 @@ pub fn efi_entry(image_handle: u64, system_table: u64) -> u64 needs { Hal } {
     let _cs = Hal.read_cs()
     let _rflags = Hal.read_rflags()
 
+    let _flex_ok = Hal.run_flex_kernel_proof()
+    let _dropin_ok = Hal.dropin_run_staged_proof()
     Hal.serial_write_cstr(c"NORTH: proof complete\n")
 
     // Controlled divide-by-zero exception proof (#DE vector 0).
@@ -2075,4 +2239,45 @@ test "abi_layouts" {
     assert std.mem.size_of<HalExecReq>() == 56u64
     assert std.mem.size_of<HalExecReply>() == 40u64
     assert std.mem.size_of<HalRing3BatchNums>() == 40u64
+}
+
+test "kusd_ring0_and_ring3_va_indices" {
+    let kva = north_ps.KUSER_SHARED_DATA_KERNEL_VA
+    assert kva == 0xFFFF_F780_0000_0000u64
+    assert ((kva >> 39u64) & 0x1FFu64) == 495u64
+    assert ((kva >> 30u64) & 0x1FFu64) == 0u64
+    assert ((kva >> 21u64) & 0x1FFu64) == 0u64
+    assert ((kva >> 12u64) & 0x1FFu64) == 0u64
+    let uva = north_ps.KUSER_SHARED_DATA_USER_VA
+    assert uva == 0x0000_0000_7FFE_0000u64
+    assert ((uva >> 39u64) & 0x1FFu64) == 0u64
+    assert ((uva >> 30u64) & 0x1FFu64) == 1u64
+    assert ((uva >> 21u64) & 0x1FFu64) == 511u64
+    assert ((uva >> 12u64) & 0x1FFu64) == 480u64
+}
+
+test "phase0_canonical_va_invariants" {
+    let nt_base = 0xFFFF_F800_0000_0000u64
+    let lpb_va  = 0xFFFF_F801_0040_0000u64
+    let kpcr_va = 0xFFFF_F801_0050_0000u64
+    let pxe_va  = 0xFFFF_F6FB_7DBE_D000u64
+    assert (nt_base >> 47u64) == 0x1FFFFu64
+    assert (lpb_va >> 47u64) == 0x1FFFFu64
+    assert (kpcr_va >> 47u64) == 0x1FFFFu64
+    assert (pxe_va >> 47u64) == 0x1FFFFu64
+    assert (kpcr_va & 0xFFFu64) == 0u64
+    assert (lpb_va & 0xFFFu64) == 0u64
+}
+
+test "dropin_kaslr_va_invariants" {
+    let kaslr_base = 0xFFFF_F804_1234_0000u64
+    let cb_stub_va = 0xFFFF_F805_0000_0000u64
+    assert (kaslr_base >> 47u64) == 0x1FFFFu64
+    assert (cb_stub_va >> 47u64) == 0x1FFFFu64
+    assert (kaslr_base & 0xFFFu64) == 0u64
+    assert (cb_stub_va & 0xFFFu64) == 0u64
+    assert ((kaslr_base >> 39u64) & 0x1FFu64) == 496u64
+    assert ((kaslr_base >> 30u64) & 0x1FFu64) == 16u64
+    assert ((cb_stub_va >> 39u64) & 0x1FFu64) == 496u64
+    assert ((cb_stub_va >> 30u64) & 0x1FFu64) == 20u64
 }

@@ -4,26 +4,44 @@
 from __future__ import annotations
 
 import argparse
+import array
+import os
 import pathlib
+import platform
+import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
 import time
+
+import north_toolchain
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEFAULT_EFI = ROOT / "blood" / "build" / "BOOTX64.EFI"
 DEFAULT_SYS = ROOT / "blood" / "build" / "north_test_drv.sys"
 DEFAULT_WDM_FULL = ROOT / "blood" / "build" / "north_wdm_full.sys"
 DEFAULT_PART_DRV = ROOT / "blood" / "build" / "north_part_drv.sys"
+DEFAULT_FLEX_RDATA = ROOT / "blood" / "build" / "flex_ntoskrnl" / "NTOSRDAT.BIN"
 DEFAULT_IMG = ROOT / "blood" / "build" / "esp.img"
 DEFAULT_VARS = ROOT / "blood" / "build" / "OVMF_VARS.fd"
 DEFAULT_SERIAL = ROOT / "blood" / "build" / "serial.log"
 
-QEMU_EXE = pathlib.Path(r"C:\Program Files\qemu\qemu-system-x86_64.exe")
-OVMF_CODE = pathlib.Path(r"C:\Program Files\qemu\share\edk2-x86_64-code.fd")
-OVMF_VARS_TEMPLATE = pathlib.Path(r"C:\Program Files\qemu\share\edk2-i386-vars.fd")
-FLEX_EXE = pathlib.Path(r"C:\Users\Admin\AppData\Local\Programs\flex\bin\flex.exe")
+UF_COMPRESSED = getattr(stat, "UF_COMPRESSED", 0x20)
+
+FLEX_KERNEL_RE = re.compile(
+    r"NORTH:\s+flex_kernel\s+exports\s+(\d+)(?:\s+ordinals\s+(\d+))?\s+live_calls\s+(\d+)/(\d+)\s+traps\s+(\d+)\s+ok\s*$"
+)
+FLEX_PE_INTROSPECT_RE = re.compile(
+    r"NORTH:\s+flex_pe_introspect\b.*\blookup_rf\s+(\d+)/(\d+)\s+traps\s+(\d+)\s+ok\s*$"
+)
+FLEX_PHASE0_BOOT_RE = re.compile(
+    r"NORTH:\s+flex_phase0_boot\s+KiInitializeBootStructures\s+0\b.*\btraps\s+(\d+)\s+ok\s*$"
+)
+DROPIN_NTOSKRNL_RE = re.compile(
+    r"NORTH:\s+dropin_ntoskrnl\s+kaslr\s+0x([0-9a-fA-F]+)\s+relocs\s+(\d+)\s+blood_funcs\s+(\d+)\s+checks\s+(\d+)/(\d+)\s+traps\s+(\d+)\s+ok\s*$"
+)
 
 STUB_MARKERS = [
     "NORTH boot proof 0.1",
@@ -88,7 +106,7 @@ FULL_MARKERS = [
     "NORTH: seh virtual_unwind 3frames ok",
     "NORTH: live wdm_full DriverEntry 0 info 0xbeef unload_del 1 ok",
     "NORTH: wdm_thunks compiled 28 ok",
-    "NORTH: wdm_c_exports 1356 ok",
+    "NORTH: wdm_c_exports 1629 ok",
     "NORTH: live part_drv DriverEntry 0 info 0xcafe unload_del 1 ok",
     "NORTH: acpi mcfg ecam 0x",
     "NORTH: smp ap online cpus 4 bsp 0 ipi_acks 3 ok",
@@ -152,21 +170,31 @@ def _lfn_entries(long_name: str, name83: bytes) -> bytes:
 def build_fat32_esp(
     efi_bytes: bytes,
     out_path: pathlib.Path,
-    size_mib: int = 64,
+    size_mib: int = 0,
     sys_bytes: bytes | None = None,
     wdm_full_bytes: bytes | None = None,
     part_drv_bytes: bytes | None = None,
     extra_north_files: list[tuple[bytes, bytes]] | None = None,
-) -> None:
+) -> int:
     """Create a valid MBR + FAT32 EFI System Partition image containing \\EFI\\BOOT\\BOOTX64.EFI
-    and optionally \\NORTH\\{NORTH_TEST_DRV,NORTH_WDM_FULL,NORTH_PART_DRV}.SYS."""
+    and optionally \\NORTH\\{NORTH_TEST_DRV,NORTH_WDM_FULL,NORTH_PART_DRV}.SYS.
+    Returns the effective image size in MiB."""
+    t_esp = time.perf_counter()
     extra_list = extra_north_files or []
-    # Auto-bump cluster size to 1024 B (32 dir entries) when /NORTH exceeds 16 entries.
-    sec_per_clus = 1
+    payload_bytes = (
+        len(efi_bytes)
+        + (len(sys_bytes) if sys_bytes is not None else 0)
+        + (len(wdm_full_bytes) if wdm_full_bytes is not None else 0)
+        + (len(part_drv_bytes) if part_drv_bytes is not None else 0)
+        + sum(len(data) for _, data in extra_list)
+    )
+    # Auto-size ESP to fit payloads + FAT overhead (rounded to 64 MiB increments, min 64 MiB).
+    min_mib = max(64, (((payload_bytes // (1024 * 1024)) + 20 + 63) // 64) * 64)
     if len(extra_list) > 5:
-        sec_per_clus = 2
-        if size_mib < 128:
-            size_mib = 128
+        min_mib = max(min_mib, 128)
+    size_mib = max(size_mib, min_mib) if size_mib > 0 else min_mib
+    # Use 1024 B clusters (32 dir entries) when /NORTH has >5 extras or ESP >= 128 MiB.
+    sec_per_clus = 2 if (len(extra_list) > 5 or size_mib >= 128) else 1
     sector_size = 512
     total_disk_sectors = (size_mib * 1024 * 1024) // sector_size
     part_lba = 2048
@@ -287,10 +315,22 @@ def build_fat32_esp(
     img[part_off + sector_size : part_off + 2 * sector_size] = fsinfo
     img[part_off + 7 * sector_size : part_off + 8 * sector_size] = fsinfo
 
-    # 4. FAT tables.
+    # 4. FAT tables (vectorized chain writes for <250ms 192-256 MiB ESP packing).
     fat = bytearray(fat_sz * sector_size)
     def set_fat(clus: int, val: int) -> None:
         struct.pack_into("<I", fat, clus * 4, val & 0x0FFFFFFF)
+
+    def set_fat_chain(first_c: int, nclus: int) -> None:
+        if nclus <= 0:
+            return
+        if nclus > 1:
+            chain = array.array("I", range(first_c + 1, first_c + nclus))
+            if sys.byteorder != "little":
+                chain.byteswap()
+            raw_chain = chain.tobytes()
+            off = first_c * 4
+            fat[off : off + len(raw_chain)] = raw_chain
+        struct.pack_into("<I", fat, (first_c + nclus - 1) * 4, 0x0FFFFFFF)
 
     set_fat(0, 0x0FFFFFF8)
     set_fat(1, 0x0FFFFFFF)
@@ -298,22 +338,12 @@ def build_fat32_esp(
     set_fat(3, 0x0FFFFFFF)  # /EFI
     set_fat(4, 0x0FFFFFFF)  # /NORTH
     set_fat(5, 0x0FFFFFFF)  # /EFI/BOOT
-    for i in range(efi_clusters):
-        c = efi_first_cluster + i
-        set_fat(c, c + 1 if i + 1 < efi_clusters else 0x0FFFFFFF)
-    for i in range(sys_clusters):
-        c = sys_first_cluster + i
-        set_fat(c, c + 1 if i + 1 < sys_clusters else 0x0FFFFFFF)
-    for i in range(wdm_full_clusters):
-        c = wdm_full_first_cluster + i
-        set_fat(c, c + 1 if i + 1 < wdm_full_clusters else 0x0FFFFFFF)
-    for i in range(part_drv_clusters):
-        c = part_drv_first_cluster + i
-        set_fat(c, c + 1 if i + 1 < part_drv_clusters else 0x0FFFFFFF)
+    set_fat_chain(efi_first_cluster, efi_clusters)
+    set_fat_chain(sys_first_cluster, sys_clusters)
+    set_fat_chain(wdm_full_first_cluster, wdm_full_clusters)
+    set_fat_chain(part_drv_first_cluster, part_drv_clusters)
     for _, _, first_c, nclus in extra_allocs:
-        for i in range(nclus):
-            c = first_c + i
-            set_fat(c, c + 1 if i + 1 < nclus else 0x0FFFFFFF)
+        set_fat_chain(first_c, nclus)
 
     fat0_off = part_off + reserved_sectors * sector_size
     for f in range(num_fats):
@@ -386,43 +416,134 @@ def build_fat32_esp(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(img)
+    esp_ms = (time.perf_counter() - t_esp) * 1000.0
     sys_msg = f", NORTH_TEST_DRV.SYS {len(sys_bytes)} bytes" if sys_bytes is not None else ""
     wdm_msg = f", NORTH_WDM_FULL.SYS {len(wdm_full_bytes)} bytes" if wdm_full_bytes is not None else ""
     part_msg = f", NORTH_PART_DRV.SYS {len(part_drv_bytes)} bytes" if part_drv_bytes is not None else ""
-    print(f"ESP: {out_path} ({len(img)} bytes, {cluster_count} FAT32 clusters, BOOTX64.EFI {len(efi_bytes)} bytes{sys_msg}{wdm_msg}{part_msg})")
+    print(f"ESP: {out_path} ({len(img)} bytes, {size_mib} MiB, {cluster_count} FAT32 clusters, BOOTX64.EFI {len(efi_bytes)} bytes{sys_msg}{wdm_msg}{part_msg}) in {esp_ms:.0f} ms")
+    return size_mib
+
+
+def prepare_ovmf_code(ovmf_code: pathlib.Path, cache_dir: pathlib.Path) -> pathlib.Path:
+    """Return a QEMU-safe OVMF_CODE path.
+
+    On macOS, Homebrew bottles often store edk2-x86_64-code.fd with APFS
+    UF_COMPRESSED (0x20). QEMU 11's raw-posix SEEK_DATA/SEEK_HOLE path reads
+    compressed readonly pflash files as all zeros at 0xfffffff0, hanging before
+    SEC with 0 serial bytes. Materializing an uncompressed copy avoids it.
+    """
+    try:
+        st = os.stat(ovmf_code)
+    except OSError:
+        return ovmf_code
+    if (getattr(st, "st_flags", 0) & UF_COMPRESSED) == 0:
+        return ovmf_code
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cached = cache_dir / ovmf_code.name
+    if cached.is_file():
+        try:
+            cst = os.stat(cached)
+            if cst.st_size == st.st_size and (getattr(cst, "st_flags", 0) & UF_COMPRESSED) == 0:
+                return cached
+        except OSError:
+            pass
+    tmp = cache_dir / f".{ovmf_code.name}.{os.getpid()}.tmp"
+    # Read/write raw bytes so macOS creates a normal uncompressed file (no APFS clone).
+    tmp.write_bytes(ovmf_code.read_bytes())
+    tmp.replace(cached)
+    return cached
+
+
+def _find_test_sys(name: str, explicit_dir: pathlib.Path | None, efi_path: pathlib.Path) -> pathlib.Path | None:
+    candidates: list[pathlib.Path] = []
+    if explicit_dir is not None:
+        candidates.append(explicit_dir / name)
+    candidates.extend([
+        ROOT / "blood" / "build" / name,
+        efi_path.parent / name,
+        pathlib.Path(__file__).resolve().parent / name,
+    ])
+    for p in candidates:
+        if p.is_file():
+            return p
+    return None
 
 
 def main() -> int:
+    default_accel = north_toolchain.default_qemu_accel()
+    default_timeout = 180 if default_accel == "tcg" else 30
+    default_win_drv = pathlib.Path(r"C:\Windows\System32\drivers") if platform.system().lower() == "windows" else None
+
     parser = argparse.ArgumentParser(description="Boot PROJECTNORTH Blood BOOTX64.EFI in QEMU/OVMF")
     parser.add_argument("--efi", type=pathlib.Path, default=DEFAULT_EFI)
     parser.add_argument("--img", type=pathlib.Path, default=DEFAULT_IMG)
     parser.add_argument("--serial", type=pathlib.Path, default=DEFAULT_SERIAL)
     parser.add_argument("--vars", type=pathlib.Path, default=DEFAULT_VARS)
     parser.add_argument("--mode", choices=["stub", "full"], default="stub")
-    parser.add_argument("--timeout", type=int, default=30)
-    parser.add_argument("--accel", choices=["whpx", "tcg"], default="whpx")
+    parser.add_argument("--timeout", type=int, default=default_timeout)
+    parser.add_argument("--accel", choices=["whpx", "kvm", "tcg"], default=default_accel)
+    parser.add_argument("--mem", default=None, help="QEMU RAM size (default 128M, auto-bumped to 512M when BOOTX64.EFI > 32 MiB)")
+    parser.add_argument("--esp-mib", type=int, default=0, help="FAT32 ESP image size in MiB (0 = auto-size based on payload)")
+    parser.add_argument("--test-sys-dir", type=pathlib.Path, default=None, help="Directory containing synthetic test .sys drivers (north_test_drv.sys, north_wdm_full.sys, north_part_drv.sys)")
+    parser.add_argument("--win-drivers-dir", type=pathlib.Path, default=default_win_drv, help="Directory containing Windows .sys drivers for --check-real-sys / --exec-real-sys")
     parser.add_argument("--flex-check", action="store_true")
     parser.add_argument("--check-real-sys", action="store_true", help="Temporarily copy local Windows 11 .sys drivers into gitignored esp.img for live PE32+ import-resolution proof")
     parser.add_argument("--exec-real-sys", action="store_true", help="Temporarily copy local volume.sys & beep.sys + EXECREAL.FLG into gitignored esp.img for live DriverEntry execution proof")
+    parser.add_argument("--expect-flex-kernel", action="store_true", help="Assert live Ring-0 flex --kernel serial marker (exports [+ ordinals] + live_calls + traps 0 ok)")
+    parser.add_argument("--expect-phase0-boot", action="store_true", help="Assert live Ring-0 Win11 PE self-introspection and KiInitializeBootStructures Phase-0 boot markers (traps 0 ok)")
+    parser.add_argument("--expect-dropin-ntoskrnl", action="store_true", help="Assert live KASLR drop-in ntoskrnl_blood.exe Ring-0 execution marker (dropin_ntoskrnl ... traps 0 ok)")
+    parser.add_argument("--min-flex-exports", type=int, default=0, help="Minimum flex_kernel exports count required with --expect-flex-kernel")
+    parser.add_argument("--min-flex-ordinals", type=int, default=0, help="Minimum flex_kernel ordinals count required with --expect-flex-kernel")
+    parser.add_argument("--flex-rdata", type=pathlib.Path, default=None, help="Optional NTOSRDAT.BIN PE data bundle to stage into /NORTH/NTOSRDAT.BIN")
+    parser.add_argument("--dropin-ntoskrnl", type=pathlib.Path, default=None, help="Optional drop-in PE32+ ntoskrnl_blood.exe to stage into /NORTH/NTOSBLD.EXE")
     parser.add_argument("--debugcon", type=pathlib.Path, default=None)
+    parser.add_argument("--remote-kvm", nargs="?", const="vellum-ubuntu", default=None, help="Delegate fast compressed upload + KVM boot to a remote Linux KVM host (default: vellum-ubuntu)")
     args = parser.parse_args()
+
+    if args.remote_kvm is not None:
+        import kvm_remote
+
+        return kvm_remote.run_remote_kvm(
+            host=args.remote_kvm,
+            efi_path=args.efi,
+            flex_rdata=args.flex_rdata,
+            dropin_ntoskrnl=args.dropin_ntoskrnl,
+            mode=args.mode,
+            mem=args.mem or "512M",
+            esp_mib=args.esp_mib,
+            timeout=args.timeout if args.timeout != 180 else 30,
+            expect_flex_kernel=args.expect_flex_kernel,
+            expect_phase0_boot=args.expect_phase0_boot,
+            expect_dropin_ntoskrnl=args.expect_dropin_ntoskrnl,
+            min_flex_exports=args.min_flex_exports,
+            min_flex_ordinals=args.min_flex_ordinals,
+            check_real_sys=args.check_real_sys,
+            exec_real_sys=args.exec_real_sys,
+            win_drivers_dir=args.win_drivers_dir,
+            test_sys_dir=args.test_sys_dir,
+            serial_out=args.serial,
+        )
+
+    qemu_exe = north_toolchain.find_qemu()
+    ovmf_code_src, ovmf_vars_template = north_toolchain.find_ovmf()
+    flex_exe = north_toolchain.find_flex()
 
     if not args.efi.is_file():
         print(f"ERROR: EFI binary not found: {args.efi}", file=sys.stderr)
         return 1
-    if not QEMU_EXE.is_file():
-        print(f"ERROR: QEMU not found: {QEMU_EXE}", file=sys.stderr)
+    if qemu_exe is None or not qemu_exe.is_file():
+        print("ERROR: QEMU (qemu-system-x86_64) not found (set $QEMU or install qemu)", file=sys.stderr)
         return 1
-    if not OVMF_CODE.is_file() or not OVMF_VARS_TEMPLATE.is_file():
-        print(f"ERROR: OVMF firmware not found under {OVMF_CODE.parent}", file=sys.stderr)
+    if ovmf_code_src is None or not ovmf_code_src.is_file() or ovmf_vars_template is None or not ovmf_vars_template.is_file():
+        print(f"ERROR: OVMF firmware not found (code={ovmf_code_src}, vars={ovmf_vars_template}; set $OVMF_CODE/$OVMF_VARS)", file=sys.stderr)
         return 1
 
     if args.flex_check:
-        if not FLEX_EXE.is_file():
-            print(f"ERROR: flex.exe not found: {FLEX_EXE}", file=sys.stderr)
+        if flex_exe is None or not flex_exe.is_file():
+            print("ERROR: flex binary not found (set $FLEX)", file=sys.stderr)
             return 1
         print(f"Running flex info --base 0xFFFFF80000000000 on {args.efi}...")
-        r = subprocess.run([str(FLEX_EXE), "info", "--base", "0xFFFFF80000000000", str(args.efi)], capture_output=True, text=True)
+        r = subprocess.run([str(flex_exe), "info", "--base", "0xFFFFF80000000000", str(args.efi)], capture_output=True, text=True)
         print(r.stdout.strip())
         if r.stderr.strip():
             print(r.stderr.strip(), file=sys.stderr)
@@ -431,22 +552,26 @@ def main() -> int:
             return r.returncode
 
     efi_bytes = args.efi.read_bytes()
+    eff_mem = args.mem if args.mem is not None else ("512M" if len(efi_bytes) > 32 * 1024 * 1024 else "128M")
     sys_bytes = None
     wdm_full_bytes = None
     part_drv_bytes = None
     if args.mode == "full":
-        if not DEFAULT_SYS.is_file():
-            print(f"ERROR: test driver not found: {DEFAULT_SYS} (run scripts/build_test_sys.py first)", file=sys.stderr)
+        sys_path = _find_test_sys("north_test_drv.sys", args.test_sys_dir, args.efi)
+        wdm_path = _find_test_sys("north_wdm_full.sys", args.test_sys_dir, args.efi)
+        part_path = _find_test_sys("north_part_drv.sys", args.test_sys_dir, args.efi)
+        if sys_path is None:
+            print(f"ERROR: test driver not found: north_test_drv.sys (run scripts/build_test_sys.py or pass --test-sys-dir)", file=sys.stderr)
             return 1
-        if not DEFAULT_WDM_FULL.is_file():
-            print(f"ERROR: WDM full driver not found: {DEFAULT_WDM_FULL} (run scripts/build_test_sys.py first)", file=sys.stderr)
+        if wdm_path is None:
+            print(f"ERROR: WDM full driver not found: north_wdm_full.sys (run scripts/build_test_sys.py or pass --test-sys-dir)", file=sys.stderr)
             return 1
-        if not DEFAULT_PART_DRV.is_file():
-            print(f"ERROR: part driver not found: {DEFAULT_PART_DRV} (run scripts/build_test_sys.py first)", file=sys.stderr)
+        if part_path is None:
+            print(f"ERROR: part driver not found: north_part_drv.sys (run scripts/build_test_sys.py or pass --test-sys-dir)", file=sys.stderr)
             return 1
-        sys_bytes = DEFAULT_SYS.read_bytes()
-        wdm_full_bytes = DEFAULT_WDM_FULL.read_bytes()
-        part_drv_bytes = DEFAULT_PART_DRV.read_bytes()
+        sys_bytes = sys_path.read_bytes()
+        wdm_full_bytes = wdm_path.read_bytes()
+        part_drv_bytes = part_path.read_bytes()
     extra_north_files: list[tuple[bytes, bytes]] = []
     real_sys_markers: list[str] = []
     real_sys_targets = [
@@ -467,7 +592,10 @@ def main() -> int:
     ]
     exec_real_markers: list[str] = []
     if args.mode == "full" and args.check_real_sys:
-        win_drv = pathlib.Path(r"C:\Windows\System32\drivers")
+        win_drv = args.win_drivers_dir
+        if win_drv is None or not win_drv.is_dir():
+            print("ERROR: --check-real-sys requires --win-drivers-dir pointing to Windows .sys drivers", file=sys.stderr)
+            return 1
         for short83, fname, label in real_sys_targets:
             p = win_drv / fname
             if not p.is_file():
@@ -476,7 +604,10 @@ def main() -> int:
             extra_north_files.append((short83, p.read_bytes()))
             real_sys_markers.append(f"NORTH: real_sys {label} imports ")
     if args.mode == "full" and args.exec_real_sys:
-        win_drv = pathlib.Path(r"C:\Windows\System32\drivers")
+        win_drv = args.win_drivers_dir
+        if win_drv is None or not win_drv.is_dir():
+            print("ERROR: --exec-real-sys requires --win-drivers-dir pointing to Windows .sys drivers", file=sys.stderr)
+            return 1
         existing_names = {n for n, _ in extra_north_files}
         for short83, fname in [(b"VOLUME  SYS", "volume.sys"), (b"BEEP    SYS", "beep.sys")]:
             if short83 not in existing_names:
@@ -489,9 +620,31 @@ def main() -> int:
         extra_north_files.append((b"EXECREALFLG", b"NORTH-EXEC-REAL\n"))
         exec_real_markers.append("NORTH: exec_real_sys VOLUME.SYS DriverEntry 0x0 ")
         exec_real_markers.append("NORTH: exec_real_sys BEEP.SYS DriverEntry 0x")
-    build_fat32_esp(
+    flex_rdata_path = args.flex_rdata
+    if flex_rdata_path is None and args.expect_flex_kernel and DEFAULT_FLEX_RDATA.is_file():
+        flex_rdata_path = DEFAULT_FLEX_RDATA
+    if args.mode == "full" and flex_rdata_path is not None:
+        if not flex_rdata_path.is_file():
+            print(f"ERROR: --flex-rdata file not found: {flex_rdata_path}", file=sys.stderr)
+            return 1
+        extra_north_files.append((b"NTOSRDATBIN", flex_rdata_path.read_bytes()))
+        print(f"Staging /NORTH/NTOSRDAT.BIN ({flex_rdata_path.stat().st_size} bytes)")
+    if args.mode == "full" and args.dropin_ntoskrnl is not None:
+        if not args.dropin_ntoskrnl.is_file():
+            print(f"ERROR: --dropin-ntoskrnl file not found: {args.dropin_ntoskrnl}", file=sys.stderr)
+            return 1
+        dropin_bytes = args.dropin_ntoskrnl.read_bytes()
+        extra_north_files.append((b"NTOSBLD EXE", dropin_bytes))
+        print(f"Staging /NORTH/NTOSBLD.EXE ({len(dropin_bytes)} bytes)")
+        if args.mem is None:
+            if len(dropin_bytes) > 64 * 1024 * 1024:
+                eff_mem = "1024M"
+            elif eff_mem == "128M":
+                eff_mem = "512M"
+    eff_mib = build_fat32_esp(
         efi_bytes,
         args.img,
+        size_mib=args.esp_mib,
         sys_bytes=sys_bytes,
         wdm_full_bytes=wdm_full_bytes,
         part_drv_bytes=part_drv_bytes,
@@ -499,23 +652,24 @@ def main() -> int:
     )
 
     args.vars.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(OVMF_VARS_TEMPLATE, args.vars)
+    ovmf_code = prepare_ovmf_code(ovmf_code_src, args.vars.parent)
+    args.vars.write_bytes(ovmf_vars_template.read_bytes())
 
     if args.serial.exists():
         args.serial.unlink()
 
     cmd = [
-        str(QEMU_EXE),
+        str(qemu_exe),
         "-machine", "q35",
         "-accel", args.accel,
-        "-m", "128M",
+        "-m", eff_mem,
         "-display", "none",
         "-no-reboot",
     ]
     if args.mode == "full":
         cmd.extend(["-smp", "4"])
     cmd.extend([
-        "-drive", f"if=pflash,format=raw,readonly=on,file={OVMF_CODE}",
+        "-drive", f"if=pflash,format=raw,readonly=on,file={ovmf_code}",
         "-drive", f"if=pflash,format=raw,file={args.vars}",
         "-drive", f"format=raw,file={args.img}",
         "-serial", f"file:{args.serial}",
@@ -563,9 +717,10 @@ def main() -> int:
     print("--- SERIAL OUTPUT END ---")
 
     markers = list(STUB_MARKERS if args.mode == "stub" else FULL_MARKERS) + real_sys_markers + exec_real_markers
-    if args.mode == "full" and len(extra_north_files) > 5:
+    if args.mode == "full":
+        exp_sectors = eff_mib * 2048
         markers = [
-            "NORTH: ahci identify sectors 262144 model QEMU HARDDISK ok"
+            f"NORTH: ahci identify sectors {exp_sectors} model QEMU HARDDISK ok"
             if m == "NORTH: ahci identify sectors 131072 model QEMU HARDDISK ok"
             else m
             for m in markers
@@ -583,13 +738,83 @@ def main() -> int:
         beep_line = next((ln for ln in serial_text.splitlines() if "NORTH: exec_real_sys BEEP.SYS DriverEntry " in ln), "")
         if not beep_line.rstrip().endswith(" ok"):
             missing.append(f"NORTH: exec_real_sys BEEP.SYS ok (got: {beep_line!r})")
+    flex_summary = ""
+    if args.mode == "full" and args.expect_flex_kernel:
+        fk_line = next((ln for ln in serial_text.splitlines() if "NORTH: flex_kernel exports " in ln), "")
+        m_fk = FLEX_KERNEL_RE.search(fk_line.strip())
+        if not m_fk:
+            missing.append(
+                f"NORTH: flex_kernel exports <N> [ordinals <M>] live_calls <K>/<K> traps 0 ok (got: {fk_line!r})"
+            )
+        else:
+            exp_n = int(m_fk.group(1))
+            ord_str = m_fk.group(2)
+            lc_pass = int(m_fk.group(3))
+            lc_total = int(m_fk.group(4))
+            traps_n = int(m_fk.group(5))
+            if exp_n <= 0 or lc_total <= 0 or lc_pass != lc_total or traps_n != 0:
+                missing.append(
+                    f"NORTH: flex_kernel invalid counts exports={exp_n} live_calls={lc_pass}/{lc_total} traps={traps_n} (got: {fk_line!r})"
+                )
+            if args.min_flex_exports > 0 and exp_n < args.min_flex_exports:
+                missing.append(f"NORTH: flex_kernel exports {exp_n} < required {args.min_flex_exports}")
+            if ord_str is not None:
+                ord_n = int(ord_str)
+                if ord_n > 0 and ord_n < exp_n:
+                    missing.append(f"NORTH: flex_kernel ordinals {ord_n} < exports {exp_n} (got: {fk_line!r})")
+                if args.min_flex_ordinals > 0 and ord_n < args.min_flex_ordinals:
+                    missing.append(f"NORTH: flex_kernel ordinals {ord_n} < required {args.min_flex_ordinals}")
+                flex_summary = f" | flex_kernel exports={exp_n} ordinals={ord_n} live_calls={lc_pass}/{lc_total} traps={traps_n}"
+            else:
+                if args.min_flex_ordinals > 0:
+                    missing.append(f"NORTH: flex_kernel missing ordinals count (required >= {args.min_flex_ordinals}, got: {fk_line!r})")
+                flex_summary = f" | flex_kernel exports={exp_n} live_calls={lc_pass}/{lc_total} traps={traps_n}"
+    if args.mode == "full" and args.expect_phase0_boot:
+        pe_line = next((ln for ln in serial_text.splitlines() if "NORTH: flex_pe_introspect " in ln), "")
+        m_pe = FLEX_PE_INTROSPECT_RE.search(pe_line.strip())
+        if not m_pe:
+            missing.append(f"NORTH: flex_pe_introspect ... lookup_rf <K>/<K> traps 0 ok (got: {pe_line!r})")
+        else:
+            rf_pass, rf_total, pe_traps = int(m_pe.group(1)), int(m_pe.group(2)), int(m_pe.group(3))
+            if rf_total <= 0 or rf_pass != rf_total or pe_traps != 0:
+                missing.append(f"NORTH: flex_pe_introspect invalid counts lookup_rf={rf_pass}/{rf_total} traps={pe_traps} (got: {pe_line!r})")
+        p0_line = next((ln for ln in serial_text.splitlines() if "NORTH: flex_phase0_boot " in ln), "")
+        m_p0 = FLEX_PHASE0_BOOT_RE.search(p0_line.strip())
+        if not m_p0:
+            missing.append(f"NORTH: flex_phase0_boot KiInitializeBootStructures 0 ... traps 0 ok (got: {p0_line!r})")
+        elif int(m_p0.group(1)) != 0:
+            missing.append(f"NORTH: flex_phase0_boot nonzero traps={m_p0.group(1)} (got: {p0_line!r})")
+        if m_pe and m_p0 and int(m_p0.group(1)) == 0:
+            flex_summary += " | phase0=KiInitializeBootStructures(0)"
+    if args.mode == "full" and args.expect_dropin_ntoskrnl:
+        dn_line = next((ln for ln in serial_text.splitlines() if "NORTH: dropin_ntoskrnl " in ln), "")
+        m_dn = DROPIN_NTOSKRNL_RE.search(dn_line.strip())
+        if not m_dn:
+            missing.append(
+                f"NORTH: dropin_ntoskrnl kaslr 0x<VA> relocs <R> blood_funcs <B> checks <K>/<K> traps 0 ok (got: {dn_line!r})"
+            )
+        else:
+            kaslr_hex = m_dn.group(1)
+            rel_n, bf_n, ck_p, ck_t, dn_traps = (
+                int(m_dn.group(2)),
+                int(m_dn.group(3)),
+                int(m_dn.group(4)),
+                int(m_dn.group(5)),
+                int(m_dn.group(6)),
+            )
+            if rel_n <= 0 or bf_n <= 0 or ck_t <= 0 or ck_p != ck_t or dn_traps != 0:
+                missing.append(
+                    f"NORTH: dropin_ntoskrnl invalid counts relocs={rel_n} blood_funcs={bf_n} checks={ck_p}/{ck_t} traps={dn_traps} (got: {dn_line!r})"
+                )
+            else:
+                flex_summary += f" | dropin=0x{kaslr_hex}({bf_n}fn,{ck_p}/{ck_t})"
     if missing:
         print(f"FAIL: missing {len(missing)} marker(s) for mode={args.mode}:", file=sys.stderr)
         for m in missing:
             print(f"  - {m}", file=sys.stderr)
         return 2
 
-    print(f"PASS: all {len(markers)} marker(s) present for mode={args.mode}")
+    print(f"PASS: all {len(markers)} marker(s) present for mode={args.mode}{flex_summary}")
     return 0
 
 

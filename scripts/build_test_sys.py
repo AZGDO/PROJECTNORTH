@@ -11,16 +11,17 @@ import pathlib
 import subprocess
 import sys
 
+import north_toolchain
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 DRV_DIR = ROOT / "blood" / "north_drv" / "test_driver"
 BUILD_DIR = ROOT / "blood" / "build"
 
-LLVM_BIN = pathlib.Path(r"C:\Program Files\LLVM\bin")
-CLANG = LLVM_BIN / "clang.exe"
-LLVM_LIB = LLVM_BIN / "llvm-lib.exe"
-LLD_LINK = LLVM_BIN / "lld-link.exe"
-LLVM_READOBJ = LLVM_BIN / "llvm-readobj.exe"
-FLEX = pathlib.Path(r"C:\Users\Admin\AppData\Local\Programs\flex\bin\flex.exe")
+CLANG: pathlib.Path | None = None
+LLVM_LIB: pathlib.Path | None = None
+LLD_LINK: pathlib.Path | None = None
+LLVM_READOBJ: pathlib.Path | None = None
+FLEX: pathlib.Path | None = None
 
 
 def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
@@ -79,7 +80,7 @@ def build_driver(name: str, def_name: str, src_name: str, flex_base: str | None 
     ro = run([str(LLVM_READOBJ), "--file-headers", "--coff-imports", str(out_sys)])
     print(ro.stdout)
 
-    if FLEX.exists():
+    if FLEX is not None and FLEX.is_file():
         fcmd = [str(FLEX), "info"]
         if flex_base:
             fcmd += ["--base", flex_base]
@@ -89,6 +90,13 @@ def build_driver(name: str, def_name: str, src_name: str, flex_base: str | None 
 
 
 def main() -> None:
+    global CLANG, LLVM_LIB, LLD_LINK, LLVM_READOBJ, FLEX
+    CLANG = north_toolchain.require_tool("clang", north_toolchain.find_clang(), "set $CLANG or install LLVM")
+    LLVM_LIB = north_toolchain.require_tool("llvm-lib", north_toolchain.find_llvm_lib(), "set $LLVM_LIB or install LLVM")
+    LLD_LINK = north_toolchain.require_tool("lld-link", north_toolchain.find_lld_link(), "set $LLD_LINK or install LLD/NDK")
+    LLVM_READOBJ = north_toolchain.require_tool("llvm-readobj", north_toolchain.find_llvm_readobj(), "set $LLVM_READOBJ or install LLVM")
+    FLEX = north_toolchain.find_flex()
+
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
     build_driver("north_test_drv", "ntoskrnl_stub.def", "test_drv.c")
     build_driver("north_wdm_full", "ntoskrnl_wdm.def", "wdm_full_drv.c")

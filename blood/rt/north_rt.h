@@ -331,21 +331,148 @@ void hal_verify_pe_sys_imports(uint64_t raw_ptr, uint64_t raw_len, HalSysImportC
 void hal_exec_real_sys_driver(uint64_t raw_ptr, uint64_t raw_len, HalRealSysExecResult *out);
 
 /* Multi-core x86-64 SMP AP boot & IPI helpers (hal_x64.c) */
+typedef void (*HalApFlexFn)(uint32_t cpu_id);
 void hal_smp_init(uint64_t lapic_base);
 uint64_t hal_smp_boot_one_ap(uint64_t lapic_base, uint32_t target_ap_apic_id, uint32_t stack_slot);
 uint64_t hal_smp_boot_ap(uint64_t lapic_base, uint32_t target_ap_apic_id);
 uint64_t hal_smp_send_ipi_broadcast_and_wait(uint64_t lapic_base, uint64_t expected_acks);
 uint64_t hal_smp_tlb_shootdown_and_wait(uint64_t lapic_base, uint64_t va, uint64_t expected_acks);
 uint64_t hal_smp_run_ap_work_and_verify(uint64_t lapic_base, uint64_t expected_done);
+uint64_t hal_smp_run_flex_all_cpus(HalApFlexFn fn);
 uint64_t hal_smp_get_ap_work_out(uint32_t apic_id);
 uint64_t hal_smp_get_online_count(void);
 uint64_t hal_smp_get_ap_apic_id(void);
 uint64_t hal_smp_get_ipi_ack_count(void);
 uint64_t hal_smp_get_tlb_ack_count(void);
 
+/* Per-CPU NT x64 KPCR / KPRCB / ETHREAD / EPROCESS helpers (hal_x64.c) */
+uint64_t hal_get_kpcr_addr(uint32_t cpu_id);
+uint64_t hal_get_boot_thread_addr(uint32_t cpu_id);
+uint64_t hal_get_boot_process_addr(void);
+
 /* Control & halt */
+void hal_pause(void);
 uint64_t hal_rdtsc(void);
 void hal_halt_forever(void) __attribute__((noreturn));
+
+/* flex --fear-kernel freestanding extern service Hal bridge (hal_x64.c).
+ * Matches emit/kernel_prelude/fear_prelude_kernel.blood exactly.
+ */
+uint8_t  hal_flex_load_u8(uint64_t addr);
+uint16_t hal_flex_load_u16(uint64_t addr);
+uint32_t hal_flex_load_u32(uint64_t addr);
+uint64_t hal_flex_load_u64(uint64_t addr);
+void     hal_flex_store_u8(uint64_t addr, uint8_t val);
+void     hal_flex_store_u16(uint64_t addr, uint16_t val);
+void     hal_flex_store_u32(uint64_t addr, uint32_t val);
+void     hal_flex_store_u64(uint64_t addr, uint64_t val);
+uint8_t  hal_flex_cmpxchg_u8(uint64_t addr, uint8_t expected, uint8_t desired);
+uint16_t hal_flex_cmpxchg_u16(uint64_t addr, uint16_t expected, uint16_t desired);
+uint32_t hal_flex_cmpxchg_u32(uint64_t addr, uint32_t expected, uint32_t desired);
+uint64_t hal_flex_cmpxchg_u64(uint64_t addr, uint64_t expected, uint64_t desired);
+uint8_t  hal_flex_xadd_u8(uint64_t addr, uint8_t val);
+uint16_t hal_flex_xadd_u16(uint64_t addr, uint16_t val);
+uint32_t hal_flex_xadd_u32(uint64_t addr, uint32_t val);
+uint64_t hal_flex_xadd_u64(uint64_t addr, uint64_t val);
+uint8_t  hal_flex_xchg_u8(uint64_t addr, uint8_t val);
+uint16_t hal_flex_xchg_u16(uint64_t addr, uint16_t val);
+uint32_t hal_flex_xchg_u32(uint64_t addr, uint32_t val);
+uint64_t hal_flex_xchg_u64(uint64_t addr, uint64_t val);
+uint8_t  hal_flex_lock_rmw_u8(uint32_t op, uint64_t addr, uint8_t val);
+uint16_t hal_flex_lock_rmw_u16(uint32_t op, uint64_t addr, uint16_t val);
+uint32_t hal_flex_lock_rmw_u32(uint32_t op, uint64_t addr, uint32_t val);
+uint64_t hal_flex_lock_rmw_u64(uint32_t op, uint64_t addr, uint64_t val);
+uint64_t hal_flex_lock_bt_u16(uint32_t op, uint64_t addr, uint64_t bit);
+uint64_t hal_flex_lock_bt_u32(uint32_t op, uint64_t addr, uint64_t bit);
+uint64_t hal_flex_lock_bt_u64(uint32_t op, uint64_t addr, uint64_t bit);
+void     hal_flex_mfence(void);
+uint64_t hal_flex_cmpxchg16b(uint64_t addr, uint64_t exp_lo, uint64_t exp_hi, uint64_t des_lo, uint64_t des_hi);
+uint64_t hal_flex_cmpxchg16b_old_lo(void);
+uint64_t hal_flex_cmpxchg16b_old_hi(void);
+uint32_t hal_flex_cpuid_reg(uint32_t leaf, uint32_t subleaf, uint32_t reg);
+uint64_t hal_rdmsr(uint32_t msr);
+void     hal_wrmsr(uint32_t msr, uint64_t val);
+uint64_t hal_read_cr0(void);
+uint64_t hal_read_cr2(void);
+uint64_t hal_read_cr3(void);
+uint64_t hal_read_cr4(void);
+uint64_t hal_read_cr8(void);
+void     hal_write_cr0(uint64_t val);
+void     hal_write_cr3(uint64_t val);
+void     hal_write_cr4(uint64_t val);
+void     hal_write_cr8(uint64_t val);
+uint32_t hal_flex_in(uint16_t port, uint8_t width);
+void     hal_flex_out(uint16_t port, uint32_t val, uint8_t width);
+void     hal_cli(void);
+void     hal_sti(void);
+void     hal_flex_lgdt(uint64_t addr);
+void     hal_flex_lidt(uint64_t addr);
+void     hal_flex_invlpg(uint64_t addr);
+uint64_t hal_read_gs_base(void);
+void     hal_write_gs_base(uint64_t val);
+uint64_t hal_read_fs_base(void);
+void     hal_write_fs_base(uint64_t val);
+void     hal_flex_swapgs(void);
+uint64_t hal_flex_xgetbv(uint32_t idx);
+uint64_t hal_flex_rdrand(void);
+void     hal_flex_trap(uint64_t kind);
+uint64_t hal_flex_kstack_enter(void);
+void     hal_flex_kstack_leave(uint64_t sp);
+void     hal_flex_set_image_window(uint64_t virt_base, uint64_t real_base, uint64_t size);
+uint64_t hal_flex_data_buf_ptr(void);
+uint64_t hal_flex_data_buf_size(void);
+uint64_t hal_flex_load_data_bundle(uint64_t buf_ptr, uint64_t buf_len);
+uint64_t hal_flex_data_window_count(void);
+uint64_t hal_flex_rw_arena_used(void);
+uint64_t hal_flex_addr_is_mapped(uint64_t addr);
+uint64_t hal_flex_push_window(uint64_t virt_base, uint64_t real_base, uint64_t size);
+void     hal_flex_pop_window(void);
+void     hal_flex_phase0_sandbox_enter(uint64_t kpcr_va, uint64_t kgdt_va, uint64_t kidt_va);
+void     hal_flex_phase0_sandbox_leave(void);
+uint64_t hal_flex_phase0_get_msr(uint32_t msr, uint32_t *was_written_out);
+uint64_t hal_flex_phase0_get_msr_writes(void);
+uint64_t hal_flex_phase0_get_cr_writes(void);
+uint32_t hal_flex_kstack_mask_snapshot(void);
+uint64_t hal_flex_get_trap_count(void);
+uint64_t hal_flex_get_last_trap_kind(void);
+uint64_t hal_run_flex_kernel_proof(void);
+
+/* Wave 3: Dynamic UEFI physical allocator, hardware 4-level CR3 mapper & drop-in KASLR loader */
+uint64_t hal_phys_alloc_contiguous(uint64_t bytes);
+uint64_t hal_phys_free_bytes(void);
+uint64_t hal_cr3_map_range(uint64_t va, uint64_t pa, uint64_t size, uint64_t flags);
+uint64_t hal_cr3_virt_to_phys(uint64_t va);
+void     hal_flex_phase0_get_native_hooks(void *hooks_out);
+void     hal_dropin_stage_raw(uint64_t raw_pa, uint64_t raw_len);
+uint64_t hal_dropin_run_staged_proof(void);
+uint64_t hal_run_dropin_ntoskrnl_proof(uint64_t raw_pa, uint64_t raw_len);
+
+/* flex --fear-kernel NT export table registration & resolver (wdm_thunks.c) */
+typedef struct NorthFlexExportEntry {
+    const char *name;
+    uint32_t ordinal;
+    uint64_t addr;
+} NorthFlexExportEntry;
+
+#ifndef NORTH_FLEX_ORDINAL_ENTRY_DEFINED
+#define NORTH_FLEX_ORDINAL_ENTRY_DEFINED
+typedef struct NorthFlexOrdinalEntry {
+    uint32_t ordinal;
+    uint64_t addr;
+} NorthFlexOrdinalEntry;
+#endif
+
+void     hal_register_flex_exports(const NorthFlexExportEntry *table, uint64_t count);
+void     hal_register_flex_ordinals(const NorthFlexOrdinalEntry *table, uint64_t count);
+uint64_t north_flex_kernel_shim_count(void);
+uint64_t north_flex_kernel_ordinal_count(void);
+uint64_t north_find_flex_kernel_shim(const char *name);
+uint64_t north_find_flex_kernel_ordinal(uint32_t ordinal);
+uint64_t north_find_flex_kernel_export_direct(const char *name);
+uint64_t hal_flex_get_driver_bind_count(void);
+uint64_t hal_flex_get_driver_ordinal_bind_count(void);
+uint64_t hal_flex_get_driver_total_imports(void);
+uint64_t hal_flex_shim_count(void);
 
 /* Freestanding memory primitives (rt_efi.c) */
 void *memcpy(void *dst, const void *src, size_t n);
