@@ -186,14 +186,17 @@ static int nb_strcmp(const char *a, const char *b) {
     while (*a && (*a == *b)) { a++; b++; }
     return (int)(uint8_t)(*a) - (int)(uint8_t)(*b);
 }
-static void nb_zero(void *dst, size_t n) {
-    volatile uint8_t *d = (volatile uint8_t *)dst;
-    for (size_t i = 0u; i < n; i++) d[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) nb_u64_ua;
+static __attribute__((noinline)) void nb_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile nb_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
-static void nb_copy(void *dst, const void *src, size_t n) {
-    volatile uint8_t *d = (volatile uint8_t *)dst;
-    const volatile uint8_t *s = (const volatile uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
+static __attribute__((noinline)) void nb_copy(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (n >= 8u) { *(volatile nb_u64_ua *)d = *(const volatile nb_u64_ua *)s; d += 8u; s += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = *(const volatile uint8_t *)s++; n--; }
 }
 static void *nb_pool_alloc(size_t bytes) {
     size_t req = (bytes == 0u) ? 16u : bytes;
@@ -282,7 +285,6 @@ static uint32_t g_nb_thr_tag = 0x44524854u; void *PsThreadType = (void *)&g_nb_t
 
 /* ---------- Forward declarations ---------- */
 static int32_t nb_EmClientQueryRuleState(const uint8_t *id, uint32_t *state);
-static uint8_t nb_EtwEventEnabled(uint64_t h, const void *ed);
 static int32_t nb_EtwTelemetryCoverageReport(void *p);
 static int32_t nb_EtwWriteEx(uint64_t h, const void *ed, uint64_t kw, uint8_t lvl, const uint8_t *act, const uint8_t *rel, uint32_t cnt, const void *ud);
 static int32_t nb_EtwWriteString(uint64_t h, uint8_t lvl, uint64_t kw, const uint8_t *act, const uint16_t *s);
@@ -292,12 +294,8 @@ static uint8_t nb_ExAcquireSharedWaitForExclusive(uint8_t *res, uint8_t wait);
 static void *nb_ExAllocatePool(uint32_t pt, size_t n);
 static void *nb_ExAllocatePoolWithQuota(uint32_t pt, size_t n);
 static void *nb_ExAllocatePoolWithTagPriority(uint32_t pt, size_t n, uint32_t tag, uint32_t prio);
-static void nb_ExDisableResourceBoostLite(void *res);
 static void *nb_ExEnterCriticalRegionAndAcquireResourceExclusive(uint8_t *res);
 static void *nb_ExEnterCriticalRegionAndAcquireResourceShared(uint8_t *res);
-static void nb_ExFlushLookasideListEx(void *ll);
-static uint32_t nb_ExGetExclusiveWaiterCount(const void *res);
-static uint32_t nb_ExGetSharedWaiterCount(const void *res);
 static int32_t nb_ExGetSystemFirmwareTable(uint32_t sig, uint32_t id, void *buf, uint32_t len, uint32_t *ret_len);
 static void nb_ExQueryTimerResolution(uint32_t *max_r, uint32_t *min_r, uint32_t *cur_r);
 static void nb_ExRaiseAccessViolation(void);
@@ -307,45 +305,32 @@ static int32_t nb_ExRegisterExtension(void **handle, uint32_t flags, const void 
 static void nb_ExReleaseRundownProtectionEx(uint64_t *run, uint32_t count);
 static void nb_ExRundownCompletedCacheAware(uint64_t *run);
 static int32_t nb_ExSetFirmwareEnvironmentVariable(const NbUnicodeString *n, const uint8_t *g, void *v, uint32_t l, uint32_t a);
-static void nb_ExSetResourceOwnerPointer(void *res, void *owner);
-static void nb_ExSetResourceOwnerPointerEx(void *res, void *owner, uint32_t flags);
 static uint32_t nb_ExSetTimerResolution(uint32_t desired, uint8_t set);
 static uint8_t nb_ExTryQueueWorkItem(void *wi, uint32_t qt);
-static void nb_ExUnregisterExtension(void *handle);
 static uint32_t nb_FsRtlQueryMaximumVirtualDiskNestingLevel(void);
 static int32_t nb_FsRtlValidateReparsePointBuffer(uint32_t len, const uint8_t *buf);
-static uint32_t nb_HalSetBusDataByOffset(uint32_t t, uint32_t b, uint32_t s, const void *buf, uint32_t off, uint32_t len);
 static uint8_t nb_HalTranslateBusAddress(uint32_t it, uint32_t bn, int64_t ba, uint32_t *as, int64_t *ta);
 static uint8_t nb_InbvCheckDisplayOwnership(void);
 static void nb_InbvEnableBootDriver(uint8_t en);
 static void nb_InbvNotifyDisplayOwnershipLost(void *cb);
 static uint32_t nb_InbvSetTextColor(uint32_t c);
-static void nb_IoClearActivityIdThread(const uint8_t *old_id);
 static int32_t nb_IoConnectInterrupt(void **out, void *sr, void *ctx, void *lock, uint32_t vec, uint8_t irql, uint8_t sirql, uint32_t mode, uint8_t share, uint64_t aff, uint8_t fp);
 static int32_t nb_IoCreateUnprotectedSymbolicLink(NbUnicodeString *lnk, NbUnicodeString *tgt);
 static int32_t nb_IoCsqInitializeEx(NbIoCsqEx *csq, void *ins, void *rem, void *peek, void *acq, void *rel, void *done);
 static int32_t nb_IoCsqInsertIrpEx(NbIoCsqEx *csq, uint8_t *irp, NbCsqCtx *ctx, void *insert_ctx);
 static int32_t nb_IoDecrementKeepAliveCount(void *p, void *fo);
-static void nb_IoDisconnectInterrupt(void *intr);
 static int32_t nb_IoEnumerateDeviceObjectList(uint8_t *drv, uint8_t **list, uint32_t sz, uint32_t *actual);
-static void nb_IoFreeErrorLogEntry(void *el);
 static const uint8_t *nb_IoGetActivityIdThread(void);
 static int32_t nb_IoGetAffinityInterrupt(void *intr, NbGroupAffinity *aff);
 static uint8_t *nb_IoGetAttachedDevice(uint8_t *dev);
 static void *nb_IoGetDeviceToVerify(const void *t);
 static void *nb_IoGetInitiatorProcess(void *fo);
-static uint32_t nb_IoGetPagingIoPriority(const void *irp);
 static int32_t nb_IoIncrementKeepAliveCount(void *p, void *fo);
 static int32_t nb_IoInitializeTimer(void *dev, void (*rtn)(void *, void *), void *ctx);
-static uint8_t nb_IoIsFileObjectIgnoringSharing(const void *fo);
-static uint8_t nb_IoIsInitiator32bitProcess(void *irp);
 static uint8_t nb_IoIsOperationSynchronous(const uint8_t *irp);
-static uint8_t nb_IoIsSystemThread(const void *t);
 static int32_t nb_IoQueryDeviceDescription(const void *bus, const void *bn, const void *ct, const void *cn, const void *pt, const void *pn, void *cb, void *ctx);
-static uint8_t nb_IoRaiseInformationalHardError(int32_t st, NbUnicodeString *s, void *t);
 static int32_t nb_IoReportResourceUsage(NbUnicodeString *cls, void *drv, void *dl, uint32_t dsz, void *dev, void *rl, uint32_t rsz, uint8_t ovr, uint8_t *conflict);
 static const uint8_t *nb_IoSetActivityIdThread(const uint8_t *id);
-static void nb_IoSetDeviceToVerify(void *t, void *d);
 static void nb_IoStartTimer(void *dev);
 static int32_t nb_IoSteerInterrupt(void *intr, const NbGroupAffinity *aff, uint32_t flags);
 static void nb_IoStopTimer(void *dev);
@@ -356,15 +341,11 @@ static int32_t nb_IoWMIOpenBlock(const uint8_t *guid, uint32_t access, void **ob
 static int32_t nb_IoWMIQueryAllData(void *blk, uint32_t *buf_size, void *buf);
 static int32_t nb_IoWMISetNotificationCallback(void *blk, void *cb, void *ctx);
 static uint8_t nb_IoWithinStackLimits(uint64_t lo, uint64_t hi);
-static uint8_t nb_KdPollBreakIn(void);
 static void nb_KeAcquireGuardedMutexUnsafe(int32_t *m);
-static uint8_t nb_KeAlertThread(void *t, int8_t mode);
-static uint8_t nb_KeAreApcsDisabled(void);
 static int32_t nb_KeConvertAuxiliaryCounterToPerformanceCounter(uint64_t aux, uint64_t *perf, uint64_t *err);
 static int32_t nb_KeConvertPerformanceCounterToAuxiliaryCounter(uint64_t perf, uint64_t *aux, uint64_t *err);
 static uint8_t nb_KeDeregisterBugCheckCallback(void *rec);
 static uint8_t nb_KeDeregisterBugCheckReasonCallback(void *rec);
-static void nb_KeFreeCalloutStack(void *s);
 static void nb_KeInitializeApc(uint8_t *apc, void *thr, uint32_t env, void *kr, void *rr, void *nr, int8_t mode, void *ctx);
 static uint8_t nb_KeInsertQueueApc(uint8_t *apc, void *a1, void *a2, int32_t inc);
 static int32_t nb_KePulseEvent(uint8_t *ev, int32_t inc, uint8_t wait);
@@ -377,7 +358,6 @@ static uint64_t nb_KeQueryTotalCycleTimeThread(const void *t, uint64_t *cycle);
 static uint8_t nb_KeRegisterBugCheckCallback(void *rec, void *routine, void *buf, uint32_t len, const uint8_t *comp);
 static uint8_t nb_KeRegisterBugCheckReasonCallback(void *rec, void *routine, uint32_t reason, const uint8_t *comp);
 static void nb_KeReleaseGuardedMutexUnsafe(int32_t *m);
-static void nb_KeRestoreExtendedProcessorState(void *save);
 static void nb_KeRevertToUserAffinityThreadEx(uint64_t aff);
 static int32_t nb_KeSaveExtendedProcessorState(uint64_t mask, void *save);
 static int32_t nb_KeSetActualBasePriorityThread(void *thread, int32_t prio);
@@ -385,10 +365,8 @@ static int32_t nb_KeSetBasePriorityThread(void *thread, int32_t inc);
 static uint64_t nb_KeSetSystemAffinityThreadEx(uint64_t aff);
 static void nb_KeSetSystemGroupAffinityThread(const NbGroupAffinity *aff, NbGroupAffinity *prev);
 static int32_t nb_KeSetTargetProcessorDpcEx(NbDpc *dpc, const void *pn);
-static uint8_t nb_KeShouldYieldProcessor(void);
 static uint8_t nb_KeTryToAcquireInStackQueuedSpinLockAtDpcLevel(uint64_t *lock, void *qh);
 static uint8_t nb_KeTryToAcquireSpinLockAtDpcLevel(uint64_t *lock);
-static int32_t nb_MmAddPhysicalMemory(int64_t *base, int64_t *nbytes);
 static void *nb_MmAllocateContiguousMemory(size_t n, int64_t hi);
 static void *nb_MmAllocateContiguousMemorySpecifyCache(size_t n, int64_t lo, int64_t hi, int64_t b, uint32_t ct);
 static void *nb_MmAllocateContiguousNodeMemory(size_t n, int64_t lo, int64_t hi, int64_t b, uint32_t prot, uint32_t node);
@@ -398,63 +376,40 @@ static NbMdl *nb_MmAllocatePagesForMdl(int64_t lo, int64_t hi, int64_t skip, siz
 static NbMdl *nb_MmAllocatePagesForMdlEx(int64_t lo, int64_t hi, int64_t skip, size_t total, uint32_t ct, uint32_t flags);
 static uint8_t nb_MmAreMdlPagesCached(const NbMdl *mdl);
 static NbMdl *nb_MmCreateMdl(NbMdl *buf, void *base, size_t len);
-static uint8_t nb_MmFlushImageSection(void *sec, uint32_t type);
-static void nb_MmFreeContiguousMemory(void *base);
-static void nb_MmFreeContiguousMemorySpecifyCache(void *base, size_t n, uint32_t ct);
-static void nb_MmFreeNonCachedMemory(void *base, size_t n);
 static void nb_MmFreePagesFromMdl(NbMdl *mdl);
 static void nb_MmFreePagesFromMdlEx(NbMdl *mdl, uint32_t flags);
 static NbPhysMemRange *nb_MmGetPhysicalMemoryRanges(void);
 static void *nb_MmGetVirtualForPhysical(int64_t pa);
-static uint8_t nb_MmIsRecursiveIoFault(void);
 static void nb_MmLockPagableSectionByHandle(void *h);
 static void *nb_MmMapLockedPagesWithReservedMapping(void *tag, uint32_t ptag, NbMdl *mdl, uint32_t ct);
 static int32_t nb_MmMapMdl(NbMdl *mdl, uint32_t prot, void *cb, void *ctx);
 static void *nb_MmMapMemoryDumpMdl(NbMdl *mdl);
 static int32_t nb_MmProtectMdlSystemAddress(NbMdl *mdl, uint32_t prot);
-static int32_t nb_MmRemovePhysicalMemory(int64_t *base, int64_t *nbytes);
-static void nb_MmUnmapReservedMapping(void *base, uint32_t tag, void *tag_ptr);
 static int32_t nb_NtClose(void *h);
 static int32_t nb_NtCreateFile(void **h, uint32_t acc, void *oa, void *iosb);
 static int32_t nb_NtQueryInformationFile(void *h, void *iosb, void *fi, uint32_t len, uint32_t cls);
 static int32_t nb_NtWaitForSingleObject(void *h, uint8_t al, const int64_t *to);
-static void nb_ObDereferenceSecurityDescriptor(void *sd, uint32_t c);
 static int32_t nb_ObDuplicateObject(void *sp, void *sh, void *tp, void **th, uint32_t acc, uint32_t ha, uint32_t opts, int8_t pm);
-static void nb_ObReferenceSecurityDescriptor(void *sd, uint32_t c);
-static void nb_ObReleaseObjectSecurity(void *sd, uint8_t mem_alloc);
-static void nb_PcwCloseInstance(void *inst);
 static int32_t nb_PcwCreateInstance(void **inst, void *reg, const NbUnicodeString *n, uint32_t c, const void *d);
 static int32_t nb_PcwRegister(void **reg, const void *info);
-static void nb_PcwUnregister(void *reg);
 static int32_t nb_PoClearPowerRequest(void *req, uint32_t type);
 static int32_t nb_PoCreatePowerRequest(void **req, void *dev, void *ctx);
-static void nb_PoDeletePowerRequest(void *req);
-static void nb_PoFxNotifySurprisePowerOn(void *pdo);
 static uint32_t *nb_PoRegisterDeviceForIdleDetection(void *dev, uint32_t cons, uint32_t perf, uint32_t state);
 static void *nb_PoRegisterSystemState(void *h, uint32_t flags);
 static void nb_PoSetDeviceBusyEx(uint32_t *idle);
 static int32_t nb_PoSetPowerRequest(void *req, uint32_t type);
-static void nb_PoSetSystemWakeDevice(void *pdo);
-static void nb_PoUnregisterSystemState(void *h);
-static int32_t nb_PsChargeProcessPoolQuota(void *p, uint32_t pt, size_t amt);
-static uint32_t nb_PsGetCurrentProcessSessionId(void);
 static void *nb_PsGetCurrentSilo(void);
 static int64_t nb_PsGetProcessCreateTimeQuadPart(const void *p);
 static const char *nb_PsGetProcessImageFileName(const void *p);
 static void *nb_PsGetProcessInheritedFromUniqueProcessId(const void *p);
-static uint64_t nb_PsGetProcessSequenceNumber(const void *p);
 static void *nb_PsGetProcessWin32WindowStation(const void *p);
 static int32_t nb_PsGetSiloContainerId(const void *s, void *g);
-static uint32_t nb_PsGetSiloIdentifier(const void *s);
 static void *nb_PsGetThreadId(const void *t);
 static void *nb_PsGetThreadProcessId(const void *t);
-static uint32_t nb_PsGetThreadSessionId(const void *t);
-static uint8_t nb_PsIsProtectedProcess(const void *p);
 static uint8_t nb_PsIsSystemProcess(const void *p);
 static int32_t nb_PsLookupProcessByProcessId(void *pid, void **proc);
 static int32_t nb_PsLookupThreadByThreadId(void *tid, void **thr);
 static void *nb_PsReferenceImpersonationToken(void *t, uint8_t *cp, uint8_t *eff, uint32_t *lvl);
-static void nb_PsReturnPoolQuota(void *p, uint32_t pt, size_t amt);
 static int32_t nb_PsSetCreateProcessNotifyRoutine(void *rtn, uint8_t remove);
 static int32_t nb_RtlAddAccessAllowedAceEx(uint8_t *acl, uint32_t rev, uint32_t flags, uint32_t mask, const uint8_t *sid);
 static int32_t nb_RtlAddMandatoryAce(uint8_t *acl, uint32_t rev, uint32_t flags, uint32_t pol, uint32_t type, const uint8_t *sid);
@@ -466,7 +421,6 @@ static void nb_RtlCopyLuidAndAttributesArray(uint32_t cnt, const void *src, void
 static int32_t nb_RtlFormatCurrentUserKeyPath(NbUnicodeString *out);
 static void nb_RtlFreeOemString(NbString *s);
 static int32_t nb_RtlGenerateClass5Guid(const uint8_t *ns, const uint8_t *data, uint32_t len, uint8_t *out);
-static uint32_t nb_RtlGetActiveConsoleId(void);
 static void nb_RtlGetCallersAddress(void **a, void **b);
 static int32_t nb_RtlGetControlSecurityDescriptor(const uint8_t *sd, uint16_t *ctrl, uint32_t *rev);
 static void nb_RtlGetDefaultCodePage(uint16_t *ansi, uint16_t *oem);
@@ -484,7 +438,6 @@ static char *nb_RtlIpv6AddressToStringA(const uint8_t *a, char *s);
 static uint16_t *nb_RtlIpv6AddressToStringW(const uint8_t *a, uint16_t *s);
 static int32_t nb_RtlIpv6StringToAddressA(const char *s, const char **term, uint8_t *out);
 static int32_t nb_RtlIpv6StringToAddressW(const uint16_t *s, const uint16_t **term, uint8_t *out);
-static uint8_t nb_RtlIsMultiSessionSku(void);
 static int32_t nb_RtlMultiByteToUnicodeN(uint16_t *uni, uint32_t max_b, uint32_t *out_b, const char *mb, uint32_t mb_b);
 static uint32_t nb_RtlNtStatusToDosError(int32_t st);
 static uint32_t nb_RtlNtStatusToDosErrorNoTeb(int32_t st);
@@ -494,7 +447,6 @@ static void nb_RtlRbInsertNodeEx(NbRbNode **root, NbRbNode *parent, uint8_t righ
 static void nb_RtlRbRemoveNode(NbRbNode **root, NbRbNode *node);
 static void nb_RtlRbReplaceNode(NbRbNode **root, NbRbNode *old_n, NbRbNode *new_n);
 static void nb_RtlRunOnceInitialize(void **ro);
-static int32_t nb_RtlSetPortableOperatingSystem(uint8_t p);
 static int32_t nb_RtlUnicodeToMultiByteSize(uint32_t *out_b, const uint16_t *u, uint32_t ub);
 static int32_t nb_RtlUnicodeToOemN(char *o, uint32_t max_b, uint32_t *ob, const uint16_t *u, uint32_t ub);
 static uint8_t nb_RtlValidRelativeSecurityDescriptor(const uint8_t *sd, uint32_t len, uint32_t info);
@@ -502,15 +454,11 @@ static void nb_SeCaptureSubjectContextEx(void *t, void *p, uint8_t *sc);
 static int32_t nb_SeConvertStringSecurityDescriptorToSecurityDescriptor(const uint16_t *s, uint32_t rev, void **sd, uint32_t *sz);
 static int32_t nb_SeDeassignSecurity(void **sd);
 static int32_t nb_SeQuerySessionIdToken(void *tok, uint32_t *sid);
-static void nb_SeReleaseSecurityDescriptor(void *sd, int8_t mode, uint8_t cap);
-static uint8_t nb_SeTokenIsRestricted(const void *tok);
 static uint8_t nb_SeValidSecurityDescriptor(uint32_t len, const uint8_t *sd);
-static int32_t nb_WheaConfigureErrorSource(uint32_t type, void *cfg);
 static int32_t nb_WheaReportHwError(void *pkt);
 static int32_t nb_WmiTraceMessage(uint64_t h, uint32_t flags, const uint8_t *guid, uint16_t num, ...);
 static int32_t nb_WmiTraceMessageVa(uint64_t h, uint32_t flags, const uint8_t *guid, uint16_t num, va_list ap);
 static int32_t nb__i64tow_s(int64_t val, uint16_t *buf, size_t cnt, int32_t radix);
-static void nb__local_unwind(void *frame, void *target);
 static int32_t nb__ui64tow_s(uint64_t val, uint16_t *buf, size_t cnt, int32_t radix);
 static int32_t nb__ultow_s(uint32_t val, uint16_t *buf, size_t cnt, int32_t radix);
 static void *nb_bsearch(const void *key, const void *base, size_t num, size_t width, int (*cmp)(const void *, const void *));
@@ -522,7 +470,6 @@ static int32_t nb_swscanf_s(const uint16_t *s, const uint16_t *fmt, ...);
 
 /* ---------- Function bodies ---------- */
 static int32_t nb_EmClientQueryRuleState(const uint8_t *id, uint32_t *state) { if (!id || !state) return NB_STATUS_INVALID_PARAMETER; *state = 0u; return NB_STATUS_NOT_FOUND; }
-static uint8_t nb_EtwEventEnabled(uint64_t h, const void *ed) { (void)h; (void)ed; return 0u; }
 static int32_t nb_EtwTelemetryCoverageReport(void *p) { return p ? NB_STATUS_SUCCESS : NB_STATUS_INVALID_PARAMETER; }
 static int32_t nb_EtwWriteEx(uint64_t h, const void *ed, uint64_t kw, uint8_t lvl, const uint8_t *act, const uint8_t *rel, uint32_t cnt, const void *ud) {
     (void)kw; (void)lvl; (void)act; (void)rel; (void)cnt; (void)ud;
@@ -547,7 +494,6 @@ static uint8_t nb_ExAcquireSharedWaitForExclusive(uint8_t *res, uint8_t wait) {
 static void *nb_ExAllocatePool(uint32_t pt, size_t n) { (void)pt; return nb_pool_alloc(n); }
 static void *nb_ExAllocatePoolWithQuota(uint32_t pt, size_t n) { (void)pt; return nb_pool_alloc(n); }
 static void *nb_ExAllocatePoolWithTagPriority(uint32_t pt, size_t n, uint32_t tag, uint32_t prio) { (void)pt; (void)tag; (void)prio; return nb_pool_alloc(n); }
-static void nb_ExDisableResourceBoostLite(void *res) { (void)res; }
 static void *nb_ExEnterCriticalRegionAndAcquireResourceExclusive(uint8_t *res) {
     if (!res) return NULL;
     uint32_t *ac = (uint32_t *)(res + 0x18u); *ac += 1u;
@@ -556,9 +502,6 @@ static void *nb_ExEnterCriticalRegionAndAcquireResourceExclusive(uint8_t *res) {
 static void *nb_ExEnterCriticalRegionAndAcquireResourceShared(uint8_t *res) {
     return nb_ExEnterCriticalRegionAndAcquireResourceExclusive(res);
 }
-static void nb_ExFlushLookasideListEx(void *ll) { (void)ll; }
-static uint32_t nb_ExGetExclusiveWaiterCount(const void *res) { (void)res; return 0u; }
-static uint32_t nb_ExGetSharedWaiterCount(const void *res) { (void)res; return 0u; }
 static int32_t nb_ExGetSystemFirmwareTable(uint32_t sig, uint32_t id, void *buf, uint32_t len, uint32_t *ret_len) {
     (void)sig; (void)id; (void)buf; (void)len;
     if (ret_len) *ret_len = 0u;
@@ -586,21 +529,17 @@ static int32_t nb_ExSetFirmwareEnvironmentVariable(const NbUnicodeString *n, con
     if (!n || !n->buffer || !g) return NB_STATUS_INVALID_PARAMETER;
     return NB_STATUS_NOT_SUPPORTED;
 }
-static void nb_ExSetResourceOwnerPointer(void *res, void *owner) { (void)res; (void)owner; }
-static void nb_ExSetResourceOwnerPointerEx(void *res, void *owner, uint32_t flags) { (void)res; (void)owner; (void)flags; }
 static uint32_t nb_ExSetTimerResolution(uint32_t desired, uint8_t set) {
     if (set && desired >= 5000u && desired <= 156250u) g_nb_res_bytes = desired;
     return g_nb_res_bytes;
 }
 static uint8_t nb_ExTryQueueWorkItem(void *wi, uint32_t qt) { (void)qt; return wi ? 1u : 0u; }
-static void nb_ExUnregisterExtension(void *handle) { (void)handle; }
 static uint32_t nb_FsRtlQueryMaximumVirtualDiskNestingLevel(void) { return 2u; }
 static int32_t nb_FsRtlValidateReparsePointBuffer(uint32_t len, const uint8_t *buf) {
     if (!buf || len < 8u) return NB_STATUS_INVALID_PARAMETER;
     uint16_t dlen = *(const uint16_t *)(buf + 4u);
     return (8u + (uint32_t)dlen <= len) ? NB_STATUS_SUCCESS : NB_STATUS_INVALID_PARAMETER;
 }
-static uint32_t nb_HalSetBusDataByOffset(uint32_t t, uint32_t b, uint32_t s, const void *buf, uint32_t off, uint32_t len) { (void)t; (void)b; (void)s; (void)buf; (void)off; (void)len; return 0u; }
 static uint8_t nb_HalTranslateBusAddress(uint32_t it, uint32_t bn, int64_t ba, uint32_t *as, int64_t *ta) {
     (void)it; (void)bn; (void)as; if (!ta) return 0u; *ta = ba; return 1u;
 }
@@ -608,7 +547,6 @@ static uint8_t nb_InbvCheckDisplayOwnership(void) { return (uint8_t)g_nb_inbv_ow
 static void nb_InbvEnableBootDriver(uint8_t en) { g_nb_inbv_owned = en ? 1u : 0u; }
 static void nb_InbvNotifyDisplayOwnershipLost(void *cb) { (void)cb; g_nb_inbv_owned = 0u; }
 static uint32_t nb_InbvSetTextColor(uint32_t c) { uint32_t o = g_nb_inbv_color; g_nb_inbv_color = c; return o; }
-static void nb_IoClearActivityIdThread(const uint8_t *old_id) { (void)old_id; }
 static int32_t nb_IoConnectInterrupt(void **out, void *sr, void *ctx, void *lock, uint32_t vec, uint8_t irql, uint8_t sirql, uint32_t mode, uint8_t share, uint64_t aff, uint8_t fp) {
     (void)sr; (void)ctx; (void)lock; (void)vec; (void)irql; (void)sirql; (void)mode; (void)share; (void)aff; (void)fp;
     if (!out || !sr) return NB_STATUS_INVALID_PARAMETER;
@@ -650,7 +588,6 @@ static int32_t nb_IoCsqInsertIrpEx(NbIoCsqEx *csq, uint8_t *irp, NbCsqCtx *ctx, 
     return st;
 }
 static int32_t nb_IoDecrementKeepAliveCount(void *p, void *fo) { (void)p; (void)fo; if (g_nb_keepalive > 0u) __atomic_sub_fetch(&g_nb_keepalive, 1u, __ATOMIC_SEQ_CST); return NB_STATUS_SUCCESS; }
-static void nb_IoDisconnectInterrupt(void *intr) { (void)intr; }
 static int32_t nb_IoEnumerateDeviceObjectList(uint8_t *drv, uint8_t **list, uint32_t sz, uint32_t *actual) {
     if (!drv || !actual) return NB_STATUS_INVALID_PARAMETER;
     uint32_t cnt = 0u;
@@ -662,7 +599,6 @@ static int32_t nb_IoEnumerateDeviceObjectList(uint8_t *drv, uint8_t **list, uint
     *actual = cnt;
     return (cnt * 8u <= sz) ? NB_STATUS_SUCCESS : NB_STATUS_BUFFER_TOO_SMALL;
 }
-static void nb_IoFreeErrorLogEntry(void *el) { (void)el; }
 static const uint8_t *nb_IoGetActivityIdThread(void) { return NULL; }
 static int32_t nb_IoGetAffinityInterrupt(void *intr, NbGroupAffinity *aff) {
     if (!intr || !aff) return NB_STATUS_INVALID_PARAMETER;
@@ -676,7 +612,6 @@ static uint8_t *nb_IoGetAttachedDevice(uint8_t *dev) {
 }
 static void *nb_IoGetDeviceToVerify(const void *t) { (void)t; return NULL; }
 static void *nb_IoGetInitiatorProcess(void *fo) { (void)fo; return NULL; }
-static uint32_t nb_IoGetPagingIoPriority(const void *irp) { (void)irp; return 0u; }
 static int32_t nb_IoIncrementKeepAliveCount(void *p, void *fo) { (void)p; (void)fo; __atomic_add_fetch(&g_nb_keepalive, 1u, __ATOMIC_SEQ_CST); return NB_STATUS_SUCCESS; }
 static int32_t nb_IoInitializeTimer(void *dev, void (*rtn)(void *, void *), void *ctx) {
     if (!dev || !rtn) return NB_STATUS_INVALID_PARAMETER;
@@ -685,22 +620,17 @@ static int32_t nb_IoInitializeTimer(void *dev, void (*rtn)(void *, void *), void
     }
     return NB_STATUS_INSUFFICIENT_RESOURCES;
 }
-static uint8_t nb_IoIsFileObjectIgnoringSharing(const void *fo) { (void)fo; return 0u; }
-static uint8_t nb_IoIsInitiator32bitProcess(void *irp) { (void)irp; return 0u; }
 static uint8_t nb_IoIsOperationSynchronous(const uint8_t *irp) { if (!irp) return 0u; return ((*(const uint32_t *)(irp + 0x10u) & 0x04u) != 0u) ? 1u : 0u; }
-static uint8_t nb_IoIsSystemThread(const void *t) { (void)t; return 1u; }
 static int32_t nb_IoQueryDeviceDescription(const void *bus, const void *bn, const void *ct, const void *cn, const void *pt, const void *pn, void *cb, void *ctx) {
     (void)bus; (void)bn; (void)ct; (void)cn; (void)pt; (void)pn; (void)cb; (void)ctx;
     return NB_STATUS_OBJECT_NAME_NOT_FOUND;
 }
-static uint8_t nb_IoRaiseInformationalHardError(int32_t st, NbUnicodeString *s, void *t) { (void)st; (void)s; (void)t; return 0u; }
 static int32_t nb_IoReportResourceUsage(NbUnicodeString *cls, void *drv, void *dl, uint32_t dsz, void *dev, void *rl, uint32_t rsz, uint8_t ovr, uint8_t *conflict) {
     (void)cls; (void)drv; (void)dl; (void)dsz; (void)dev; (void)rl; (void)rsz; (void)ovr;
     if (conflict) *conflict = 0u;
     return NB_STATUS_SUCCESS;
 }
 static const uint8_t *nb_IoSetActivityIdThread(const uint8_t *id) { (void)id; return NULL; }
-static void nb_IoSetDeviceToVerify(void *t, void *d) { (void)t; (void)d; }
 static void nb_IoStartTimer(void *dev) { for (uint32_t i = 0u; i < 32u; i++) if (g_nb_timers[i].in_use && g_nb_timers[i].device_object == dev) g_nb_timers[i].active = 1u; }
 static int32_t nb_IoSteerInterrupt(void *intr, const NbGroupAffinity *aff, uint32_t flags) { (void)flags; if (!intr || !aff) return NB_STATUS_INVALID_PARAMETER; return NB_STATUS_SUCCESS; }
 static void nb_IoStopTimer(void *dev) { for (uint32_t i = 0u; i < 32u; i++) if (g_nb_timers[i].in_use && g_nb_timers[i].device_object == dev) g_nb_timers[i].active = 0u; }
@@ -725,10 +655,7 @@ static int32_t nb_IoWMISetNotificationCallback(void *blk, void *cb, void *ctx) {
     (void)ctx; if (!blk || !cb) return NB_STATUS_INVALID_PARAMETER; return NB_STATUS_SUCCESS;
 }
 static uint8_t nb_IoWithinStackLimits(uint64_t lo, uint64_t hi) { return (lo <= hi) ? 1u : 0u; }
-static uint8_t nb_KdPollBreakIn(void) { return 0u; }
 static void nb_KeAcquireGuardedMutexUnsafe(int32_t *m) { if (m) __atomic_store_n(m, 0, __ATOMIC_SEQ_CST); }
-static uint8_t nb_KeAlertThread(void *t, int8_t mode) { (void)t; (void)mode; return 0u; }
-static uint8_t nb_KeAreApcsDisabled(void) { return 0u; }
 static int32_t nb_KeConvertAuxiliaryCounterToPerformanceCounter(uint64_t aux, uint64_t *perf, uint64_t *err) {
     if (!perf) return NB_STATUS_INVALID_PARAMETER;
     *perf = aux;
@@ -751,7 +678,6 @@ static uint8_t nb_KeDeregisterBugCheckReasonCallback(void *rec) {
     }
     return 0u;
 }
-static void nb_KeFreeCalloutStack(void *s) { (void)s; }
 static void nb_KeInitializeApc(uint8_t *apc, void *thr, uint32_t env, void *kr, void *rr, void *nr, int8_t mode, void *ctx) {
     (void)env; if (!apc) return; nb_zero(apc, 88u);
     *(void **)(apc + 8) = thr; *(void **)(apc + 32) = kr; *(void **)(apc + 40) = rr; *(void **)(apc + 48) = nr; *(void **)(apc + 56) = ctx; apc[81] = (uint8_t)mode;
@@ -786,7 +712,6 @@ static uint8_t nb_KeRegisterBugCheckReasonCallback(void *rec, void *routine, uin
     return 1u;
 }
 static void nb_KeReleaseGuardedMutexUnsafe(int32_t *m) { if (m) __atomic_store_n(m, 1, __ATOMIC_RELEASE); }
-static void nb_KeRestoreExtendedProcessorState(void *save) { (void)save; }
 static void nb_KeRevertToUserAffinityThreadEx(uint64_t aff) {
     g_nb_saved_aff_mask = (aff != 0u) ? aff : 1u;
 }
@@ -810,10 +735,8 @@ static int32_t nb_KeSetTargetProcessorDpcEx(NbDpc *dpc, const void *pn) {
     dpc->type_imp_num = (dpc->type_imp_num & 0xFFFFu) | ((uint32_t)n[2] << 16);
     return NB_STATUS_SUCCESS;
 }
-static uint8_t nb_KeShouldYieldProcessor(void) { return 0u; }
 static uint8_t nb_KeTryToAcquireInStackQueuedSpinLockAtDpcLevel(uint64_t *lock, void *qh) { (void)qh; return nb_KeTryToAcquireSpinLockAtDpcLevel(lock); }
 static uint8_t nb_KeTryToAcquireSpinLockAtDpcLevel(uint64_t *lock) { if (!lock) return 0u; uint64_t e = 0u; return __atomic_compare_exchange_n(lock, &e, 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED) ? 1u : 0u; }
-static int32_t nb_MmAddPhysicalMemory(int64_t *base, int64_t *nbytes) { (void)base; (void)nbytes; return NB_STATUS_NOT_SUPPORTED; }
 static void *nb_MmAllocateContiguousMemory(size_t n, int64_t hi) { (void)hi; return nb_pool_alloc(n); }
 static void *nb_MmAllocateContiguousMemorySpecifyCache(size_t n, int64_t lo, int64_t hi, int64_t b, uint32_t ct) { (void)lo; (void)hi; (void)b; (void)ct; return nb_pool_alloc(n); }
 static void *nb_MmAllocateContiguousNodeMemory(size_t n, int64_t lo, int64_t hi, int64_t b, uint32_t prot, uint32_t node) { (void)lo; (void)hi; (void)b; (void)prot; (void)node; return nb_pool_alloc(n); }
@@ -846,15 +769,10 @@ static NbMdl *nb_MmCreateMdl(NbMdl *buf, void *base, size_t len) {
     m->byte_offset = off;
     return m;
 }
-static uint8_t nb_MmFlushImageSection(void *sec, uint32_t type) { (void)sec; (void)type; return 1u; }
-static void nb_MmFreeContiguousMemory(void *base) { (void)base; }
-static void nb_MmFreeContiguousMemorySpecifyCache(void *base, size_t n, uint32_t ct) { (void)base; (void)n; (void)ct; }
-static void nb_MmFreeNonCachedMemory(void *base, size_t n) { (void)base; (void)n; }
 static void nb_MmFreePagesFromMdl(NbMdl *mdl) { if (mdl) mdl->mdl_flags = 0; }
 static void nb_MmFreePagesFromMdlEx(NbMdl *mdl, uint32_t flags) { (void)flags; if (mdl) mdl->mdl_flags = 0; }
 static NbPhysMemRange *nb_MmGetPhysicalMemoryRanges(void) { return g_nb_phys_ranges; }
 static void *nb_MmGetVirtualForPhysical(int64_t pa) { return (pa == 0) ? NULL : (void *)(uintptr_t)pa; }
-static uint8_t nb_MmIsRecursiveIoFault(void) { return 0u; }
 static void nb_MmLockPagableSectionByHandle(void *h) { (void)h; __atomic_add_fetch(&g_nb_page_lock_cnt, 1u, __ATOMIC_SEQ_CST); }
 static void *nb_MmMapLockedPagesWithReservedMapping(void *tag, uint32_t ptag, NbMdl *mdl, uint32_t ct) {
     (void)ptag; (void)ct; if (!tag || !mdl) return NULL;
@@ -865,28 +783,19 @@ static void *nb_MmMapLockedPagesWithReservedMapping(void *tag, uint32_t ptag, Nb
 static int32_t nb_MmMapMdl(NbMdl *mdl, uint32_t prot, void *cb, void *ctx) { (void)prot; (void)cb; (void)ctx; if (!mdl) return NB_STATUS_INVALID_PARAMETER; mdl->mapped_system_va = (void *)((uint8_t *)mdl->start_va + mdl->byte_offset); mdl->mdl_flags |= 1; return NB_STATUS_SUCCESS; }
 static void *nb_MmMapMemoryDumpMdl(NbMdl *mdl) { return mdl ? (void *)((uint8_t *)mdl->start_va + mdl->byte_offset) : NULL; }
 static int32_t nb_MmProtectMdlSystemAddress(NbMdl *mdl, uint32_t prot) { (void)prot; return mdl ? NB_STATUS_SUCCESS : NB_STATUS_INVALID_PARAMETER; }
-static int32_t nb_MmRemovePhysicalMemory(int64_t *base, int64_t *nbytes) { (void)base; (void)nbytes; return NB_STATUS_NOT_SUPPORTED; }
-static void nb_MmUnmapReservedMapping(void *base, uint32_t tag, void *tag_ptr) { (void)base; (void)tag; (void)tag_ptr; }
 static int32_t nb_NtClose(void *h) { return h ? NB_STATUS_INVALID_HANDLE : NB_STATUS_INVALID_HANDLE; }
 static int32_t nb_NtCreateFile(void **h, uint32_t acc, void *oa, void *iosb) { (void)acc; (void)iosb; if (!h || !oa) return NB_STATUS_INVALID_PARAMETER; *h = NULL; return NB_STATUS_OBJECT_NAME_NOT_FOUND; }
 static int32_t nb_NtQueryInformationFile(void *h, void *iosb, void *fi, uint32_t len, uint32_t cls) { (void)iosb; (void)fi; (void)len; (void)cls; return h ? NB_STATUS_INVALID_HANDLE : NB_STATUS_INVALID_HANDLE; }
 static int32_t nb_NtWaitForSingleObject(void *h, uint8_t al, const int64_t *to) { (void)al; (void)to; return h ? NB_STATUS_INVALID_HANDLE : NB_STATUS_INVALID_HANDLE; }
-static void nb_ObDereferenceSecurityDescriptor(void *sd, uint32_t c) { (void)sd; (void)c; }
 static int32_t nb_ObDuplicateObject(void *sp, void *sh, void *tp, void **th, uint32_t acc, uint32_t ha, uint32_t opts, int8_t pm) { (void)sp; (void)sh; (void)tp; (void)acc; (void)ha; (void)opts; (void)pm; if (!th) return NB_STATUS_INVALID_PARAMETER; *th = NULL; return NB_STATUS_INVALID_HANDLE; }
-static void nb_ObReferenceSecurityDescriptor(void *sd, uint32_t c) { (void)sd; (void)c; }
-static void nb_ObReleaseObjectSecurity(void *sd, uint8_t mem_alloc) { (void)sd; (void)mem_alloc; }
-static void nb_PcwCloseInstance(void *inst) { (void)inst; }
 static int32_t nb_PcwCreateInstance(void **inst, void *reg, const NbUnicodeString *n, uint32_t c, const void *d) { (void)c; (void)d; if (!inst || !reg || !n) return NB_STATUS_INVALID_PARAMETER; *inst = reg; return NB_STATUS_SUCCESS; }
 static int32_t nb_PcwRegister(void **reg, const void *info) { if (!reg || !info || g_nb_pcw_cnt >= 32u) return NB_STATUS_INVALID_PARAMETER; g_nb_pcw_regs[g_nb_pcw_cnt] = (void *)info; *reg = &g_nb_pcw_regs[g_nb_pcw_cnt++]; return NB_STATUS_SUCCESS; }
-static void nb_PcwUnregister(void *reg) { (void)reg; }
 static int32_t nb_PoClearPowerRequest(void *req, uint32_t type) { (void)type; return req ? NB_STATUS_SUCCESS : NB_STATUS_INVALID_PARAMETER; }
 static int32_t nb_PoCreatePowerRequest(void **req, void *dev, void *ctx) {
     (void)ctx; if (!req || !dev || g_nb_pwr_req_cnt >= 32u) return NB_STATUS_INVALID_PARAMETER;
     g_nb_pwr_reqs[g_nb_pwr_req_cnt] = dev; *req = &g_nb_pwr_reqs[g_nb_pwr_req_cnt++];
     return NB_STATUS_SUCCESS;
 }
-static void nb_PoDeletePowerRequest(void *req) { (void)req; }
-static void nb_PoFxNotifySurprisePowerOn(void *pdo) { (void)pdo; }
 static uint32_t *nb_PoRegisterDeviceForIdleDetection(void *dev, uint32_t cons, uint32_t perf, uint32_t state) {
     (void)cons; (void)perf; (void)state; if (!dev) return NULL;
     return (uint32_t *)nb_pool_alloc(16u);
@@ -899,27 +808,18 @@ static void *nb_PoRegisterSystemState(void *h, uint32_t flags) {
 }
 static void nb_PoSetDeviceBusyEx(uint32_t *idle) { if (idle) *idle = 0u; }
 static int32_t nb_PoSetPowerRequest(void *req, uint32_t type) { (void)type; return req ? NB_STATUS_SUCCESS : NB_STATUS_INVALID_PARAMETER; }
-static void nb_PoSetSystemWakeDevice(void *pdo) { (void)pdo; }
-static void nb_PoUnregisterSystemState(void *h) { (void)h; }
-static int32_t nb_PsChargeProcessPoolQuota(void *p, uint32_t pt, size_t amt) { (void)p; (void)pt; (void)amt; return NB_STATUS_SUCCESS; }
-static uint32_t nb_PsGetCurrentProcessSessionId(void) { return 0u; }
 static void *nb_PsGetCurrentSilo(void) { return NULL; }
 static int64_t nb_PsGetProcessCreateTimeQuadPart(const void *p) { (void)p; return 134116992000000000LL; }
 static const char *nb_PsGetProcessImageFileName(const void *p) { return p ? "System" : ""; }
 static void *nb_PsGetProcessInheritedFromUniqueProcessId(const void *p) { (void)p; return NULL; }
-static uint64_t nb_PsGetProcessSequenceNumber(const void *p) { (void)p; return 1u; }
 static void *nb_PsGetProcessWin32WindowStation(const void *p) { (void)p; return NULL; }
 static int32_t nb_PsGetSiloContainerId(const void *s, void *g) { (void)s; if (!g) return NB_STATUS_INVALID_PARAMETER; nb_zero(g, 16u); return NB_STATUS_SUCCESS; }
-static uint32_t nb_PsGetSiloIdentifier(const void *s) { (void)s; return 0u; }
 static void *nb_PsGetThreadId(const void *t) { (void)t; return (void *)(uintptr_t)4u; }
 static void *nb_PsGetThreadProcessId(const void *t) { (void)t; return (void *)(uintptr_t)4u; }
-static uint32_t nb_PsGetThreadSessionId(const void *t) { (void)t; return 0u; }
-static uint8_t nb_PsIsProtectedProcess(const void *p) { (void)p; return 0u; }
 static uint8_t nb_PsIsSystemProcess(const void *p) { return p ? 1u : 0u; }
 static int32_t nb_PsLookupProcessByProcessId(void *pid, void **proc) { (void)pid; if (!proc) return NB_STATUS_INVALID_PARAMETER; *proc = NULL; return NB_STATUS_NOT_FOUND; }
 static int32_t nb_PsLookupThreadByThreadId(void *tid, void **thr) { (void)tid; if (!thr) return NB_STATUS_INVALID_PARAMETER; *thr = NULL; return NB_STATUS_NOT_FOUND; }
 static void *nb_PsReferenceImpersonationToken(void *t, uint8_t *cp, uint8_t *eff, uint32_t *lvl) { (void)t; if (cp) *cp = 0u; if (eff) *eff = 0u; if (lvl) *lvl = 0u; return NULL; }
-static void nb_PsReturnPoolQuota(void *p, uint32_t pt, size_t amt) { (void)p; (void)pt; (void)amt; }
 static int32_t nb_PsSetCreateProcessNotifyRoutine(void *rtn, uint8_t remove) {
     if (!rtn) return NB_STATUS_INVALID_PARAMETER;
     if (remove) { for (uint32_t i = 0u; i < g_nb_proc_notif_cnt; i++) if (g_nb_proc_notifs[i] == rtn) { g_nb_proc_notifs[i] = g_nb_proc_notifs[--g_nb_proc_notif_cnt]; return NB_STATUS_SUCCESS; } return NB_STATUS_INVALID_PARAMETER; }
@@ -983,7 +883,6 @@ static int32_t nb_RtlGenerateClass5Guid(const uint8_t *ns, const uint8_t *data, 
     out[7] = (uint8_t)((out[7] & 0x0Fu) | 0x50u); out[8] = (uint8_t)((out[8] & 0x3Fu) | 0x80u);
     return NB_STATUS_SUCCESS;
 }
-static uint32_t nb_RtlGetActiveConsoleId(void) { return 1u; }
 static void nb_RtlGetCallersAddress(void **a, void **b) { if (a) *a = NULL; if (b) *b = NULL; }
 static int32_t nb_RtlGetControlSecurityDescriptor(const uint8_t *sd, uint16_t *ctrl, uint32_t *rev) {
     if (!sd || !ctrl || !rev) return NB_STATUS_INVALID_PARAMETER;
@@ -1115,7 +1014,6 @@ static int32_t nb_RtlIpv6StringToAddressW(const uint16_t *s, const uint16_t **te
     if (term) *term = s + (size_t)(ta ? (ta - tmp) : 0);
     return st;
 }
-static uint8_t nb_RtlIsMultiSessionSku(void) { return 0u; }
 static int32_t nb_RtlMultiByteToUnicodeN(uint16_t *uni, uint32_t max_b, uint32_t *out_b, const char *mb, uint32_t mb_b) {
     if (!uni || !mb) return NB_STATUS_INVALID_PARAMETER;
     uint32_t max_c = max_b / 2u; uint32_t n = (mb_b < max_c) ? mb_b : max_c;
@@ -1165,7 +1063,6 @@ static void nb_RtlRbReplaceNode(NbRbNode **root, NbRbNode *old_n, NbRbNode *new_
     if (new_n->right) new_n->right->parent_value = (uint64_t)(uintptr_t)new_n;
 }
 static void nb_RtlRunOnceInitialize(void **ro) { if (ro) *ro = NULL; }
-static int32_t nb_RtlSetPortableOperatingSystem(uint8_t p) { (void)p; return NB_STATUS_SUCCESS; }
 static int32_t nb_RtlUnicodeToMultiByteSize(uint32_t *out_b, const uint16_t *u, uint32_t ub) { if (!out_b) return NB_STATUS_INVALID_PARAMETER; (void)u; *out_b = ub / 2u; return NB_STATUS_SUCCESS; }
 static int32_t nb_RtlUnicodeToOemN(char *o, uint32_t max_b, uint32_t *ob, const uint16_t *u, uint32_t ub) {
     if (!o || !u) return NB_STATUS_INVALID_PARAMETER;
@@ -1181,10 +1078,7 @@ static void nb_SeCaptureSubjectContextEx(void *t, void *p, uint8_t *sc) { (void)
 static int32_t nb_SeConvertStringSecurityDescriptorToSecurityDescriptor(const uint16_t *s, uint32_t rev, void **sd, uint32_t *sz) { (void)s; (void)rev; if (!sd) return NB_STATUS_INVALID_PARAMETER; *sd = NULL; if (sz) *sz = 0u; return NB_STATUS_NOT_SUPPORTED; }
 static int32_t nb_SeDeassignSecurity(void **sd) { if (sd) *sd = NULL; return NB_STATUS_SUCCESS; }
 static int32_t nb_SeQuerySessionIdToken(void *tok, uint32_t *sid) { (void)tok; if (!sid) return NB_STATUS_INVALID_PARAMETER; *sid = 0u; return NB_STATUS_SUCCESS; }
-static void nb_SeReleaseSecurityDescriptor(void *sd, int8_t mode, uint8_t cap) { (void)sd; (void)mode; (void)cap; }
-static uint8_t nb_SeTokenIsRestricted(const void *tok) { (void)tok; return 0u; }
 static uint8_t nb_SeValidSecurityDescriptor(uint32_t len, const uint8_t *sd) { if (!sd || len < 20u) return 0u; return (sd[0] == 1u) ? 1u : 0u; }
-static int32_t nb_WheaConfigureErrorSource(uint32_t type, void *cfg) { (void)type; (void)cfg; return NB_STATUS_NOT_SUPPORTED; }
 static int32_t nb_WheaReportHwError(void *pkt) { return pkt ? NB_STATUS_NOT_SUPPORTED : NB_STATUS_INVALID_PARAMETER; }
 static int32_t nb_WmiTraceMessage(uint64_t h, uint32_t flags, const uint8_t *guid, uint16_t num, ...) { (void)flags; (void)guid; (void)num; return (h != 0u) ? NB_STATUS_SUCCESS : NB_STATUS_INVALID_HANDLE; }
 static int32_t nb_WmiTraceMessageVa(uint64_t h, uint32_t flags, const uint8_t *guid, uint16_t num, va_list ap) { (void)flags; (void)guid; (void)num; (void)ap; return (h != 0u) ? NB_STATUS_SUCCESS : NB_STATUS_INVALID_HANDLE; }
@@ -1193,7 +1087,6 @@ static int32_t nb__i64tow_s(int64_t val, uint16_t *buf, size_t cnt, int32_t radi
     if (radix == 10 && val < 0) { buf[0] = '-'; return nb__ui64tow_s((uint64_t)(-(val + 1)) + 1u, buf + 1, cnt - 1u, 10); }
     return nb__ui64tow_s((uint64_t)val, buf, cnt, radix);
 }
-static void nb__local_unwind(void *frame, void *target) { (void)frame; (void)target; }
 static int32_t nb__ui64tow_s(uint64_t val, uint16_t *buf, size_t cnt, int32_t radix) {
     static const char digs[] = "0123456789abcdefghijklmnopqrstuvwxyz";
     if (!buf || cnt == 0u || radix < 2 || radix > 36) return NB_EINVAL;
@@ -1245,9 +1138,16 @@ static char *nb_strtok_s(char *s, const char *delim, char **ctx) {
 static int32_t nb_swscanf_s(const uint16_t *s, const uint16_t *fmt, ...) { (void)s; (void)fmt; return 0; }
 
 /* ---------- Strictly ASCII-sorted O(log2 N) lookup table ---------- */
+/* Shared trivial stubs (replaces identical constant-return/no-op bodies). */
+static void nb_stub_noop(void) {}
+static uint64_t nb_stub_ret_0(void) { return 0u; }
+static uint64_t nb_stub_ret_1(void) { return 1u; }
+static int32_t nb_stub_ret_success(void) { return NB_STATUS_SUCCESS; }
+static int32_t nb_stub_ret_not_supported(void) { return NB_STATUS_NOT_SUPPORTED; }
+
 const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "EmClientQueryRuleState", (void *)nb_EmClientQueryRuleState },
-    { "EtwEventEnabled", (void *)nb_EtwEventEnabled },
+    { "EtwEventEnabled", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "EtwTelemetryCoverageReport", (void *)nb_EtwTelemetryCoverageReport },
     { "EtwWriteEx", (void *)nb_EtwWriteEx },
     { "EtwWriteString", (void *)nb_EtwWriteString },
@@ -1257,12 +1157,12 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "ExAllocatePool", (void *)nb_ExAllocatePool },
     { "ExAllocatePoolWithQuota", (void *)nb_ExAllocatePoolWithQuota },
     { "ExAllocatePoolWithTagPriority", (void *)nb_ExAllocatePoolWithTagPriority },
-    { "ExDisableResourceBoostLite", (void *)nb_ExDisableResourceBoostLite },
+    { "ExDisableResourceBoostLite", (void *)(uintptr_t)&nb_stub_noop },
     { "ExEnterCriticalRegionAndAcquireResourceExclusive", (void *)nb_ExEnterCriticalRegionAndAcquireResourceExclusive },
     { "ExEnterCriticalRegionAndAcquireResourceShared", (void *)nb_ExEnterCriticalRegionAndAcquireResourceShared },
-    { "ExFlushLookasideListEx", (void *)nb_ExFlushLookasideListEx },
-    { "ExGetExclusiveWaiterCount", (void *)nb_ExGetExclusiveWaiterCount },
-    { "ExGetSharedWaiterCount", (void *)nb_ExGetSharedWaiterCount },
+    { "ExFlushLookasideListEx", (void *)(uintptr_t)&nb_stub_noop },
+    { "ExGetExclusiveWaiterCount", (void *)(uintptr_t)&nb_stub_ret_0 },
+    { "ExGetSharedWaiterCount", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "ExGetSystemFirmwareTable", (void *)nb_ExGetSystemFirmwareTable },
     { "ExQueryTimerResolution", (void *)nb_ExQueryTimerResolution },
     { "ExRaiseAccessViolation", (void *)nb_ExRaiseAccessViolation },
@@ -1272,48 +1172,48 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "ExReleaseRundownProtectionEx", (void *)nb_ExReleaseRundownProtectionEx },
     { "ExRundownCompletedCacheAware", (void *)nb_ExRundownCompletedCacheAware },
     { "ExSetFirmwareEnvironmentVariable", (void *)nb_ExSetFirmwareEnvironmentVariable },
-    { "ExSetResourceOwnerPointer", (void *)nb_ExSetResourceOwnerPointer },
-    { "ExSetResourceOwnerPointerEx", (void *)nb_ExSetResourceOwnerPointerEx },
+    { "ExSetResourceOwnerPointer", (void *)(uintptr_t)&nb_stub_noop },
+    { "ExSetResourceOwnerPointerEx", (void *)(uintptr_t)&nb_stub_noop },
     { "ExSetTimerResolution", (void *)nb_ExSetTimerResolution },
     { "ExTryQueueWorkItem", (void *)nb_ExTryQueueWorkItem },
-    { "ExUnregisterExtension", (void *)nb_ExUnregisterExtension },
+    { "ExUnregisterExtension", (void *)(uintptr_t)&nb_stub_noop },
     { "FsRtlQueryMaximumVirtualDiskNestingLevel", (void *)nb_FsRtlQueryMaximumVirtualDiskNestingLevel },
     { "FsRtlValidateReparsePointBuffer", (void *)nb_FsRtlValidateReparsePointBuffer },
     { "HalPrivateDispatchTable", (void *)&HalPrivateDispatchTable[0] },
-    { "HalSetBusDataByOffset", (void *)nb_HalSetBusDataByOffset },
+    { "HalSetBusDataByOffset", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "HalTranslateBusAddress", (void *)nb_HalTranslateBusAddress },
     { "InbvCheckDisplayOwnership", (void *)nb_InbvCheckDisplayOwnership },
     { "InbvEnableBootDriver", (void *)nb_InbvEnableBootDriver },
     { "InbvNotifyDisplayOwnershipLost", (void *)nb_InbvNotifyDisplayOwnershipLost },
     { "InbvSetTextColor", (void *)nb_InbvSetTextColor },
-    { "IoClearActivityIdThread", (void *)nb_IoClearActivityIdThread },
+    { "IoClearActivityIdThread", (void *)(uintptr_t)&nb_stub_noop },
     { "IoConnectInterrupt", (void *)nb_IoConnectInterrupt },
     { "IoCreateUnprotectedSymbolicLink", (void *)nb_IoCreateUnprotectedSymbolicLink },
     { "IoCsqInitializeEx", (void *)nb_IoCsqInitializeEx },
     { "IoCsqInsertIrpEx", (void *)nb_IoCsqInsertIrpEx },
     { "IoDecrementKeepAliveCount", (void *)nb_IoDecrementKeepAliveCount },
-    { "IoDisconnectInterrupt", (void *)nb_IoDisconnectInterrupt },
+    { "IoDisconnectInterrupt", (void *)(uintptr_t)&nb_stub_noop },
     { "IoEnumerateDeviceObjectList", (void *)nb_IoEnumerateDeviceObjectList },
-    { "IoFreeErrorLogEntry", (void *)nb_IoFreeErrorLogEntry },
+    { "IoFreeErrorLogEntry", (void *)(uintptr_t)&nb_stub_noop },
     { "IoGetActivityIdThread", (void *)nb_IoGetActivityIdThread },
     { "IoGetAffinityInterrupt", (void *)nb_IoGetAffinityInterrupt },
     { "IoGetAttachedDevice", (void *)nb_IoGetAttachedDevice },
     { "IoGetDeviceToVerify", (void *)nb_IoGetDeviceToVerify },
     { "IoGetInitiatorProcess", (void *)nb_IoGetInitiatorProcess },
-    { "IoGetPagingIoPriority", (void *)nb_IoGetPagingIoPriority },
+    { "IoGetPagingIoPriority", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "IoIncrementKeepAliveCount", (void *)nb_IoIncrementKeepAliveCount },
     { "IoInitializeTimer", (void *)nb_IoInitializeTimer },
-    { "IoIsFileObjectIgnoringSharing", (void *)nb_IoIsFileObjectIgnoringSharing },
-    { "IoIsInitiator32bitProcess", (void *)nb_IoIsInitiator32bitProcess },
+    { "IoIsFileObjectIgnoringSharing", (void *)(uintptr_t)&nb_stub_ret_0 },
+    { "IoIsInitiator32bitProcess", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "IoIsOperationSynchronous", (void *)nb_IoIsOperationSynchronous },
-    { "IoIsSystemThread", (void *)nb_IoIsSystemThread },
+    { "IoIsSystemThread", (void *)(uintptr_t)&nb_stub_ret_1 },
     { "IoQueryDeviceDescription", (void *)nb_IoQueryDeviceDescription },
-    { "IoRaiseInformationalHardError", (void *)nb_IoRaiseInformationalHardError },
+    { "IoRaiseInformationalHardError", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "IoReadOperationCount", (void *)&IoReadOperationCount },
     { "IoReadTransferCount", (void *)&IoReadTransferCount },
     { "IoReportResourceUsage", (void *)nb_IoReportResourceUsage },
     { "IoSetActivityIdThread", (void *)nb_IoSetActivityIdThread },
-    { "IoSetDeviceToVerify", (void *)nb_IoSetDeviceToVerify },
+    { "IoSetDeviceToVerify", (void *)(uintptr_t)&nb_stub_noop },
     { "IoStartTimer", (void *)nb_IoStartTimer },
     { "IoSteerInterrupt", (void *)nb_IoSteerInterrupt },
     { "IoStopTimer", (void *)nb_IoStopTimer },
@@ -1328,15 +1228,15 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "IoWriteTransferCount", (void *)&IoWriteTransferCount },
     { "KdComPortInUse", (void *)&KdComPortInUse },
     { "KdDebuggerEnabled", (void *)&KdDebuggerEnabled },
-    { "KdPollBreakIn", (void *)nb_KdPollBreakIn },
+    { "KdPollBreakIn", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "KeAcquireGuardedMutexUnsafe", (void *)nb_KeAcquireGuardedMutexUnsafe },
-    { "KeAlertThread", (void *)nb_KeAlertThread },
-    { "KeAreApcsDisabled", (void *)nb_KeAreApcsDisabled },
+    { "KeAlertThread", (void *)(uintptr_t)&nb_stub_ret_0 },
+    { "KeAreApcsDisabled", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "KeConvertAuxiliaryCounterToPerformanceCounter", (void *)nb_KeConvertAuxiliaryCounterToPerformanceCounter },
     { "KeConvertPerformanceCounterToAuxiliaryCounter", (void *)nb_KeConvertPerformanceCounterToAuxiliaryCounter },
     { "KeDeregisterBugCheckCallback", (void *)nb_KeDeregisterBugCheckCallback },
     { "KeDeregisterBugCheckReasonCallback", (void *)nb_KeDeregisterBugCheckReasonCallback },
-    { "KeFreeCalloutStack", (void *)nb_KeFreeCalloutStack },
+    { "KeFreeCalloutStack", (void *)(uintptr_t)&nb_stub_noop },
     { "KeInitializeApc", (void *)nb_KeInitializeApc },
     { "KeInsertQueueApc", (void *)nb_KeInsertQueueApc },
     { "KePulseEvent", (void *)nb_KePulseEvent },
@@ -1349,7 +1249,7 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "KeRegisterBugCheckCallback", (void *)nb_KeRegisterBugCheckCallback },
     { "KeRegisterBugCheckReasonCallback", (void *)nb_KeRegisterBugCheckReasonCallback },
     { "KeReleaseGuardedMutexUnsafe", (void *)nb_KeReleaseGuardedMutexUnsafe },
-    { "KeRestoreExtendedProcessorState", (void *)nb_KeRestoreExtendedProcessorState },
+    { "KeRestoreExtendedProcessorState", (void *)(uintptr_t)&nb_stub_noop },
     { "KeRevertToUserAffinityThreadEx", (void *)nb_KeRevertToUserAffinityThreadEx },
     { "KeSaveExtendedProcessorState", (void *)nb_KeSaveExtendedProcessorState },
     { "KeSetActualBasePriorityThread", (void *)nb_KeSetActualBasePriorityThread },
@@ -1357,11 +1257,11 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "KeSetSystemAffinityThreadEx", (void *)nb_KeSetSystemAffinityThreadEx },
     { "KeSetSystemGroupAffinityThread", (void *)nb_KeSetSystemGroupAffinityThread },
     { "KeSetTargetProcessorDpcEx", (void *)nb_KeSetTargetProcessorDpcEx },
-    { "KeShouldYieldProcessor", (void *)nb_KeShouldYieldProcessor },
+    { "KeShouldYieldProcessor", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "KeTryToAcquireInStackQueuedSpinLockAtDpcLevel", (void *)nb_KeTryToAcquireInStackQueuedSpinLockAtDpcLevel },
     { "KeTryToAcquireSpinLockAtDpcLevel", (void *)nb_KeTryToAcquireSpinLockAtDpcLevel },
     { "KiBugCheckData", (void *)&KiBugCheckData[0] },
-    { "MmAddPhysicalMemory", (void *)nb_MmAddPhysicalMemory },
+    { "MmAddPhysicalMemory", (void *)(uintptr_t)&nb_stub_ret_not_supported },
     { "MmAllocateContiguousMemory", (void *)nb_MmAllocateContiguousMemory },
     { "MmAllocateContiguousMemorySpecifyCache", (void *)nb_MmAllocateContiguousMemorySpecifyCache },
     { "MmAllocateContiguousNodeMemory", (void *)nb_MmAllocateContiguousNodeMemory },
@@ -1371,22 +1271,22 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "MmAllocatePagesForMdlEx", (void *)nb_MmAllocatePagesForMdlEx },
     { "MmAreMdlPagesCached", (void *)nb_MmAreMdlPagesCached },
     { "MmCreateMdl", (void *)nb_MmCreateMdl },
-    { "MmFlushImageSection", (void *)nb_MmFlushImageSection },
-    { "MmFreeContiguousMemory", (void *)nb_MmFreeContiguousMemory },
-    { "MmFreeContiguousMemorySpecifyCache", (void *)nb_MmFreeContiguousMemorySpecifyCache },
-    { "MmFreeNonCachedMemory", (void *)nb_MmFreeNonCachedMemory },
+    { "MmFlushImageSection", (void *)(uintptr_t)&nb_stub_ret_1 },
+    { "MmFreeContiguousMemory", (void *)(uintptr_t)&nb_stub_noop },
+    { "MmFreeContiguousMemorySpecifyCache", (void *)(uintptr_t)&nb_stub_noop },
+    { "MmFreeNonCachedMemory", (void *)(uintptr_t)&nb_stub_noop },
     { "MmFreePagesFromMdl", (void *)nb_MmFreePagesFromMdl },
     { "MmFreePagesFromMdlEx", (void *)nb_MmFreePagesFromMdlEx },
     { "MmGetPhysicalMemoryRanges", (void *)nb_MmGetPhysicalMemoryRanges },
     { "MmGetVirtualForPhysical", (void *)nb_MmGetVirtualForPhysical },
-    { "MmIsRecursiveIoFault", (void *)nb_MmIsRecursiveIoFault },
+    { "MmIsRecursiveIoFault", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "MmLockPagableSectionByHandle", (void *)nb_MmLockPagableSectionByHandle },
     { "MmMapLockedPagesWithReservedMapping", (void *)nb_MmMapLockedPagesWithReservedMapping },
     { "MmMapMdl", (void *)nb_MmMapMdl },
     { "MmMapMemoryDumpMdl", (void *)nb_MmMapMemoryDumpMdl },
     { "MmProtectMdlSystemAddress", (void *)nb_MmProtectMdlSystemAddress },
-    { "MmRemovePhysicalMemory", (void *)nb_MmRemovePhysicalMemory },
-    { "MmUnmapReservedMapping", (void *)nb_MmUnmapReservedMapping },
+    { "MmRemovePhysicalMemory", (void *)(uintptr_t)&nb_stub_ret_not_supported },
+    { "MmUnmapReservedMapping", (void *)(uintptr_t)&nb_stub_noop },
     { "NlsMbCodePageTag", (void *)&NlsMbCodePageTag },
     { "NlsMbOemCodePageTag", (void *)&NlsMbOemCodePageTag },
     { "NlsOemLeadByteInfo", (void *)&NlsOemLeadByteInfo[0] },
@@ -1395,43 +1295,43 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "NtCreateFile", (void *)nb_NtCreateFile },
     { "NtQueryInformationFile", (void *)nb_NtQueryInformationFile },
     { "NtWaitForSingleObject", (void *)nb_NtWaitForSingleObject },
-    { "ObDereferenceSecurityDescriptor", (void *)nb_ObDereferenceSecurityDescriptor },
+    { "ObDereferenceSecurityDescriptor", (void *)(uintptr_t)&nb_stub_noop },
     { "ObDuplicateObject", (void *)nb_ObDuplicateObject },
-    { "ObReferenceSecurityDescriptor", (void *)nb_ObReferenceSecurityDescriptor },
-    { "ObReleaseObjectSecurity", (void *)nb_ObReleaseObjectSecurity },
-    { "PcwCloseInstance", (void *)nb_PcwCloseInstance },
+    { "ObReferenceSecurityDescriptor", (void *)(uintptr_t)&nb_stub_noop },
+    { "ObReleaseObjectSecurity", (void *)(uintptr_t)&nb_stub_noop },
+    { "PcwCloseInstance", (void *)(uintptr_t)&nb_stub_noop },
     { "PcwCreateInstance", (void *)nb_PcwCreateInstance },
     { "PcwRegister", (void *)nb_PcwRegister },
-    { "PcwUnregister", (void *)nb_PcwUnregister },
+    { "PcwUnregister", (void *)(uintptr_t)&nb_stub_noop },
     { "PoClearPowerRequest", (void *)nb_PoClearPowerRequest },
     { "PoCreatePowerRequest", (void *)nb_PoCreatePowerRequest },
-    { "PoDeletePowerRequest", (void *)nb_PoDeletePowerRequest },
-    { "PoFxNotifySurprisePowerOn", (void *)nb_PoFxNotifySurprisePowerOn },
+    { "PoDeletePowerRequest", (void *)(uintptr_t)&nb_stub_noop },
+    { "PoFxNotifySurprisePowerOn", (void *)(uintptr_t)&nb_stub_noop },
     { "PoRegisterDeviceForIdleDetection", (void *)nb_PoRegisterDeviceForIdleDetection },
     { "PoRegisterSystemState", (void *)nb_PoRegisterSystemState },
     { "PoSetDeviceBusyEx", (void *)nb_PoSetDeviceBusyEx },
     { "PoSetPowerRequest", (void *)nb_PoSetPowerRequest },
-    { "PoSetSystemWakeDevice", (void *)nb_PoSetSystemWakeDevice },
-    { "PoUnregisterSystemState", (void *)nb_PoUnregisterSystemState },
-    { "PsChargeProcessPoolQuota", (void *)nb_PsChargeProcessPoolQuota },
-    { "PsGetCurrentProcessSessionId", (void *)nb_PsGetCurrentProcessSessionId },
+    { "PoSetSystemWakeDevice", (void *)(uintptr_t)&nb_stub_noop },
+    { "PoUnregisterSystemState", (void *)(uintptr_t)&nb_stub_noop },
+    { "PsChargeProcessPoolQuota", (void *)(uintptr_t)&nb_stub_ret_success },
+    { "PsGetCurrentProcessSessionId", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "PsGetCurrentSilo", (void *)nb_PsGetCurrentSilo },
     { "PsGetProcessCreateTimeQuadPart", (void *)nb_PsGetProcessCreateTimeQuadPart },
     { "PsGetProcessImageFileName", (void *)nb_PsGetProcessImageFileName },
     { "PsGetProcessInheritedFromUniqueProcessId", (void *)nb_PsGetProcessInheritedFromUniqueProcessId },
-    { "PsGetProcessSequenceNumber", (void *)nb_PsGetProcessSequenceNumber },
+    { "PsGetProcessSequenceNumber", (void *)(uintptr_t)&nb_stub_ret_1 },
     { "PsGetProcessWin32WindowStation", (void *)nb_PsGetProcessWin32WindowStation },
     { "PsGetSiloContainerId", (void *)nb_PsGetSiloContainerId },
-    { "PsGetSiloIdentifier", (void *)nb_PsGetSiloIdentifier },
+    { "PsGetSiloIdentifier", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "PsGetThreadId", (void *)nb_PsGetThreadId },
     { "PsGetThreadProcessId", (void *)nb_PsGetThreadProcessId },
-    { "PsGetThreadSessionId", (void *)nb_PsGetThreadSessionId },
-    { "PsIsProtectedProcess", (void *)nb_PsIsProtectedProcess },
+    { "PsGetThreadSessionId", (void *)(uintptr_t)&nb_stub_ret_0 },
+    { "PsIsProtectedProcess", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "PsIsSystemProcess", (void *)nb_PsIsSystemProcess },
     { "PsLookupProcessByProcessId", (void *)nb_PsLookupProcessByProcessId },
     { "PsLookupThreadByThreadId", (void *)nb_PsLookupThreadByThreadId },
     { "PsReferenceImpersonationToken", (void *)nb_PsReferenceImpersonationToken },
-    { "PsReturnPoolQuota", (void *)nb_PsReturnPoolQuota },
+    { "PsReturnPoolQuota", (void *)(uintptr_t)&nb_stub_noop },
     { "PsSetCreateProcessNotifyRoutine", (void *)nb_PsSetCreateProcessNotifyRoutine },
     { "PsThreadType", (void *)&PsThreadType },
     { "RtlAddAccessAllowedAceEx", (void *)nb_RtlAddAccessAllowedAceEx },
@@ -1444,7 +1344,7 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "RtlFormatCurrentUserKeyPath", (void *)nb_RtlFormatCurrentUserKeyPath },
     { "RtlFreeOemString", (void *)nb_RtlFreeOemString },
     { "RtlGenerateClass5Guid", (void *)nb_RtlGenerateClass5Guid },
-    { "RtlGetActiveConsoleId", (void *)nb_RtlGetActiveConsoleId },
+    { "RtlGetActiveConsoleId", (void *)(uintptr_t)&nb_stub_ret_1 },
     { "RtlGetCallersAddress", (void *)nb_RtlGetCallersAddress },
     { "RtlGetControlSecurityDescriptor", (void *)nb_RtlGetControlSecurityDescriptor },
     { "RtlGetDefaultCodePage", (void *)nb_RtlGetDefaultCodePage },
@@ -1462,7 +1362,7 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "RtlIpv6AddressToStringW", (void *)nb_RtlIpv6AddressToStringW },
     { "RtlIpv6StringToAddressA", (void *)nb_RtlIpv6StringToAddressA },
     { "RtlIpv6StringToAddressW", (void *)nb_RtlIpv6StringToAddressW },
-    { "RtlIsMultiSessionSku", (void *)nb_RtlIsMultiSessionSku },
+    { "RtlIsMultiSessionSku", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "RtlMultiByteToUnicodeN", (void *)nb_RtlMultiByteToUnicodeN },
     { "RtlNtStatusToDosError", (void *)nb_RtlNtStatusToDosError },
     { "RtlNtStatusToDosErrorNoTeb", (void *)nb_RtlNtStatusToDosErrorNoTeb },
@@ -1472,7 +1372,7 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "RtlRbRemoveNode", (void *)nb_RtlRbRemoveNode },
     { "RtlRbReplaceNode", (void *)nb_RtlRbReplaceNode },
     { "RtlRunOnceInitialize", (void *)nb_RtlRunOnceInitialize },
-    { "RtlSetPortableOperatingSystem", (void *)nb_RtlSetPortableOperatingSystem },
+    { "RtlSetPortableOperatingSystem", (void *)(uintptr_t)&nb_stub_ret_success },
     { "RtlUnicodeToMultiByteSize", (void *)nb_RtlUnicodeToMultiByteSize },
     { "RtlUnicodeToOemN", (void *)nb_RtlUnicodeToOemN },
     { "RtlValidRelativeSecurityDescriptor", (void *)nb_RtlValidRelativeSecurityDescriptor },
@@ -1480,15 +1380,15 @@ const NorthGenBulkShimEntry g_north_gen_bulk_shims[] = {
     { "SeConvertStringSecurityDescriptorToSecurityDescriptor", (void *)nb_SeConvertStringSecurityDescriptorToSecurityDescriptor },
     { "SeDeassignSecurity", (void *)nb_SeDeassignSecurity },
     { "SeQuerySessionIdToken", (void *)nb_SeQuerySessionIdToken },
-    { "SeReleaseSecurityDescriptor", (void *)nb_SeReleaseSecurityDescriptor },
-    { "SeTokenIsRestricted", (void *)nb_SeTokenIsRestricted },
+    { "SeReleaseSecurityDescriptor", (void *)(uintptr_t)&nb_stub_noop },
+    { "SeTokenIsRestricted", (void *)(uintptr_t)&nb_stub_ret_0 },
     { "SeValidSecurityDescriptor", (void *)nb_SeValidSecurityDescriptor },
-    { "WheaConfigureErrorSource", (void *)nb_WheaConfigureErrorSource },
+    { "WheaConfigureErrorSource", (void *)(uintptr_t)&nb_stub_ret_not_supported },
     { "WheaReportHwError", (void *)nb_WheaReportHwError },
     { "WmiTraceMessage", (void *)nb_WmiTraceMessage },
     { "WmiTraceMessageVa", (void *)nb_WmiTraceMessageVa },
     { "_i64tow_s", (void *)nb__i64tow_s },
-    { "_local_unwind", (void *)nb__local_unwind },
+    { "_local_unwind", (void *)(uintptr_t)&nb_stub_noop },
     { "_ui64tow_s", (void *)nb__ui64tow_s },
     { "_ultow_s", (void *)nb__ultow_s },
     { "bsearch", (void *)nb_bsearch },

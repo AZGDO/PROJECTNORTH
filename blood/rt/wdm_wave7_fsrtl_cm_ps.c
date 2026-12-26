@@ -239,15 +239,18 @@ void north_wave7_set_exec_flags(uint32_t in_dpc, uint32_t apcs_disabled) {
     __atomic_store_n(&g_w7_apcs_disabled, apcs_disabled ? 1u : 0u, __ATOMIC_RELEASE);
 }
 
-static void w7_zero(void *p, size_t n) {
-    uint8_t *b = (uint8_t *)p;
-    for (size_t i = 0u; i < n; i++) b[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) w7_u64_ua;
+static __attribute__((noinline)) void w7_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile w7_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
 
-static void w7_copy(void *dst, const void *src, size_t n) {
+static __attribute__((noinline)) void w7_copy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
+    while (n >= 8u) { *(volatile w7_u64_ua *)d = *(const volatile w7_u64_ua *)s; d += 8u; s += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = *(const volatile uint8_t *)s++; n--; }
 }
 
 static void *w7_alloc(size_t bytes, uint32_t tag) {

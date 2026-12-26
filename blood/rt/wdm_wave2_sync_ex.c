@@ -197,9 +197,11 @@ void north_wave2_set_time_hooks(W2TimeFn sys_time_fn, W2TimeFn int_time_fn) {
     g_w2_int_time_hook = int_time_fn;
 }
 
-static void w2_zero(void *p, size_t n) {
-    uint8_t *b = (uint8_t *)p;
-    for (size_t i = 0u; i < n; i++) b[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) w2_u64_ua;
+static __attribute__((noinline)) void w2_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile w2_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
 
 static void w2_list_init(W2ListEntry *h) {

@@ -1,16 +1,40 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0 */
 /* Freestanding Blood runtime & bugcheck shim for UEFI / bare-metal x86-64.
- * Zero OS or CRT dependencies.
+ * Zero OS or CRT dependencies; compiled with -ffreestanding -mno-sse -mno-avx.
+ *
+ * ABI / IRQL invariants:
+ *   - No XMM/AVX registers are touched (safe at any IRQL and in UEFI callbacks).
+ *   - Memory primitives handle arbitrary alignment and (for memmove) overlap.
+ *   - Trap handlers serialize bugcheck diagnostics to COM1 and halt forever.
  */
 #include "north_rt.h"
 
 /* ---------- Compiler-required freestanding memory primitives ---------- */
 
+typedef uint64_t __attribute__((may_alias, aligned(1))) rt_u64_ua;
+
 void *memcpy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0; i < n; i++) {
-        d[i] = s[i];
+#if defined(__x86_64__)
+    if (n >= 64u) {
+        size_t cnt = n;
+        void *d_out = d;
+        const void *s_out = s;
+        __asm__ volatile("rep movsb"
+                         : "+D"(d_out), "+S"(s_out), "+c"(cnt)
+                         :
+                         : "memory");
+        return dst;
+    }
+#endif
+    while (n >= 8u) {
+        *(rt_u64_ua *)d = *(const rt_u64_ua *)s;
+        d += 8u; s += 8u; n -= 8u;
+    }
+    while (n != 0u) {
+        *d++ = *s++;
+        n--;
     }
     return dst;
 }
@@ -18,14 +42,35 @@ void *memcpy(void *dst, const void *src, size_t n) {
 void *memmove(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    if (d < s) {
-        for (size_t i = 0; i < n; i++) {
-            d[i] = s[i];
+    if (d == s || n == 0u) {
+        return dst;
+    }
+    uintptr_t ud = (uintptr_t)d;
+    uintptr_t us = (uintptr_t)s;
+    /* Only take memcpy (rep movsb) when ranges are strictly disjoint. */
+    if ((ud < us && (us - ud) >= n) || (ud > us && (ud - us) >= n)) {
+        return memcpy(dst, src, n);
+    }
+    if (ud < us) {
+        while (n >= 8u) {
+            *(rt_u64_ua *)d = *(const rt_u64_ua *)s;
+            d += 8u; s += 8u; n -= 8u;
         }
-    } else if (d > s) {
-        for (size_t i = n; i > 0; i--) {
-            d[i - 1] = s[i - 1];
+        while (n != 0u) {
+            *d++ = *s++;
+            n--;
         }
+        return dst;
+    }
+    d += n;
+    s += n;
+    while (n >= 8u) {
+        d -= 8u; s -= 8u; n -= 8u;
+        *(rt_u64_ua *)d = *(const rt_u64_ua *)s;
+    }
+    while (n != 0u) {
+        *--d = *--s;
+        n--;
     }
     return dst;
 }
@@ -33,8 +78,27 @@ void *memmove(void *dst, const void *src, size_t n) {
 void *memset(void *dst, int c, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     uint8_t v = (uint8_t)c;
-    for (size_t i = 0; i < n; i++) {
-        d[i] = v;
+#if defined(__x86_64__)
+    if (n >= 64u) {
+        size_t cnt = n;
+        void *d_out = d;
+        __asm__ volatile("rep stosb"
+                         : "+D"(d_out), "+c"(cnt)
+                         : "a"(v)
+                         : "memory");
+        return dst;
+    }
+#endif
+    if (n >= 8u) {
+        uint64_t w = (uint64_t)v * 0x0101010101010101ULL;
+        while (n >= 8u) {
+            *(rt_u64_ua *)d = w;
+            d += 8u; n -= 8u;
+        }
+    }
+    while (n != 0u) {
+        *d++ = v;
+        n--;
     }
     return dst;
 }
@@ -42,10 +106,14 @@ void *memset(void *dst, int c, size_t n) {
 int memcmp(const void *a, const void *b, size_t n) {
     const uint8_t *pa = (const uint8_t *)a;
     const uint8_t *pb = (const uint8_t *)b;
-    for (size_t i = 0; i < n; i++) {
-        if (pa[i] != pb[i]) {
-            return (int)pa[i] - (int)pb[i];
+    while (n >= 8u && *(const rt_u64_ua *)pa == *(const rt_u64_ua *)pb) {
+        pa += 8u; pb += 8u; n -= 8u;
+    }
+    while (n != 0u) {
+        if (*pa != *pb) {
+            return (int)*pa - (int)*pb;
         }
+        pa++; pb++; n--;
     }
     return 0;
 }
@@ -54,13 +122,18 @@ int memcmp(const void *a, const void *b, size_t n) {
 
 #define NORTH_RT_POOL_BYTES (256u * 1024u)
 static uint8_t g_rt_pool[NORTH_RT_POOL_BYTES] __attribute__((aligned(16)));
-static size_t g_rt_pool_pos = 0;
+static size_t g_rt_pool_pos = 0u;
 
 void *__blood_rt_bump_alloc(size_t size, size_t align) {
-    if (align == 0) align = 16;
-    size_t mask = align - 1;
+    if (align == 0u) align = 16u;
+    /* Require power-of-two alignment for safe bitmask rounding. */
+    if ((align & (align - 1u)) != 0u) return NULL;
+    size_t mask = align - 1u;
+    if (mask > ((size_t)-1) - g_rt_pool_pos) {
+        return NULL;
+    }
     size_t p = (g_rt_pool_pos + mask) & ~mask;
-    if (p + size > NORTH_RT_POOL_BYTES) {
+    if (p > NORTH_RT_POOL_BYTES || size > NORTH_RT_POOL_BYTES - p) {
         return NULL;
     }
     g_rt_pool_pos = p + size;
@@ -68,12 +141,15 @@ void *__blood_rt_bump_alloc(size_t size, size_t align) {
 }
 
 void *malloc(size_t size) {
-    return __blood_rt_bump_alloc(size, 16);
+    return __blood_rt_bump_alloc(size, 16u);
 }
 
 void *calloc(size_t n, size_t size) {
+    if (size != 0u && n > NORTH_RT_POOL_BYTES / size) {
+        return NULL;
+    }
     size_t total = n * size;
-    void *p = __blood_rt_bump_alloc(total, 16);
+    void *p = __blood_rt_bump_alloc(total, 16u);
     if (p) memset(p, 0, total);
     return p;
 }
@@ -87,17 +163,16 @@ void free(void *ptr) {
  * gs:[0x58] TEB accesses are emitted. _tls_index is still provided as 0
  * in case any object links via cdylib fallback.
  */
-uint32_t _tls_index = 0;
+uint32_t _tls_index = 0u;
 uint64_t __blood_rt_tls[64] = { 4294967296ULL };
-uint64_t __blood_arena_base = 0;
-uint64_t __blood_arena_wm = 0;
-uint64_t __blood_export_jmp[32] = { 0 };
-uint64_t __blood_trap_code = 0;
-uint8_t __blood_buf_empty[8] __attribute__((aligned(64))) = { 0 };
+uint64_t __blood_arena_base = 0u;
+uint64_t __blood_arena_wm = 0u;
+uint64_t __blood_export_jmp[32] = { 0u };
+uint64_t __blood_trap_code = 0u;
+uint8_t __blood_buf_empty[8] __attribute__((aligned(64))) = { 0u };
 const char _blame_caller_sym[] = "caller";
 
-static void rt_bugcheck(const char *reason, uint64_t detail) __attribute__((noreturn));
-static void rt_bugcheck(const char *reason, uint64_t detail) {
+static void __attribute__((noreturn)) rt_bugcheck(const char *reason, uint64_t detail) {
     hal_serial_write_cstr("NORTH: trap/bugcheck ");
     hal_serial_write_cstr(reason);
     hal_serial_write_cstr(" detail 0x");
@@ -110,18 +185,6 @@ void __blood_blame(const void *a, const void *b, int32_t c) {
     (void)a; (void)b; (void)c;
 }
 
-void __blood_trap_integer_overflow(const void *p) {
-    rt_bugcheck("integer_overflow", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_requires_violation(const void *p) {
-    rt_bugcheck("requires_violation", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_division_by_zero(const void *p) {
-    rt_bugcheck("division_by_zero", (uint64_t)(uintptr_t)p);
-}
-
 void __blood_trap_index_out_of_bounds(const void *p, uint64_t idx, uint64_t len) {
     (void)p;
     hal_serial_write_cstr("NORTH: trap/bugcheck index_oob idx 0x");
@@ -132,32 +195,31 @@ void __blood_trap_index_out_of_bounds(const void *p, uint64_t idx, uint64_t len)
     hal_halt_forever();
 }
 
-void __blood_trap_null_pointer(const void *p) {
-    rt_bugcheck("null_pointer", (uint64_t)(uintptr_t)p);
-}
+#define RT_DEFINE_TRAP(sym, label) \
+    void sym(const void *p) { rt_bugcheck(label, (uint64_t)(uintptr_t)p); }
 
-void __blood_trap_assert_failed(const void *p) {
-    rt_bugcheck("assert_failed", (uint64_t)(uintptr_t)p);
-}
+RT_DEFINE_TRAP(__blood_trap_integer_overflow,   "integer_overflow")
+RT_DEFINE_TRAP(__blood_trap_requires_violation, "requires_violation")
+RT_DEFINE_TRAP(__blood_trap_division_by_zero,   "division_by_zero")
+RT_DEFINE_TRAP(__blood_trap_null_pointer,       "null_pointer")
+RT_DEFINE_TRAP(__blood_trap_assert_failed,      "assert_failed")
+RT_DEFINE_TRAP(__blood_trap_assertion_failed,   "assertion_failed")
+RT_DEFINE_TRAP(__blood_trap_unreachable,        "unreachable")
+RT_DEFINE_TRAP(__blood_trap_panic,              "panic")
+RT_DEFINE_TRAP(__blood_trap_cast_overflow,      "cast_overflow")
+RT_DEFINE_TRAP(__blood_trap_shift_overflow,     "shift_overflow")
+RT_DEFINE_TRAP(__blood_trap_shift_out_of_bounds,"shift_out_of_bounds")
+RT_DEFINE_TRAP(__blood_trap_bounds,             "bounds")
+RT_DEFINE_TRAP(__blood_trap_bounds_check,       "bounds_check")
+RT_DEFINE_TRAP(__blood_trap_stack_overflow,     "stack_overflow")
+RT_DEFINE_TRAP(__blood_trap_budget_exceeded,    "budget_exceeded")
 
-void __blood_trap_assertion_failed(const void *p) {
-    rt_bugcheck("assertion_failed", (uint64_t)(uintptr_t)p);
-}
+#undef RT_DEFINE_TRAP
 
 void __blood_arena_foreign_exit(void) {}
-
-void __blood_trap_unreachable(const void *p) {
-    rt_bugcheck("unreachable", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_panic(const void *p) {
-    rt_bugcheck("panic", (uint64_t)(uintptr_t)p);
-}
-
 void __blood_trap_guard_reset(void) {}
 void __blood_arena_restore(uint64_t wm) { __blood_arena_wm = wm; }
 void __blood_arena_scratch_reset(void) {}
-
 int32_t __blood_export_enter(void) { return 0; }
 void __blood_export_leave(void) {}
 
@@ -167,37 +229,8 @@ int _setjmp(void *buf) {
 }
 
 void longjmp(void *buf, int val) {
-    rt_bugcheck("longjmp", (uint64_t)(int64_t)val);
     (void)buf;
-}
-
-/* Optional stubs for Blood LLVM runtime references if pulled in */
-void __blood_trap_cast_overflow(const void *p) {
-    rt_bugcheck("cast_overflow", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_shift_overflow(const void *p) {
-    rt_bugcheck("shift_overflow", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_shift_out_of_bounds(const void *p) {
-    rt_bugcheck("shift_out_of_bounds", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_bounds(const void *p) {
-    rt_bugcheck("bounds", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_bounds_check(const void *p) {
-    rt_bugcheck("bounds_check", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_stack_overflow(const void *p) {
-    rt_bugcheck("stack_overflow", (uint64_t)(uintptr_t)p);
-}
-
-void __blood_trap_budget_exceeded(const void *p) {
-    rt_bugcheck("budget_exceeded", (uint64_t)(uintptr_t)p);
+    rt_bugcheck("longjmp", (uint64_t)(int64_t)val);
 }
 
 int32_t __blood_last_trap_code(void) {

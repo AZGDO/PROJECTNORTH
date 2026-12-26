@@ -6,6 +6,7 @@
  * - 100% self-contained freestanding MS-x64 Ring-0 C (ZERO libc, ZERO hal_x64.c,
  *   ZERO software window lookup table, ZERO gs:[0x58] TLS, ZERO g_flex_kstack_mask).
  * - Direct 1-instruction hardware CR3 loads/stores and real hardware atomics.
+ * - Zero SSE/AVX register usage (safe at any IRQL and inside interrupt handlers).
  * - KASLR-safe via single DIR64-relocated `g_flex_image_base`.
  * - Bidirectional MS-x64 native call bridge (`flex_native_call_x64`) for external
  *   Microsoft `.sys` callbacks and non-Blood original `ntoskrnl` functions.
@@ -50,47 +51,25 @@ FLEX_EXPORT uint64_t flex_native_frame_top(uint64_t *buf, uint64_t len) {
 
 /* ---------- Direct 1-Instruction Hardware CR3 Memory Access ---------- */
 
-FLEX_EXPORT uint8_t flex_native_load_u8(uint64_t addr) {
-    return *(const volatile uint8_t *)(uintptr_t)addr;
-}
+#define FLEX_DEFINE_LOAD_STORE(bits, ty)                                         \
+    FLEX_EXPORT ty flex_native_load_u##bits(uint64_t addr) {                     \
+        return *(const volatile ty *)(uintptr_t)addr;                            \
+    }                                                                            \
+    FLEX_EXPORT void flex_native_store_u##bits(uint64_t addr, ty val) {          \
+        *(volatile ty *)(uintptr_t)addr = val;                                   \
+    }                                                                            \
+    ty hal_flex_load_u##bits(uint64_t addr) {                                    \
+        return *(const volatile ty *)(uintptr_t)addr;                            \
+    }                                                                            \
+    void hal_flex_store_u##bits(uint64_t addr, ty val) {                         \
+        *(volatile ty *)(uintptr_t)addr = val;                                   \
+    }
 
-FLEX_EXPORT uint16_t flex_native_load_u16(uint64_t addr) {
-    return *(const volatile uint16_t *)(uintptr_t)addr;
-}
-
-FLEX_EXPORT uint32_t flex_native_load_u32(uint64_t addr) {
-    return *(const volatile uint32_t *)(uintptr_t)addr;
-}
-
-FLEX_EXPORT uint64_t flex_native_load_u64(uint64_t addr) {
-    return *(const volatile uint64_t *)(uintptr_t)addr;
-}
-
-FLEX_EXPORT void flex_native_store_u8(uint64_t addr, uint8_t val) {
-    *(volatile uint8_t *)(uintptr_t)addr = val;
-}
-
-FLEX_EXPORT void flex_native_store_u16(uint64_t addr, uint16_t val) {
-    *(volatile uint16_t *)(uintptr_t)addr = val;
-}
-
-FLEX_EXPORT void flex_native_store_u32(uint64_t addr, uint32_t val) {
-    *(volatile uint32_t *)(uintptr_t)addr = val;
-}
-
-FLEX_EXPORT void flex_native_store_u64(uint64_t addr, uint64_t val) {
-    *(volatile uint64_t *)(uintptr_t)addr = val;
-}
-
-/* Legacy `hal_flex_load/store` aliases (direct hardware CR3 pointers, zero window lookup). */
-uint8_t  hal_flex_load_u8(uint64_t addr)  { return *(const volatile uint8_t  *)(uintptr_t)addr; }
-uint16_t hal_flex_load_u16(uint64_t addr) { return *(const volatile uint16_t *)(uintptr_t)addr; }
-uint32_t hal_flex_load_u32(uint64_t addr) { return *(const volatile uint32_t *)(uintptr_t)addr; }
-uint64_t hal_flex_load_u64(uint64_t addr) { return *(const volatile uint64_t *)(uintptr_t)addr; }
-void hal_flex_store_u8(uint64_t addr, uint8_t val)   { *(volatile uint8_t  *)(uintptr_t)addr = val; }
-void hal_flex_store_u16(uint64_t addr, uint16_t val) { *(volatile uint16_t *)(uintptr_t)addr = val; }
-void hal_flex_store_u32(uint64_t addr, uint32_t val) { *(volatile uint32_t *)(uintptr_t)addr = val; }
-void hal_flex_store_u64(uint64_t addr, uint64_t val) { *(volatile uint64_t *)(uintptr_t)addr = val; }
+FLEX_DEFINE_LOAD_STORE(8,  uint8_t)
+FLEX_DEFINE_LOAD_STORE(16, uint16_t)
+FLEX_DEFINE_LOAD_STORE(32, uint32_t)
+FLEX_DEFINE_LOAD_STORE(64, uint64_t)
+#undef FLEX_DEFINE_LOAD_STORE
 
 /* ---------- Bidirectional Native MS-x64 Indirect Call Bridge ---------- */
 
@@ -104,172 +83,82 @@ FLEX_EXPORT uint64_t flex_native_call_x64(
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
     uint64_t a4, uint64_t a5, uint64_t a6, uint64_t a7
 ) {
-    if (target_va < 0x1000ULL) {
+    if (__builtin_expect(target_va < 0x1000ULL, 0)) {
         return 0u;
     }
-    FlexNativeTargetFn fn = (FlexNativeTargetFn)(uintptr_t)target_va;
-    return fn(a0, a1, a2, a3, a4, a5, a6, a7);
+    return ((FlexNativeTargetFn)(uintptr_t)target_va)(a0, a1, a2, a3, a4, a5, a6, a7);
 }
 
-/* ---------- Direct Hardware SMP Atomics ---------- */
+/* ---------- Direct Hardware SMP Atomics (SEQ_CST / LOCK-prefixed) ---------- */
 
-uint8_t hal_flex_cmpxchg_u8(uint64_t addr, uint8_t expected, uint8_t desired) {
-    __atomic_compare_exchange_n((volatile uint8_t *)(uintptr_t)addr, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint16_t hal_flex_cmpxchg_u16(uint64_t addr, uint16_t expected, uint16_t desired) {
-    __atomic_compare_exchange_n((volatile uint16_t *)(uintptr_t)addr, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint32_t hal_flex_cmpxchg_u32(uint64_t addr, uint32_t expected, uint32_t desired) {
-    __atomic_compare_exchange_n((volatile uint32_t *)(uintptr_t)addr, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint64_t hal_flex_cmpxchg_u64(uint64_t addr, uint64_t expected, uint64_t desired) {
-    __atomic_compare_exchange_n((volatile uint64_t *)(uintptr_t)addr, &expected, desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
-    return expected;
-}
-
-uint8_t hal_flex_xadd_u8(uint64_t addr, uint8_t val) {
-    return __atomic_fetch_add((volatile uint8_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint16_t hal_flex_xadd_u16(uint64_t addr, uint16_t val) {
-    return __atomic_fetch_add((volatile uint16_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint32_t hal_flex_xadd_u32(uint64_t addr, uint32_t val) {
-    return __atomic_fetch_add((volatile uint32_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint64_t hal_flex_xadd_u64(uint64_t addr, uint64_t val) {
-    return __atomic_fetch_add((volatile uint64_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint8_t hal_flex_xchg_u8(uint64_t addr, uint8_t val) {
-    return __atomic_exchange_n((volatile uint8_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint16_t hal_flex_xchg_u16(uint64_t addr, uint16_t val) {
-    return __atomic_exchange_n((volatile uint16_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint32_t hal_flex_xchg_u32(uint64_t addr, uint32_t val) {
-    return __atomic_exchange_n((volatile uint32_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint64_t hal_flex_xchg_u64(uint64_t addr, uint64_t val) {
-    return __atomic_exchange_n((volatile uint64_t *)(uintptr_t)addr, val, __ATOMIC_SEQ_CST);
-}
-
-uint8_t hal_flex_lock_rmw_u8(uint32_t op, uint64_t addr, uint8_t val) {
-    volatile uint8_t *p = (volatile uint8_t *)(uintptr_t)addr;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
+#define FLEX_DEFINE_ATOMICS(bits, ty)                                            \
+    ty hal_flex_cmpxchg_u##bits(uint64_t addr, ty expected, ty desired) {        \
+        __atomic_compare_exchange_n((volatile ty *)(uintptr_t)addr, &expected,   \
+                                    desired, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST); \
+        return expected;                                                         \
+    }                                                                            \
+    ty hal_flex_xadd_u##bits(uint64_t addr, ty val) {                            \
+        return __atomic_fetch_add((volatile ty *)(uintptr_t)addr, val,           \
+                                  __ATOMIC_SEQ_CST);                             \
+    }                                                                            \
+    ty hal_flex_xchg_u##bits(uint64_t addr, ty val) {                            \
+        return __atomic_exchange_n((volatile ty *)(uintptr_t)addr, val,          \
+                                   __ATOMIC_SEQ_CST);                            \
+    }                                                                            \
+    ty hal_flex_lock_rmw_u##bits(uint32_t op, uint64_t addr, ty val) {           \
+        volatile ty *p = (volatile ty *)(uintptr_t)addr;                         \
+        switch (op) {                                                            \
+            case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);        \
+            case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);        \
+            case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);        \
+            case 3u: return __atomic_fetch_or(p,  val, __ATOMIC_SEQ_CST);        \
+            case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);        \
+            default: return (ty)0u;                                              \
+        }                                                                        \
     }
-}
 
-uint16_t hal_flex_lock_rmw_u16(uint32_t op, uint64_t addr, uint16_t val) {
-    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)addr;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
-    }
-}
-
-uint32_t hal_flex_lock_rmw_u32(uint32_t op, uint64_t addr, uint32_t val) {
-    volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)addr;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
-    }
-}
-
-uint64_t hal_flex_lock_rmw_u64(uint32_t op, uint64_t addr, uint64_t val) {
-    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)addr;
-    switch (op) {
-        case 0u: return __atomic_fetch_add(p, val, __ATOMIC_SEQ_CST);
-        case 1u: return __atomic_fetch_sub(p, val, __ATOMIC_SEQ_CST);
-        case 2u: return __atomic_fetch_and(p, val, __ATOMIC_SEQ_CST);
-        case 3u: return __atomic_fetch_or(p, val, __ATOMIC_SEQ_CST);
-        case 4u: return __atomic_fetch_xor(p, val, __ATOMIC_SEQ_CST);
-        default: return 0u;
-    }
-}
+FLEX_DEFINE_ATOMICS(8,  uint8_t)
+FLEX_DEFINE_ATOMICS(16, uint16_t)
+FLEX_DEFINE_ATOMICS(32, uint32_t)
+FLEX_DEFINE_ATOMICS(64, uint64_t)
+#undef FLEX_DEFINE_ATOMICS
 
 static inline uint64_t native_bt_word_offset(uint64_t bit, uint32_t shift) {
     int64_t sbit = (int64_t)bit;
     if (sbit >= 0) {
         return (uint64_t)sbit >> shift;
     }
+    /* Portable floor division by 2^shift without signed right-shift UB. */
     return (uint64_t)(-1LL - (int64_t)((~(uint64_t)sbit) >> shift));
 }
 
-uint64_t hal_flex_lock_bt_u16(uint32_t op, uint64_t addr, uint64_t bit) {
-    uint64_t w_off = native_bt_word_offset(bit, 4u);
-    volatile uint16_t *p = (volatile uint16_t *)(uintptr_t)(addr + (w_off << 1u));
-    uint16_t mask = (uint16_t)(1u << (bit & 15u));
-    uint16_t old;
-    switch (op) {
-        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
-        case 1u: old = __atomic_fetch_and(p, (uint16_t)(~mask), __ATOMIC_SEQ_CST); break;
-        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
-        default: return 0u;
+#define FLEX_DEFINE_LOCK_BT(bits, ty, shift_bits, shift_bytes, mask_bits)        \
+    uint64_t hal_flex_lock_bt_u##bits(uint32_t op, uint64_t addr, uint64_t bit) {\
+        uint64_t w_off = native_bt_word_offset(bit, (shift_bits));               \
+        volatile ty *p = (volatile ty *)(uintptr_t)(addr + (w_off << (shift_bytes))); \
+        ty mask = (ty)(((ty)1u) << (bit & (mask_bits)));                         \
+        ty old;                                                                  \
+        switch (op) {                                                            \
+            case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;  \
+            case 1u: old = __atomic_fetch_and(p, (ty)(~mask), __ATOMIC_SEQ_CST); break; \
+            case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break; \
+            default: return 0u;                                                  \
+        }                                                                        \
+        return ((old & mask) != 0u) ? 1u : 0u;                                   \
     }
-    return ((old & mask) != 0u) ? 1u : 0u;
-}
 
-uint64_t hal_flex_lock_bt_u32(uint32_t op, uint64_t addr, uint64_t bit) {
-    uint64_t w_off = native_bt_word_offset(bit, 5u);
-    volatile uint32_t *p = (volatile uint32_t *)(uintptr_t)(addr + (w_off << 2u));
-    uint32_t mask = 1u << (bit & 31u);
-    uint32_t old;
-    switch (op) {
-        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
-        case 1u: old = __atomic_fetch_and(p, ~mask, __ATOMIC_SEQ_CST); break;
-        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
-        default: return 0u;
-    }
-    return ((old & mask) != 0u) ? 1u : 0u;
-}
-
-uint64_t hal_flex_lock_bt_u64(uint32_t op, uint64_t addr, uint64_t bit) {
-    uint64_t w_off = native_bt_word_offset(bit, 6u);
-    volatile uint64_t *p = (volatile uint64_t *)(uintptr_t)(addr + (w_off << 3u));
-    uint64_t mask = 1ULL << (bit & 63u);
-    uint64_t old;
-    switch (op) {
-        case 0u: old = __atomic_fetch_or(p, mask, __ATOMIC_SEQ_CST); break;
-        case 1u: old = __atomic_fetch_and(p, ~mask, __ATOMIC_SEQ_CST); break;
-        case 2u: old = __atomic_fetch_xor(p, mask, __ATOMIC_SEQ_CST); break;
-        default: return 0u;
-    }
-    return ((old & mask) != 0u) ? 1u : 0u;
-}
+FLEX_DEFINE_LOCK_BT(16, uint16_t, 4u, 1u, 15u)
+FLEX_DEFINE_LOCK_BT(32, uint32_t, 5u, 2u, 31u)
+FLEX_DEFINE_LOCK_BT(64, uint64_t, 6u, 3u, 63u)
+#undef FLEX_DEFINE_LOCK_BT
 
 void hal_flex_mfence(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
 }
 
-/* Stack-local IRQ/SMP-reentrant lock cmpxchg16b (matches Blood `mut out: [u64]`
- * slice lowering -> `uint64_t *out_ptr, uint64_t out_len`; writes `out_ptr[0]=old_lo`,
- * `out_ptr[1]=old_hi`).
+/* Stack-local IRQ/SMP-reentrant lock cmpxchg16b (zero CPUID overhead; prefer this
+ * over legacy hal_flex_cmpxchg16b + old_lo/old_hi).
+ * Matches Blood `mut out: [u64]` slice lowering (`out_ptr[0]=old_lo, out_ptr[1]=old_hi`).
  */
 FLEX_EXPORT uint64_t flex_native_cmpxchg16b_out(
     uint64_t addr,
@@ -280,7 +169,7 @@ FLEX_EXPORT uint64_t flex_native_cmpxchg16b_out(
     uint64_t *out_ptr,
     uint64_t out_len
 ) {
-    if (addr < 0x1000ULL || (addr & 15ULL) != 0ULL) {
+    if (__builtin_expect(addr < 0x1000ULL || (addr & 15ULL) != 0ULL, 0)) {
         if (out_ptr != NULL && out_len >= 2u) {
             out_ptr[0] = 0u;
             out_ptr[1] = 0u;
@@ -342,8 +231,10 @@ uint64_t hal_flex_cmpxchg16b_old_hi(void) {
 
 /* ---------- Hardware CPUID / MSR / Control / Port / Descriptor Ops ---------- */
 
+#define FLEX_P0_HOOKS() ((const FlexNativeP0Hooks *)g_flex_native_p0_hooks)
+
 uint32_t hal_flex_cpuid_reg(uint32_t leaf, uint32_t subleaf, uint32_t reg) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->cpuid_reg != NULL, 0)) {
         return hk->cpuid_reg(leaf, subleaf, reg);
     }
@@ -359,7 +250,7 @@ uint32_t hal_flex_cpuid_reg(uint32_t leaf, uint32_t subleaf, uint32_t reg) {
 }
 
 uint64_t hal_rdmsr(uint32_t msr) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->rdmsr != NULL, 0)) {
         return hk->rdmsr(msr);
     }
@@ -369,7 +260,7 @@ uint64_t hal_rdmsr(uint32_t msr) {
 }
 
 void hal_wrmsr(uint32_t msr, uint64_t val) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->wrmsr != NULL, 0)) {
         hk->wrmsr(msr, val);
         return;
@@ -379,62 +270,41 @@ void hal_wrmsr(uint32_t msr, uint64_t val) {
     __asm__ volatile("wrmsr" : : "c"(msr), "a"(lo), "d"(hi) : "memory");
 }
 
-uint64_t hal_read_cr0(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->read_cr != NULL, 0)) return hk->read_cr(0u);
-    uint64_t v; __asm__ volatile("mov %%cr0, %0" : "=r"(v)); return v;
-}
+#define FLEX_DEFINE_READ_CR(n)                                                   \
+    uint64_t hal_read_cr##n(void) {                                              \
+        const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();                           \
+        if (__builtin_expect(hk != NULL && hk->read_cr != NULL, 0)) {            \
+            return hk->read_cr(n##u);                                            \
+        }                                                                        \
+        uint64_t v;                                                              \
+        __asm__ volatile("mov %%cr" #n ", %0" : "=r"(v));                        \
+        return v;                                                                \
+    }
 
-uint64_t hal_read_cr2(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->read_cr != NULL, 0)) return hk->read_cr(2u);
-    uint64_t v; __asm__ volatile("mov %%cr2, %0" : "=r"(v)); return v;
-}
+#define FLEX_DEFINE_WRITE_CR(n)                                                  \
+    void hal_write_cr##n(uint64_t val) {                                         \
+        const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();                           \
+        if (__builtin_expect(hk != NULL && hk->write_cr != NULL, 0)) {           \
+            hk->write_cr(n##u, val);                                             \
+            return;                                                              \
+        }                                                                        \
+        __asm__ volatile("mov %0, %%cr" #n : : "r"(val) : "memory");             \
+    }
 
-uint64_t hal_read_cr3(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->read_cr != NULL, 0)) return hk->read_cr(3u);
-    uint64_t v; __asm__ volatile("mov %%cr3, %0" : "=r"(v)); return v;
-}
-
-uint64_t hal_read_cr4(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->read_cr != NULL, 0)) return hk->read_cr(4u);
-    uint64_t v; __asm__ volatile("mov %%cr4, %0" : "=r"(v)); return v;
-}
-
-uint64_t hal_read_cr8(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->read_cr != NULL, 0)) return hk->read_cr(8u);
-    uint64_t v; __asm__ volatile("mov %%cr8, %0" : "=r"(v)); return v;
-}
-
-void hal_write_cr0(uint64_t val) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->write_cr != NULL, 0)) { hk->write_cr(0u, val); return; }
-    __asm__ volatile("mov %0, %%cr0" : : "r"(val) : "memory");
-}
-
-void hal_write_cr3(uint64_t val) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->write_cr != NULL, 0)) { hk->write_cr(3u, val); return; }
-    __asm__ volatile("mov %0, %%cr3" : : "r"(val) : "memory");
-}
-
-void hal_write_cr4(uint64_t val) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->write_cr != NULL, 0)) { hk->write_cr(4u, val); return; }
-    __asm__ volatile("mov %0, %%cr4" : : "r"(val) : "memory");
-}
-
-void hal_write_cr8(uint64_t val) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
-    if (__builtin_expect(hk != NULL && hk->write_cr != NULL, 0)) { hk->write_cr(8u, val); return; }
-    __asm__ volatile("mov %0, %%cr8" : : "r"(val) : "memory");
-}
+FLEX_DEFINE_READ_CR(0)
+FLEX_DEFINE_READ_CR(2)
+FLEX_DEFINE_READ_CR(3)
+FLEX_DEFINE_READ_CR(4)
+FLEX_DEFINE_READ_CR(8)
+FLEX_DEFINE_WRITE_CR(0)
+FLEX_DEFINE_WRITE_CR(3)
+FLEX_DEFINE_WRITE_CR(4)
+FLEX_DEFINE_WRITE_CR(8)
+#undef FLEX_DEFINE_READ_CR
+#undef FLEX_DEFINE_WRITE_CR
 
 uint32_t hal_flex_in(uint16_t port, uint8_t width) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->port_in != NULL, 0)) {
         return hk->port_in(port, width);
     }
@@ -449,7 +319,7 @@ uint32_t hal_flex_in(uint16_t port, uint8_t width) {
 }
 
 void hal_flex_out(uint16_t port, uint32_t val, uint8_t width) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->port_out != NULL, 0)) {
         hk->port_out(port, val, width);
         return;
@@ -464,13 +334,13 @@ void hal_flex_out(uint16_t port, uint32_t val, uint8_t width) {
 }
 
 void hal_cli(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->cli != NULL, 0)) { hk->cli(); return; }
     __asm__ volatile("cli" : : : "memory");
 }
 
 void hal_sti(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->sti != NULL, 0)) { hk->sti(); return; }
     __asm__ volatile("sti" : : : "memory");
 }
@@ -496,14 +366,14 @@ uint64_t hal_read_rflags(void) {
 }
 
 void hal_flex_lgdt(uint64_t addr) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->lgdt != NULL, 0)) { hk->lgdt(addr); return; }
     if (addr < 0x1000ULL) return;
     __asm__ volatile("lgdt (%0)" : : "r"(addr) : "memory");
 }
 
 void hal_flex_lidt(uint64_t addr) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->lidt != NULL, 0)) { hk->lidt(addr); return; }
     if (addr < 0x1000ULL) return;
     __asm__ volatile("lidt (%0)" : : "r"(addr) : "memory");
@@ -514,30 +384,19 @@ void hal_asm_ltr(uint16_t sel) {
 }
 
 void hal_flex_invlpg(uint64_t addr) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->invlpg != NULL, 0)) { hk->invlpg(addr); return; }
     if (addr < 0x1000ULL) return;
     __asm__ volatile("invlpg (%0)" : : "r"(addr) : "memory");
 }
 
-uint64_t hal_read_gs_base(void) {
-    return hal_rdmsr(0xC0000101u);
-}
-
-void hal_write_gs_base(uint64_t val) {
-    hal_wrmsr(0xC0000101u, val);
-}
-
-uint64_t hal_read_fs_base(void) {
-    return hal_rdmsr(0xC0000100u);
-}
-
-void hal_write_fs_base(uint64_t val) {
-    hal_wrmsr(0xC0000100u, val);
-}
+uint64_t hal_read_gs_base(void)  { return hal_rdmsr(0xC0000101u); }
+void     hal_write_gs_base(uint64_t val) { hal_wrmsr(0xC0000101u, val); }
+uint64_t hal_read_fs_base(void)  { return hal_rdmsr(0xC0000100u); }
+void     hal_write_fs_base(uint64_t val) { hal_wrmsr(0xC0000100u, val); }
 
 void hal_flex_swapgs(void) {
-    const FlexNativeP0Hooks *hk = (const FlexNativeP0Hooks *)g_flex_native_p0_hooks;
+    const FlexNativeP0Hooks *hk = FLEX_P0_HOOKS();
     if (__builtin_expect(hk != NULL && hk->swapgs != NULL, 0)) { hk->swapgs(); return; }
     __asm__ volatile("swapgs" : : : "memory");
 }
@@ -584,21 +443,69 @@ void hal_flex_kstack_leave(uint64_t sp) {
 
 /* ---------- Freestanding Compiler Intrinsic Memory Helpers ----------
  * Required by `lld-link /nodefaultlib` when LLVM lowers large struct copies/zeros.
+ * Uses `rep movsb`/`rep stosb` on x86-64 for >= 64 B and unaligned-safe u64 loops
+ * for smaller spans. Zero SSE/AVX register usage.
  */
+typedef uint64_t __attribute__((may_alias, aligned(1))) flex_u64_ua;
+
 void *memcpy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
+#if defined(__x86_64__)
+    if (n >= 64u) {
+        size_t cnt = n;
+        void *d_out = d;
+        const void *s_out = s;
+        __asm__ volatile("rep movsb"
+                         : "+D"(d_out), "+S"(s_out), "+c"(cnt)
+                         :
+                         : "memory");
+        return dst;
+    }
+#endif
+    while (n >= 8u) {
+        *(flex_u64_ua *)d = *(const flex_u64_ua *)s;
+        d += 8u; s += 8u; n -= 8u;
+    }
+    while (n != 0u) {
+        *d++ = *s++;
+        n--;
+    }
     return dst;
 }
 
 void *memmove(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    if (d < s) {
-        for (size_t i = 0u; i < n; i++) d[i] = s[i];
-    } else if (d > s) {
-        for (size_t i = n; i > 0u; i--) d[i - 1u] = s[i - 1u];
+    if (d == s || n == 0u) {
+        return dst;
+    }
+    uintptr_t ud = (uintptr_t)d;
+    uintptr_t us = (uintptr_t)s;
+    /* Only take memcpy (rep movsb) when ranges are strictly disjoint. */
+    if ((ud < us && (us - ud) >= n) || (ud > us && (ud - us) >= n)) {
+        return memcpy(dst, src, n);
+    }
+    if (ud < us) {
+        while (n >= 8u) {
+            *(flex_u64_ua *)d = *(const flex_u64_ua *)s;
+            d += 8u; s += 8u; n -= 8u;
+        }
+        while (n != 0u) {
+            *d++ = *s++;
+            n--;
+        }
+        return dst;
+    }
+    d += n;
+    s += n;
+    while (n >= 8u) {
+        d -= 8u; s -= 8u; n -= 8u;
+        *(flex_u64_ua *)d = *(const flex_u64_ua *)s;
+    }
+    while (n != 0u) {
+        *--d = *--s;
+        n--;
     }
     return dst;
 }
@@ -606,15 +513,40 @@ void *memmove(void *dst, const void *src, size_t n) {
 void *memset(void *dst, int c, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     uint8_t b = (uint8_t)c;
-    for (size_t i = 0u; i < n; i++) d[i] = b;
+#if defined(__x86_64__)
+    if (n >= 64u) {
+        size_t cnt = n;
+        void *d_out = d;
+        __asm__ volatile("rep stosb"
+                         : "+D"(d_out), "+c"(cnt)
+                         : "a"(b)
+                         : "memory");
+        return dst;
+    }
+#endif
+    if (n >= 8u) {
+        uint64_t w = (uint64_t)b * 0x0101010101010101ULL;
+        while (n >= 8u) {
+            *(flex_u64_ua *)d = w;
+            d += 8u; n -= 8u;
+        }
+    }
+    while (n != 0u) {
+        *d++ = b;
+        n--;
+    }
     return dst;
 }
 
 int memcmp(const void *a, const void *b, size_t n) {
     const uint8_t *pa = (const uint8_t *)a;
     const uint8_t *pb = (const uint8_t *)b;
-    for (size_t i = 0u; i < n; i++) {
-        if (pa[i] != pb[i]) return (int)pa[i] - (int)pb[i];
+    while (n >= 8u && *(const flex_u64_ua *)pa == *(const flex_u64_ua *)pb) {
+        pa += 8u; pb += 8u; n -= 8u;
+    }
+    while (n != 0u) {
+        if (*pa != *pb) return (int)*pa - (int)*pb;
+        pa++; pb++; n--;
     }
     return 0;
 }
@@ -638,9 +570,7 @@ uint64_t __blood_trap_code = 0u;
 uint8_t  __blood_buf_empty[8] __attribute__((aligned(64))) = { 0u };
 const char _blame_caller_sym[] = "caller";
 
-void __blood_export_enter(void *xframe, void *owned_arena, uint64_t wm) {
-    (void)xframe; (void)owned_arena; (void)wm;
-}
+void __blood_export_enter(void *xframe, void *owned_arena, uint64_t wm) { (void)xframe; (void)owned_arena; (void)wm; }
 void __blood_export_leave(void *xframe) { (void)xframe; }
 void __blood_arena_restore(uint64_t wm) { (void)wm; }
 void __blood_arena_foreign_exit(void) {}
@@ -665,36 +595,42 @@ void __blood_rt_trap(uint8_t code, uint64_t detail) {
     (void)detail;
     native_blood_trap(0xB1000000ULL | (uint64_t)code);
 }
-void __blood_fail_report(void)                                             { native_blood_trap(0xB0000000ULL); }
-void __blood_trap_bounds(const void *p, uint64_t idx, uint64_t len)        { (void)p; (void)idx; (void)len; native_blood_trap(0xB0000001ULL); }
-void __blood_trap_integer_overflow(const void *p)                          { (void)p; native_blood_trap(0xB0000002ULL); }
-void __blood_trap_division_by_zero(const void *p)                          { (void)p; native_blood_trap(0xB0000003ULL); }
-void __blood_trap_bounds_check(const void *p)                              { (void)p; native_blood_trap(0xB0000004ULL); }
-void __blood_trap_index_out_of_bounds(const void *p, uint64_t i, uint64_t l){ (void)p; (void)i; (void)l; native_blood_trap(0xB0000005ULL); }
-void __blood_trap_shift_out_of_bounds(const void *p)                       { (void)p; native_blood_trap(0xB0000006ULL); }
-void __blood_trap_shift_overflow(const void *p)                            { (void)p; native_blood_trap(0xB0000007ULL); }
-void __blood_trap_cast_overflow(const void *p)                             { (void)p; native_blood_trap(0xB0000008ULL); }
-void __blood_trap_requires_violation(const void *p)                        { (void)p; native_blood_trap(0xB0000009ULL); }
-void __blood_trap_ensures_violation(const void *p)                         { (void)p; native_blood_trap(0xB000000AULL); }
-void __blood_trap_assertion_failed(const void *p)                          { (void)p; native_blood_trap(0xB000000BULL); }
-void __blood_trap_assert_failed(const void *p)                             { (void)p; native_blood_trap(0xB000000CULL); }
-void __blood_trap_null_pointer(const void *p)                              { (void)p; native_blood_trap(0xB000000DULL); }
-void __blood_trap_unreachable(const void *p)                               { (void)p; native_blood_trap(0xB000000EULL); }
-void __blood_trap_panic(const void *p)                                     { (void)p; native_blood_trap(0xB000000FULL); }
-void __blood_trap_stack_overflow(const void *p)                            { (void)p; native_blood_trap(0xB0000010ULL); }
-void __blood_trap_budget_exceeded(const void *p)                           { (void)p; native_blood_trap(0xB0000011ULL); }
-void __blood_trap_overflow_among(const void *p, int32_t k)                 { (void)p; (void)k; native_blood_trap(0xB0000012ULL); }
-void __blood_trap_arena_out_of_memory(const void *p)                       { (void)p; native_blood_trap(0xB0000013ULL); }
-void __blood_trap_step_budget_exceeded(const void *p)                      { (void)p; native_blood_trap(0xB0000014ULL); }
-void __blood_trap_utf8_boundary(const void *p)                             { (void)p; native_blood_trap(0xB0000015ULL); }
-void __blood_trap_heap_budget_exceeded(const void *p)                      { (void)p; native_blood_trap(0xB0000016ULL); }
-void __blood_trap_callback_off_thread(const void *p)                       { (void)p; native_blood_trap(0xB0000017ULL); }
-void __blood_trap_host_memory_limit(const void *p)                         { (void)p; native_blood_trap(0xB0000018ULL); }
-void __blood_trap_host_depth_limit(const void *p)                          { (void)p; native_blood_trap(0xB0000019ULL); }
-void __blood_trap_buffer_copy_budget_exceeded(const void *p)               { (void)p; native_blood_trap(0xB000001AULL); }
-void __blood_trap_host_step_limit(const void *p)                           { (void)p; native_blood_trap(0xB000001BULL); }
-void __blood_trap_empty_read(const void *p)                                { (void)p; native_blood_trap(0xB000001CULL); }
-void __blood_trap_use_after_free(const void *p)                            { (void)p; native_blood_trap(0xB000001DULL); }
-void __blood_trap_double_free(const void *p)                               { (void)p; native_blood_trap(0xB000001EULL); }
-void __blood_trap_change_under_view(const void *p)                         { (void)p; native_blood_trap(0xB000001FULL); }
-void __blood_trap_deadlock(const void *p)                                  { (void)p; native_blood_trap(0xB0000020ULL); }
+void __blood_fail_report(void) { native_blood_trap(0xB0000000ULL); }
+void __blood_trap_bounds(const void *p, uint64_t idx, uint64_t len) { (void)p; (void)idx; (void)len; native_blood_trap(0xB0000001ULL); }
+void __blood_trap_index_out_of_bounds(const void *p, uint64_t i, uint64_t l) { (void)p; (void)i; (void)l; native_blood_trap(0xB0000005ULL); }
+void __blood_trap_overflow_among(const void *p, int32_t k) { (void)p; (void)k; native_blood_trap(0xB0000012ULL); }
+
+#define NATIVE_BLOOD_TRAP(sym, code) \
+    void sym(const void *p) { (void)p; native_blood_trap(code); }
+
+NATIVE_BLOOD_TRAP(__blood_trap_integer_overflow,            0xB0000002ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_division_by_zero,            0xB0000003ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_bounds_check,                0xB0000004ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_shift_out_of_bounds,         0xB0000006ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_shift_overflow,              0xB0000007ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_cast_overflow,               0xB0000008ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_requires_violation,          0xB0000009ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_ensures_violation,           0xB000000AULL)
+NATIVE_BLOOD_TRAP(__blood_trap_assertion_failed,            0xB000000BULL)
+NATIVE_BLOOD_TRAP(__blood_trap_assert_failed,               0xB000000CULL)
+NATIVE_BLOOD_TRAP(__blood_trap_null_pointer,                0xB000000DULL)
+NATIVE_BLOOD_TRAP(__blood_trap_unreachable,                 0xB000000EULL)
+NATIVE_BLOOD_TRAP(__blood_trap_panic,                       0xB000000FULL)
+NATIVE_BLOOD_TRAP(__blood_trap_stack_overflow,              0xB0000010ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_budget_exceeded,             0xB0000011ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_arena_out_of_memory,         0xB0000013ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_step_budget_exceeded,        0xB0000014ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_utf8_boundary,               0xB0000015ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_heap_budget_exceeded,        0xB0000016ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_callback_off_thread,         0xB0000017ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_host_memory_limit,           0xB0000018ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_host_depth_limit,            0xB0000019ULL)
+NATIVE_BLOOD_TRAP(__blood_trap_buffer_copy_budget_exceeded, 0xB000001AULL)
+NATIVE_BLOOD_TRAP(__blood_trap_host_step_limit,             0xB000001BULL)
+NATIVE_BLOOD_TRAP(__blood_trap_empty_read,                  0xB000001CULL)
+NATIVE_BLOOD_TRAP(__blood_trap_use_after_free,              0xB000001DULL)
+NATIVE_BLOOD_TRAP(__blood_trap_double_free,                 0xB000001EULL)
+NATIVE_BLOOD_TRAP(__blood_trap_change_under_view,           0xB000001FULL)
+NATIVE_BLOOD_TRAP(__blood_trap_deadlock,                    0xB0000020ULL)
+
+#undef NATIVE_BLOOD_TRAP

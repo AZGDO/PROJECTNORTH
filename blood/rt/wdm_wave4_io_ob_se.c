@@ -199,9 +199,11 @@ void north_wave4_set_pool_hooks(W4PoolAllocFn alloc_fn, W4PoolFreeFn free_fn) {
     g_w4_free_hook = free_fn;
 }
 
-static void w4_zero(void *p, size_t n) {
-    uint8_t *b = (uint8_t *)p;
-    for (size_t i = 0u; i < n; i++) b[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) w4_u64_ua;
+static __attribute__((noinline)) void w4_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile w4_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
 
 static void *w4_alloc(size_t bytes, uint32_t tag) {

@@ -84,32 +84,65 @@ void north_set_zw_dispatch(NorthZwDispatchFn fn) {
 
 void *north_find_gen_shim(const char *name);
 
-static void *ng_memcpy(void *dst, const void *src, size_t n) {
+/* Fast freestanding byte/word helpers (zero inline asm, zero SSE/AVX, zero libcalls). */
+typedef uint64_t __attribute__((may_alias, aligned(1))) ng_u64_ua;
+
+static __attribute__((noinline)) void *ng_memcpy(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    for (size_t i = 0; i < n; i++) d[i] = s[i];
+    while (n >= 8u) {
+        *(volatile ng_u64_ua *)d = *(const volatile ng_u64_ua *)s;
+        d += 8u; s += 8u; n -= 8u;
+    }
+    while (n != 0u) {
+        *(volatile uint8_t *)d++ = *(const volatile uint8_t *)s++;
+        n--;
+    }
+    return dst;
+}
+
+static __attribute__((noinline)) void *ng_memset(void *dst, int c, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    uint8_t v = (uint8_t)(c & 0xFF);
+    if (n >= 8u) {
+        uint64_t w = (uint64_t)v * 0x0101010101010101ULL;
+        while (n >= 8u) {
+            *(volatile ng_u64_ua *)d = w;
+            d += 8u; n -= 8u;
+        }
+    }
+    while (n != 0u) {
+        *(volatile uint8_t *)d++ = v;
+        n--;
+    }
     return dst;
 }
 
 static int ng_memcpy_s(void *dst, size_t dst_sz, const void *src, size_t n) {
     if (!dst) return 22;
     if (!src || n > dst_sz) {
-        uint8_t *d = (uint8_t *)dst;
-        for (size_t i = 0; i < dst_sz; i++) d[i] = 0;
+        ng_memset(dst, 0, dst_sz);
         return src ? 34 : 22;
     }
     ng_memcpy(dst, src, n);
     return 0;
 }
 
-static void *ng_memmove(void *dst, const void *src, size_t n) {
+static __attribute__((noinline)) void *ng_memmove(void *dst, const void *src, size_t n) {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    if (d == s || n == 0) return dst;
+    if (d == s || n == 0u) return dst;
     if ((uintptr_t)d < (uintptr_t)s) {
-        for (size_t i = 0; i < n; i++) d[i] = s[i];
-    } else {
-        for (size_t i = n; i > 0; i--) d[i - 1] = s[i - 1];
+        return ng_memcpy(dst, src, n);
+    }
+    d += n; s += n;
+    while (n >= 8u) {
+        d -= 8u; s -= 8u; n -= 8u;
+        *(volatile ng_u64_ua *)d = *(const volatile ng_u64_ua *)s;
+    }
+    while (n != 0u) {
+        *(volatile uint8_t *)--d = *(const volatile uint8_t *)--s;
+        n--;
     }
     return dst;
 }
@@ -121,18 +154,15 @@ static int ng_memmove_s(void *dst, size_t dst_sz, const void *src, size_t n) {
     return 0;
 }
 
-static void *ng_memset(void *dst, int c, size_t n) {
-    uint8_t *d = (uint8_t *)dst;
-    uint8_t v = (uint8_t)(c & 0xFF);
-    for (size_t i = 0; i < n; i++) d[i] = v;
-    return dst;
-}
-
 static int ng_memcmp(const void *a, const void *b, size_t n) {
     const uint8_t *pa = (const uint8_t *)a;
     const uint8_t *pb = (const uint8_t *)b;
-    for (size_t i = 0; i < n; i++) {
-        if (pa[i] != pb[i]) return (int)pa[i] - (int)pb[i];
+    while (n >= 8u && *(const ng_u64_ua *)pa == *(const ng_u64_ua *)pb) {
+        pa += 8u; pb += 8u; n -= 8u;
+    }
+    while (n != 0u) {
+        if (*pa != *pb) return (int)*pa - (int)*pb;
+        pa++; pb++; n--;
     }
     return 0;
 }
@@ -1411,1345 +1441,285 @@ static void *ng_MmGetSystemRoutineAddress(const NgUnicodeString *name) {
 
 /* ---------- Live Zw* ABI Trampolines ---------- */
 
-static int32_t ng_ZwAccessCheckAndAuditAlarm(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000029u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000029u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAddBootEntry(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000006au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000006au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAddDriverEntry(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000006bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000006bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAdjustPrivilegesToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000041u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000041u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlertThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000070u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000070u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAllocateLocallyUniqueId(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000073u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000073u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAllocateReserveObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000074u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000074u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAllocateVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000018u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000018u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAllocateVirtualMemoryEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000078u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000078u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcAcceptConnectPort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000079u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000079u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcCancelMessage(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000007au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000007au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcConnectPort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000007bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000007bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcConnectPortEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000007cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000007cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcCreatePort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000007du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000007du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcCreatePortSection(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000007eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000007eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcCreateResourceReserve(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000007fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000007fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcCreateSectionView(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000080u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000080u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcCreateSecurityContext(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000081u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000081u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcDeletePortSection(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000082u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000082u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcDeleteResourceReserve(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000083u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000083u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcDeleteSectionView(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000084u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000084u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcDeleteSecurityContext(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000085u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000085u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcDisconnectPort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000086u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000086u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcOpenSenderProcess(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000089u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000089u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcOpenSenderThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000008au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000008au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcQueryInformation(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000008bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000008bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcQueryInformationMessage(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000008cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000008cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcSendWaitReceivePort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000008eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000008eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAlpcSetInformation(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000008fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000008fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAssignProcessToJobObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000091u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000091u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwAssociateWaitCompletionPacket(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000092u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000092u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCancelIoFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000005du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000005du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCancelIoFileEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000094u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000094u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCancelTimer(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000061u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000061u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCancelWaitCompletionPacket(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000097u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000097u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwClearEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000003eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000003eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwClose(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000000fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000000fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCloseObjectAuditAlarm(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000003bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000003bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCommitComplete(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000009au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000009au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCommitEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000009bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000009bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCommitRegistryTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000009cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000009cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCommitTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000009du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000009du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCompareTokens(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000a1u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000a1u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwConnectPort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000a4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000a4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateCpuPartition(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000a8u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000a8u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateCrossVmEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000a9u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000a9u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateDirectoryObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000acu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000acu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000afu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000afu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000048u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000048u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000055u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000055u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateIoCompletion(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000b2u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000b2u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateJobObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000b4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000b4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000001du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000001du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateKeyTransacted(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000b6u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000b6u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreatePartition(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000bdu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000bdu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateProcessEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000004du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000004du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateProfileEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000c3u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000c3u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateRegistryTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000c4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000c4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateResourceManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000c5u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000c5u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateSection(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000004au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000004au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateSectionEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000c6u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000c6u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateSemaphore(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000c7u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000c7u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateSymbolicLinkObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000c8u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000c8u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateTimer(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000cbu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000cbu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000cfu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000cfu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateTransactionManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000d0u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000d0u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateWaitCompletionPacket(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000d2u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000d2u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwCreateWnfStateName(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000d4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000d4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeleteBootEntry(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000d9u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000d9u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeleteDriverEntry(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000dau == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000dau, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeleteFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000dbu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000dbu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeleteKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000dcu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000dcu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeleteValueKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000dfu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000dfu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeleteWnfStateData(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000e0u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000e0u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeleteWnfStateName(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000e1u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000e1u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDeviceIoControlFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000007u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000007u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDisplayString(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000e4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000e4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDuplicateObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000003cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000003cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwDuplicateToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000042u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000042u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwEnumerateBootEntries(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000e7u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000e7u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwEnumerateDriverEntries(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000e8u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000e8u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwEnumerateKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000032u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000032u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwEnumerateTransactionObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000eau == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000eau, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwEnumerateValueKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000013u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000013u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwFlushBuffersFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000004bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000004bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwFlushBuffersFileEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000efu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000efu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwFlushInstructionCache(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000f1u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000f1u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwFlushKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000f2u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000f2u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwFlushVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000f4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000f4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwFreeVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000001eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000001eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwFsControlFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000039u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000039u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwGetCachedSigningLevel(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000000f9u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000000f9u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwGetNextProcess(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000100u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000100u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwGetNextThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000101u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000101u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwGetNotificationResourceManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000103u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000103u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwGetWriteWatch(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000104u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000104u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwImpersonateAnonymousToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000105u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000105u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwInitiatePowerAction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000010au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000010au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwIsProcessInJob(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000004fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000004fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwLoadDriver(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000010eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000010eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwLoadKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000110u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000110u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwLoadKeyEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000113u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000113u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwLockFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000114u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000114u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwLockProductActivationKeys(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000115u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000115u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwLockVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000117u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000117u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwMakeTemporaryObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000119u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000119u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwManageHotPatch(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000011au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000011au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwManagePartition(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000011bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000011bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwMapViewOfSection(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000028u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000028u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwMapViewOfSectionEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000011eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000011eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwModifyBootEntry(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000011fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000011fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwModifyDriverEntry(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000120u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000120u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwNotifyChangeDirectoryFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000121u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000121u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwNotifyChangeDirectoryFileEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000122u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000122u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwNotifyChangeKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000123u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000123u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwNotifyChangeSession(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000125u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000125u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenCpuPartition(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000126u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000126u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenDirectoryObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000058u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000058u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000127u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000127u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000040u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000040u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000033u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000033u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenJobObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000012au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000012au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000012u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000012u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenKeyEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000012bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000012bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenKeyTransacted(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000012cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000012cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenKeyTransactedEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000012du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000012du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenPartition(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000131u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000131u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenProcess(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000026u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000026u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenProcessToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000133u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000133u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenProcessTokenEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000030u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000030u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenRegistryTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000134u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000134u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenResourceManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000135u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000135u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenSection(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000037u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000037u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenSession(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000137u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000137u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenSymbolicLinkObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000138u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000138u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000139u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000139u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenThreadToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000024u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000024u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenThreadTokenEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000002fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000002fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenTimer(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000013au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000013au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000013bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000013bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwOpenTransactionManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000013cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000013cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPowerInformation(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000005fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000005fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPrePrepareComplete(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000013eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000013eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPrePrepareEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000013fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000013fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPrepareComplete(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000140u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000140u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPrepareEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000141u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000141u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPropagationComplete(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000145u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000145u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPropagationFailed(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000146u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000146u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwProtectVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000050u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000050u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwPulseEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000148u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000148u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryBootEntryOrder(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000014au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000014au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryBootOptions(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000014bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000014bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryDefaultLocale(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000015u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000015u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryDefaultUILanguage(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000044u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000044u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryDirectoryFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000035u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000035u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryDirectoryFileEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000014du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000014du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryDirectoryObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000014eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000014eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryDriverEntryOrder(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000014fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000014fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryEaFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000150u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000150u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryFullAttributesFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000151u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000151u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationByName(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000153u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000153u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationCpuPartition(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000154u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000154u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000155u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000155u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000011u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000011u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationJobObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000156u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000156u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationProcess(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000019u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000019u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationResourceManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000158u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000158u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000025u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000025u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000021u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000021u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000159u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000159u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInformationTransactionManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000015au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000015au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryInstallUILanguage(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000015cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000015cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryIntervalProfile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000015du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000015du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000016u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000016u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryLicenseValue(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000160u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000160u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000010u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000010u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryQuotaInformationFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000166u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000166u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySection(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000051u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000051u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySecurityAttributesToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000167u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000167u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySecurityObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000168u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000168u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySecurityPolicy(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000169u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000169u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySymbolicLinkObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000016bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000016bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySystemEnvironmentValueEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000016du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000016du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySystemInformation(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000036u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000036u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQuerySystemInformationEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000016eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000016eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryTimerResolution(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000016fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000016fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryValueKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000017u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000017u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000023u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000023u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryVolumeInformationFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000049u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000049u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryWnfStateData(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000170u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000170u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwQueryWnfStateNameInformation(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000171u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000171u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwReadFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000006u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000006u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwReadOnlyEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000176u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000176u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRecoverEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000178u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000178u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRecoverResourceManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000179u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000179u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRecoverTransactionManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000017au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000017au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwReleaseSemaphore(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000000au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000000au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRemoveIoCompletion(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000009u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000009u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRemoveIoCompletionEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000017fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000017fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRenameKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000181u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000181u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwReplaceKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000183u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000183u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRequestPort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000186u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000186u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRequestWaitReplyPort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000022u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000022u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwResetEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000187u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000187u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwResetWriteWatch(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000188u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000188u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRestoreKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000189u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000189u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwResumeThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000052u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000052u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRollbackComplete(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000018cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000018cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRollbackEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000018du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000018du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRollbackRegistryTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000018eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000018eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwRollbackTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000018fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000018fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSaveKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000191u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000191u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSaveKeyEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000192u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000192u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSecureConnectPort(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000194u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000194u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetBootEntryOrder(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000196u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000196u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetBootOptions(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000197u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000197u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetCachedSigningLevel(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000198u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000198u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetDefaultLocale(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000019du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000019du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetDefaultUILanguage(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000019eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000019eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetDriverEntryOrder(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000019fu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000019fu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetEaFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001a0u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001a0u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000000eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000000eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationCpuPartition(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001a5u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001a5u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationEnlistment(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001a7u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001a7u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000027u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000027u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationJobObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001a9u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001a9u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001aau == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001aau, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000005cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000005cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationProcess(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000001cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000001cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationResourceManager(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001abu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001abu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000000du == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000000du, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationToken(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001adu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001adu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationTransaction(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001aeu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001aeu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetInformationVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001b0u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001b0u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetIntervalProfile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001b2u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001b2u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetIoCompletion(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001b3u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001b3u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetIoCompletionEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001b4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001b4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetQuotaInformationFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001b8u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001b8u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetSecurityObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001b9u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001b9u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetSystemEnvironmentValueEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001bbu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001bbu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetSystemInformation(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001bcu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001bcu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetSystemTime(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001beu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001beu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetTimer(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000062u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000062u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetTimerEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001c1u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001c1u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetTimerResolution(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001c2u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001c2u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetValueKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000060u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000060u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSetVolumeInformationFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001c4u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001c4u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwStartProfile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001cau == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001cau, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwStopProfile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001cbu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001cbu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSuspendThread(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001cfu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001cfu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwSystemDebugControl(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001d0u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001d0u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwTerminateJobObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001d2u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001d2u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwTerminateProcess(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000002cu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000002cu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwTraceControl(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001d6u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001d6u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwTraceEvent(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000005eu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000005eu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwTranslateFilePath(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001d7u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001d7u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUnloadDriver(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001d9u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001d9u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUnloadKey(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001dau == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001dau, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUnloadKey2(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001dbu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001dbu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUnloadKeyEx(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001dcu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001dcu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUnlockFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001ddu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001ddu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUnlockVirtualMemory(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001deu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001deu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUnmapViewOfSection(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000002au == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000002au, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwUpdateWnfStateData(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x000001e1u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x000001e1u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwWaitForMultipleObjects(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x0000005bu == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x0000005bu, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwWaitForSingleObject(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000004u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000004u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwWriteFile(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000008u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000008u, a0, a1, a2, a3, a4, a5);
-}
-
-static int32_t ng_ZwYieldExecution(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
-    if (!g_north_zw_dispatch || 0x00000046u == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
-    return g_north_zw_dispatch(0x00000046u, a0, a1, a2, a3, a4, a5);
-}
+static inline int32_t ng_zw_call(uint32_t ssn, uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) {
+    if (!g_north_zw_dispatch || ssn == 0xFFFFFFFFu) return NG_STATUS_NOT_IMPLEMENTED;
+    return g_north_zw_dispatch(ssn, a0, a1, a2, a3, a4, a5);
+}
+#define NG_ZW_TRAMPOLINE(sym, ssn) \
+    static int32_t ng_##sym(uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5) { \
+        return ng_zw_call((ssn), a0, a1, a2, a3, a4, a5); \
+    }
+
+NG_ZW_TRAMPOLINE(ZwAccessCheckAndAuditAlarm, 0x00000029u)
+NG_ZW_TRAMPOLINE(ZwAddBootEntry, 0x0000006au)
+NG_ZW_TRAMPOLINE(ZwAddDriverEntry, 0x0000006bu)
+NG_ZW_TRAMPOLINE(ZwAdjustPrivilegesToken, 0x00000041u)
+NG_ZW_TRAMPOLINE(ZwAlertThread, 0x00000070u)
+NG_ZW_TRAMPOLINE(ZwAllocateLocallyUniqueId, 0x00000073u)
+NG_ZW_TRAMPOLINE(ZwAllocateReserveObject, 0x00000074u)
+NG_ZW_TRAMPOLINE(ZwAllocateVirtualMemory, 0x00000018u)
+NG_ZW_TRAMPOLINE(ZwAllocateVirtualMemoryEx, 0x00000078u)
+NG_ZW_TRAMPOLINE(ZwAlpcAcceptConnectPort, 0x00000079u)
+NG_ZW_TRAMPOLINE(ZwAlpcCancelMessage, 0x0000007au)
+NG_ZW_TRAMPOLINE(ZwAlpcConnectPort, 0x0000007bu)
+NG_ZW_TRAMPOLINE(ZwAlpcConnectPortEx, 0x0000007cu)
+NG_ZW_TRAMPOLINE(ZwAlpcCreatePort, 0x0000007du)
+NG_ZW_TRAMPOLINE(ZwAlpcCreatePortSection, 0x0000007eu)
+NG_ZW_TRAMPOLINE(ZwAlpcCreateResourceReserve, 0x0000007fu)
+NG_ZW_TRAMPOLINE(ZwAlpcCreateSectionView, 0x00000080u)
+NG_ZW_TRAMPOLINE(ZwAlpcCreateSecurityContext, 0x00000081u)
+NG_ZW_TRAMPOLINE(ZwAlpcDeletePortSection, 0x00000082u)
+NG_ZW_TRAMPOLINE(ZwAlpcDeleteResourceReserve, 0x00000083u)
+NG_ZW_TRAMPOLINE(ZwAlpcDeleteSectionView, 0x00000084u)
+NG_ZW_TRAMPOLINE(ZwAlpcDeleteSecurityContext, 0x00000085u)
+NG_ZW_TRAMPOLINE(ZwAlpcDisconnectPort, 0x00000086u)
+NG_ZW_TRAMPOLINE(ZwAlpcOpenSenderProcess, 0x00000089u)
+NG_ZW_TRAMPOLINE(ZwAlpcOpenSenderThread, 0x0000008au)
+NG_ZW_TRAMPOLINE(ZwAlpcQueryInformation, 0x0000008bu)
+NG_ZW_TRAMPOLINE(ZwAlpcQueryInformationMessage, 0x0000008cu)
+NG_ZW_TRAMPOLINE(ZwAlpcSendWaitReceivePort, 0x0000008eu)
+NG_ZW_TRAMPOLINE(ZwAlpcSetInformation, 0x0000008fu)
+NG_ZW_TRAMPOLINE(ZwAssignProcessToJobObject, 0x00000091u)
+NG_ZW_TRAMPOLINE(ZwAssociateWaitCompletionPacket, 0x00000092u)
+NG_ZW_TRAMPOLINE(ZwCancelIoFile, 0x0000005du)
+NG_ZW_TRAMPOLINE(ZwCancelIoFileEx, 0x00000094u)
+NG_ZW_TRAMPOLINE(ZwCancelTimer, 0x00000061u)
+NG_ZW_TRAMPOLINE(ZwCancelWaitCompletionPacket, 0x00000097u)
+NG_ZW_TRAMPOLINE(ZwClearEvent, 0x0000003eu)
+NG_ZW_TRAMPOLINE(ZwClose, 0x0000000fu)
+NG_ZW_TRAMPOLINE(ZwCloseObjectAuditAlarm, 0x0000003bu)
+NG_ZW_TRAMPOLINE(ZwCommitComplete, 0x0000009au)
+NG_ZW_TRAMPOLINE(ZwCommitEnlistment, 0x0000009bu)
+NG_ZW_TRAMPOLINE(ZwCommitRegistryTransaction, 0x0000009cu)
+NG_ZW_TRAMPOLINE(ZwCommitTransaction, 0x0000009du)
+NG_ZW_TRAMPOLINE(ZwCompareTokens, 0x000000a1u)
+NG_ZW_TRAMPOLINE(ZwConnectPort, 0x000000a4u)
+NG_ZW_TRAMPOLINE(ZwCreateCpuPartition, 0x000000a8u)
+NG_ZW_TRAMPOLINE(ZwCreateCrossVmEvent, 0x000000a9u)
+NG_ZW_TRAMPOLINE(ZwCreateDirectoryObject, 0x000000acu)
+NG_ZW_TRAMPOLINE(ZwCreateEnlistment, 0x000000afu)
+NG_ZW_TRAMPOLINE(ZwCreateEvent, 0x00000048u)
+NG_ZW_TRAMPOLINE(ZwCreateFile, 0x00000055u)
+NG_ZW_TRAMPOLINE(ZwCreateIoCompletion, 0x000000b2u)
+NG_ZW_TRAMPOLINE(ZwCreateJobObject, 0x000000b4u)
+NG_ZW_TRAMPOLINE(ZwCreateKey, 0x0000001du)
+NG_ZW_TRAMPOLINE(ZwCreateKeyTransacted, 0x000000b6u)
+NG_ZW_TRAMPOLINE(ZwCreatePartition, 0x000000bdu)
+NG_ZW_TRAMPOLINE(ZwCreateProcessEx, 0x0000004du)
+NG_ZW_TRAMPOLINE(ZwCreateProfileEx, 0x000000c3u)
+NG_ZW_TRAMPOLINE(ZwCreateRegistryTransaction, 0x000000c4u)
+NG_ZW_TRAMPOLINE(ZwCreateResourceManager, 0x000000c5u)
+NG_ZW_TRAMPOLINE(ZwCreateSection, 0x0000004au)
+NG_ZW_TRAMPOLINE(ZwCreateSectionEx, 0x000000c6u)
+NG_ZW_TRAMPOLINE(ZwCreateSemaphore, 0x000000c7u)
+NG_ZW_TRAMPOLINE(ZwCreateSymbolicLinkObject, 0x000000c8u)
+NG_ZW_TRAMPOLINE(ZwCreateTimer, 0x000000cbu)
+NG_ZW_TRAMPOLINE(ZwCreateTransaction, 0x000000cfu)
+NG_ZW_TRAMPOLINE(ZwCreateTransactionManager, 0x000000d0u)
+NG_ZW_TRAMPOLINE(ZwCreateWaitCompletionPacket, 0x000000d2u)
+NG_ZW_TRAMPOLINE(ZwCreateWnfStateName, 0x000000d4u)
+NG_ZW_TRAMPOLINE(ZwDeleteBootEntry, 0x000000d9u)
+NG_ZW_TRAMPOLINE(ZwDeleteDriverEntry, 0x000000dau)
+NG_ZW_TRAMPOLINE(ZwDeleteFile, 0x000000dbu)
+NG_ZW_TRAMPOLINE(ZwDeleteKey, 0x000000dcu)
+NG_ZW_TRAMPOLINE(ZwDeleteValueKey, 0x000000dfu)
+NG_ZW_TRAMPOLINE(ZwDeleteWnfStateData, 0x000000e0u)
+NG_ZW_TRAMPOLINE(ZwDeleteWnfStateName, 0x000000e1u)
+NG_ZW_TRAMPOLINE(ZwDeviceIoControlFile, 0x00000007u)
+NG_ZW_TRAMPOLINE(ZwDisplayString, 0x000000e4u)
+NG_ZW_TRAMPOLINE(ZwDuplicateObject, 0x0000003cu)
+NG_ZW_TRAMPOLINE(ZwDuplicateToken, 0x00000042u)
+NG_ZW_TRAMPOLINE(ZwEnumerateBootEntries, 0x000000e7u)
+NG_ZW_TRAMPOLINE(ZwEnumerateDriverEntries, 0x000000e8u)
+NG_ZW_TRAMPOLINE(ZwEnumerateKey, 0x00000032u)
+NG_ZW_TRAMPOLINE(ZwEnumerateTransactionObject, 0x000000eau)
+NG_ZW_TRAMPOLINE(ZwEnumerateValueKey, 0x00000013u)
+NG_ZW_TRAMPOLINE(ZwFlushBuffersFile, 0x0000004bu)
+NG_ZW_TRAMPOLINE(ZwFlushBuffersFileEx, 0x000000efu)
+NG_ZW_TRAMPOLINE(ZwFlushInstructionCache, 0x000000f1u)
+NG_ZW_TRAMPOLINE(ZwFlushKey, 0x000000f2u)
+NG_ZW_TRAMPOLINE(ZwFlushVirtualMemory, 0x000000f4u)
+NG_ZW_TRAMPOLINE(ZwFreeVirtualMemory, 0x0000001eu)
+NG_ZW_TRAMPOLINE(ZwFsControlFile, 0x00000039u)
+NG_ZW_TRAMPOLINE(ZwGetCachedSigningLevel, 0x000000f9u)
+NG_ZW_TRAMPOLINE(ZwGetNextProcess, 0x00000100u)
+NG_ZW_TRAMPOLINE(ZwGetNextThread, 0x00000101u)
+NG_ZW_TRAMPOLINE(ZwGetNotificationResourceManager, 0x00000103u)
+NG_ZW_TRAMPOLINE(ZwGetWriteWatch, 0x00000104u)
+NG_ZW_TRAMPOLINE(ZwImpersonateAnonymousToken, 0x00000105u)
+NG_ZW_TRAMPOLINE(ZwInitiatePowerAction, 0x0000010au)
+NG_ZW_TRAMPOLINE(ZwIsProcessInJob, 0x0000004fu)
+NG_ZW_TRAMPOLINE(ZwLoadDriver, 0x0000010eu)
+NG_ZW_TRAMPOLINE(ZwLoadKey, 0x00000110u)
+NG_ZW_TRAMPOLINE(ZwLoadKeyEx, 0x00000113u)
+NG_ZW_TRAMPOLINE(ZwLockFile, 0x00000114u)
+NG_ZW_TRAMPOLINE(ZwLockProductActivationKeys, 0x00000115u)
+NG_ZW_TRAMPOLINE(ZwLockVirtualMemory, 0x00000117u)
+NG_ZW_TRAMPOLINE(ZwMakeTemporaryObject, 0x00000119u)
+NG_ZW_TRAMPOLINE(ZwManageHotPatch, 0x0000011au)
+NG_ZW_TRAMPOLINE(ZwManagePartition, 0x0000011bu)
+NG_ZW_TRAMPOLINE(ZwMapViewOfSection, 0x00000028u)
+NG_ZW_TRAMPOLINE(ZwMapViewOfSectionEx, 0x0000011eu)
+NG_ZW_TRAMPOLINE(ZwModifyBootEntry, 0x0000011fu)
+NG_ZW_TRAMPOLINE(ZwModifyDriverEntry, 0x00000120u)
+NG_ZW_TRAMPOLINE(ZwNotifyChangeDirectoryFile, 0x00000121u)
+NG_ZW_TRAMPOLINE(ZwNotifyChangeDirectoryFileEx, 0x00000122u)
+NG_ZW_TRAMPOLINE(ZwNotifyChangeKey, 0x00000123u)
+NG_ZW_TRAMPOLINE(ZwNotifyChangeSession, 0x00000125u)
+NG_ZW_TRAMPOLINE(ZwOpenCpuPartition, 0x00000126u)
+NG_ZW_TRAMPOLINE(ZwOpenDirectoryObject, 0x00000058u)
+NG_ZW_TRAMPOLINE(ZwOpenEnlistment, 0x00000127u)
+NG_ZW_TRAMPOLINE(ZwOpenEvent, 0x00000040u)
+NG_ZW_TRAMPOLINE(ZwOpenFile, 0x00000033u)
+NG_ZW_TRAMPOLINE(ZwOpenJobObject, 0x0000012au)
+NG_ZW_TRAMPOLINE(ZwOpenKey, 0x00000012u)
+NG_ZW_TRAMPOLINE(ZwOpenKeyEx, 0x0000012bu)
+NG_ZW_TRAMPOLINE(ZwOpenKeyTransacted, 0x0000012cu)
+NG_ZW_TRAMPOLINE(ZwOpenKeyTransactedEx, 0x0000012du)
+NG_ZW_TRAMPOLINE(ZwOpenPartition, 0x00000131u)
+NG_ZW_TRAMPOLINE(ZwOpenProcess, 0x00000026u)
+NG_ZW_TRAMPOLINE(ZwOpenProcessToken, 0x00000133u)
+NG_ZW_TRAMPOLINE(ZwOpenProcessTokenEx, 0x00000030u)
+NG_ZW_TRAMPOLINE(ZwOpenRegistryTransaction, 0x00000134u)
+NG_ZW_TRAMPOLINE(ZwOpenResourceManager, 0x00000135u)
+NG_ZW_TRAMPOLINE(ZwOpenSection, 0x00000037u)
+NG_ZW_TRAMPOLINE(ZwOpenSession, 0x00000137u)
+NG_ZW_TRAMPOLINE(ZwOpenSymbolicLinkObject, 0x00000138u)
+NG_ZW_TRAMPOLINE(ZwOpenThread, 0x00000139u)
+NG_ZW_TRAMPOLINE(ZwOpenThreadToken, 0x00000024u)
+NG_ZW_TRAMPOLINE(ZwOpenThreadTokenEx, 0x0000002fu)
+NG_ZW_TRAMPOLINE(ZwOpenTimer, 0x0000013au)
+NG_ZW_TRAMPOLINE(ZwOpenTransaction, 0x0000013bu)
+NG_ZW_TRAMPOLINE(ZwOpenTransactionManager, 0x0000013cu)
+NG_ZW_TRAMPOLINE(ZwPowerInformation, 0x0000005fu)
+NG_ZW_TRAMPOLINE(ZwPrePrepareComplete, 0x0000013eu)
+NG_ZW_TRAMPOLINE(ZwPrePrepareEnlistment, 0x0000013fu)
+NG_ZW_TRAMPOLINE(ZwPrepareComplete, 0x00000140u)
+NG_ZW_TRAMPOLINE(ZwPrepareEnlistment, 0x00000141u)
+NG_ZW_TRAMPOLINE(ZwPropagationComplete, 0x00000145u)
+NG_ZW_TRAMPOLINE(ZwPropagationFailed, 0x00000146u)
+NG_ZW_TRAMPOLINE(ZwProtectVirtualMemory, 0x00000050u)
+NG_ZW_TRAMPOLINE(ZwPulseEvent, 0x00000148u)
+NG_ZW_TRAMPOLINE(ZwQueryBootEntryOrder, 0x0000014au)
+NG_ZW_TRAMPOLINE(ZwQueryBootOptions, 0x0000014bu)
+NG_ZW_TRAMPOLINE(ZwQueryDefaultLocale, 0x00000015u)
+NG_ZW_TRAMPOLINE(ZwQueryDefaultUILanguage, 0x00000044u)
+NG_ZW_TRAMPOLINE(ZwQueryDirectoryFile, 0x00000035u)
+NG_ZW_TRAMPOLINE(ZwQueryDirectoryFileEx, 0x0000014du)
+NG_ZW_TRAMPOLINE(ZwQueryDirectoryObject, 0x0000014eu)
+NG_ZW_TRAMPOLINE(ZwQueryDriverEntryOrder, 0x0000014fu)
+NG_ZW_TRAMPOLINE(ZwQueryEaFile, 0x00000150u)
+NG_ZW_TRAMPOLINE(ZwQueryFullAttributesFile, 0x00000151u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationByName, 0x00000153u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationCpuPartition, 0x00000154u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationEnlistment, 0x00000155u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationFile, 0x00000011u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationJobObject, 0x00000156u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationProcess, 0x00000019u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationResourceManager, 0x00000158u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationThread, 0x00000025u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationToken, 0x00000021u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationTransaction, 0x00000159u)
+NG_ZW_TRAMPOLINE(ZwQueryInformationTransactionManager, 0x0000015au)
+NG_ZW_TRAMPOLINE(ZwQueryInstallUILanguage, 0x0000015cu)
+NG_ZW_TRAMPOLINE(ZwQueryIntervalProfile, 0x0000015du)
+NG_ZW_TRAMPOLINE(ZwQueryKey, 0x00000016u)
+NG_ZW_TRAMPOLINE(ZwQueryLicenseValue, 0x00000160u)
+NG_ZW_TRAMPOLINE(ZwQueryObject, 0x00000010u)
+NG_ZW_TRAMPOLINE(ZwQueryQuotaInformationFile, 0x00000166u)
+NG_ZW_TRAMPOLINE(ZwQuerySection, 0x00000051u)
+NG_ZW_TRAMPOLINE(ZwQuerySecurityAttributesToken, 0x00000167u)
+NG_ZW_TRAMPOLINE(ZwQuerySecurityObject, 0x00000168u)
+NG_ZW_TRAMPOLINE(ZwQuerySecurityPolicy, 0x00000169u)
+NG_ZW_TRAMPOLINE(ZwQuerySymbolicLinkObject, 0x0000016bu)
+NG_ZW_TRAMPOLINE(ZwQuerySystemEnvironmentValueEx, 0x0000016du)
+NG_ZW_TRAMPOLINE(ZwQuerySystemInformation, 0x00000036u)
+NG_ZW_TRAMPOLINE(ZwQuerySystemInformationEx, 0x0000016eu)
+NG_ZW_TRAMPOLINE(ZwQueryTimerResolution, 0x0000016fu)
+NG_ZW_TRAMPOLINE(ZwQueryValueKey, 0x00000017u)
+NG_ZW_TRAMPOLINE(ZwQueryVirtualMemory, 0x00000023u)
+NG_ZW_TRAMPOLINE(ZwQueryVolumeInformationFile, 0x00000049u)
+NG_ZW_TRAMPOLINE(ZwQueryWnfStateData, 0x00000170u)
+NG_ZW_TRAMPOLINE(ZwQueryWnfStateNameInformation, 0x00000171u)
+NG_ZW_TRAMPOLINE(ZwReadFile, 0x00000006u)
+NG_ZW_TRAMPOLINE(ZwReadOnlyEnlistment, 0x00000176u)
+NG_ZW_TRAMPOLINE(ZwRecoverEnlistment, 0x00000178u)
+NG_ZW_TRAMPOLINE(ZwRecoverResourceManager, 0x00000179u)
+NG_ZW_TRAMPOLINE(ZwRecoverTransactionManager, 0x0000017au)
+NG_ZW_TRAMPOLINE(ZwReleaseSemaphore, 0x0000000au)
+NG_ZW_TRAMPOLINE(ZwRemoveIoCompletion, 0x00000009u)
+NG_ZW_TRAMPOLINE(ZwRemoveIoCompletionEx, 0x0000017fu)
+NG_ZW_TRAMPOLINE(ZwRenameKey, 0x00000181u)
+NG_ZW_TRAMPOLINE(ZwReplaceKey, 0x00000183u)
+NG_ZW_TRAMPOLINE(ZwRequestPort, 0x00000186u)
+NG_ZW_TRAMPOLINE(ZwRequestWaitReplyPort, 0x00000022u)
+NG_ZW_TRAMPOLINE(ZwResetEvent, 0x00000187u)
+NG_ZW_TRAMPOLINE(ZwResetWriteWatch, 0x00000188u)
+NG_ZW_TRAMPOLINE(ZwRestoreKey, 0x00000189u)
+NG_ZW_TRAMPOLINE(ZwResumeThread, 0x00000052u)
+NG_ZW_TRAMPOLINE(ZwRollbackComplete, 0x0000018cu)
+NG_ZW_TRAMPOLINE(ZwRollbackEnlistment, 0x0000018du)
+NG_ZW_TRAMPOLINE(ZwRollbackRegistryTransaction, 0x0000018eu)
+NG_ZW_TRAMPOLINE(ZwRollbackTransaction, 0x0000018fu)
+NG_ZW_TRAMPOLINE(ZwSaveKey, 0x00000191u)
+NG_ZW_TRAMPOLINE(ZwSaveKeyEx, 0x00000192u)
+NG_ZW_TRAMPOLINE(ZwSecureConnectPort, 0x00000194u)
+NG_ZW_TRAMPOLINE(ZwSetBootEntryOrder, 0x00000196u)
+NG_ZW_TRAMPOLINE(ZwSetBootOptions, 0x00000197u)
+NG_ZW_TRAMPOLINE(ZwSetCachedSigningLevel, 0x00000198u)
+NG_ZW_TRAMPOLINE(ZwSetDefaultLocale, 0x0000019du)
+NG_ZW_TRAMPOLINE(ZwSetDefaultUILanguage, 0x0000019eu)
+NG_ZW_TRAMPOLINE(ZwSetDriverEntryOrder, 0x0000019fu)
+NG_ZW_TRAMPOLINE(ZwSetEaFile, 0x000001a0u)
+NG_ZW_TRAMPOLINE(ZwSetEvent, 0x0000000eu)
+NG_ZW_TRAMPOLINE(ZwSetInformationCpuPartition, 0x000001a5u)
+NG_ZW_TRAMPOLINE(ZwSetInformationEnlistment, 0x000001a7u)
+NG_ZW_TRAMPOLINE(ZwSetInformationFile, 0x00000027u)
+NG_ZW_TRAMPOLINE(ZwSetInformationJobObject, 0x000001a9u)
+NG_ZW_TRAMPOLINE(ZwSetInformationKey, 0x000001aau)
+NG_ZW_TRAMPOLINE(ZwSetInformationObject, 0x0000005cu)
+NG_ZW_TRAMPOLINE(ZwSetInformationProcess, 0x0000001cu)
+NG_ZW_TRAMPOLINE(ZwSetInformationResourceManager, 0x000001abu)
+NG_ZW_TRAMPOLINE(ZwSetInformationThread, 0x0000000du)
+NG_ZW_TRAMPOLINE(ZwSetInformationToken, 0x000001adu)
+NG_ZW_TRAMPOLINE(ZwSetInformationTransaction, 0x000001aeu)
+NG_ZW_TRAMPOLINE(ZwSetInformationVirtualMemory, 0x000001b0u)
+NG_ZW_TRAMPOLINE(ZwSetIntervalProfile, 0x000001b2u)
+NG_ZW_TRAMPOLINE(ZwSetIoCompletion, 0x000001b3u)
+NG_ZW_TRAMPOLINE(ZwSetIoCompletionEx, 0x000001b4u)
+NG_ZW_TRAMPOLINE(ZwSetQuotaInformationFile, 0x000001b8u)
+NG_ZW_TRAMPOLINE(ZwSetSecurityObject, 0x000001b9u)
+NG_ZW_TRAMPOLINE(ZwSetSystemEnvironmentValueEx, 0x000001bbu)
+NG_ZW_TRAMPOLINE(ZwSetSystemInformation, 0x000001bcu)
+NG_ZW_TRAMPOLINE(ZwSetSystemTime, 0x000001beu)
+NG_ZW_TRAMPOLINE(ZwSetTimer, 0x00000062u)
+NG_ZW_TRAMPOLINE(ZwSetTimerEx, 0x000001c1u)
+NG_ZW_TRAMPOLINE(ZwSetTimerResolution, 0x000001c2u)
+NG_ZW_TRAMPOLINE(ZwSetValueKey, 0x00000060u)
+NG_ZW_TRAMPOLINE(ZwSetVolumeInformationFile, 0x000001c4u)
+NG_ZW_TRAMPOLINE(ZwStartProfile, 0x000001cau)
+NG_ZW_TRAMPOLINE(ZwStopProfile, 0x000001cbu)
+NG_ZW_TRAMPOLINE(ZwSuspendThread, 0x000001cfu)
+NG_ZW_TRAMPOLINE(ZwSystemDebugControl, 0x000001d0u)
+NG_ZW_TRAMPOLINE(ZwTerminateJobObject, 0x000001d2u)
+NG_ZW_TRAMPOLINE(ZwTerminateProcess, 0x0000002cu)
+NG_ZW_TRAMPOLINE(ZwTraceControl, 0x000001d6u)
+NG_ZW_TRAMPOLINE(ZwTraceEvent, 0x0000005eu)
+NG_ZW_TRAMPOLINE(ZwTranslateFilePath, 0x000001d7u)
+NG_ZW_TRAMPOLINE(ZwUnloadDriver, 0x000001d9u)
+NG_ZW_TRAMPOLINE(ZwUnloadKey, 0x000001dau)
+NG_ZW_TRAMPOLINE(ZwUnloadKey2, 0x000001dbu)
+NG_ZW_TRAMPOLINE(ZwUnloadKeyEx, 0x000001dcu)
+NG_ZW_TRAMPOLINE(ZwUnlockFile, 0x000001ddu)
+NG_ZW_TRAMPOLINE(ZwUnlockVirtualMemory, 0x000001deu)
+NG_ZW_TRAMPOLINE(ZwUnmapViewOfSection, 0x0000002au)
+NG_ZW_TRAMPOLINE(ZwUpdateWnfStateData, 0x000001e1u)
+NG_ZW_TRAMPOLINE(ZwWaitForMultipleObjects, 0x0000005bu)
+NG_ZW_TRAMPOLINE(ZwWaitForSingleObject, 0x00000004u)
+NG_ZW_TRAMPOLINE(ZwWriteFile, 0x00000008u)
+NG_ZW_TRAMPOLINE(ZwYieldExecution, 0x00000046u)
+
+#undef NG_ZW_TRAMPOLINE
 
 const NorthGenShimEntry g_north_gen_shims[] = {
     { "ExInterlockedAddLargeInteger", (void *)(uintptr_t)&ng_ExInterlockedAddLargeInteger, NG_KIND_ATOMIC_LIST },

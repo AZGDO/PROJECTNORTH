@@ -80,14 +80,17 @@ static int b2_strcmp(const char *a, const char *b) {
     while (*a && (*a == *b)) { a++; b++; }
     return (int)(uint8_t)(*a) - (int)(uint8_t)(*b);
 }
-static void b2_zero(void *dst, size_t n) {
-    volatile uint8_t *d = (volatile uint8_t *)dst;
-    for (size_t i = 0u; i < n; i++) d[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) b2_u64_ua;
+static __attribute__((noinline)) void b2_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile b2_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
-static void b2_copy(void *dst, const void *src, size_t n) {
-    volatile uint8_t *d = (volatile uint8_t *)dst;
-    const volatile uint8_t *s = (const volatile uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
+static __attribute__((noinline)) void b2_copy(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (n >= 8u) { *(volatile b2_u64_ua *)d = *(const volatile b2_u64_ua *)s; d += 8u; s += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = *(const volatile uint8_t *)s++; n--; }
 }
 static void *b2_alloc(size_t n) {
     size_t al = ((n == 0u ? 16u : n) + 15u) & ~(size_t)15u;
@@ -199,7 +202,6 @@ static B2ListEntry g_b2_mod_list = { &g_b2_mod_list, &g_b2_mod_list }; B2ListEnt
 static uint8_t g_b2_pub_dacl[8] = {2u, 0u, 8u, 0u, 0u, 0u, 0u, 0u}; void *SePublicDefaultDacl = &g_b2_pub_dacl[0];
 
 /* ---------- Forward declarations ---------- */
-static int32_t b2_AlpcCreateSecurityContext(void *p, uint32_t f, void *attr);
 static void *b2_AlpcGetMessageAttribute(const void *buf, uint32_t attr);
 static int32_t b2_AlpcInitializeMessageAttribute(uint32_t mask, void *buf, size_t sz, size_t *req);
 static int32_t b2_CmCallbackGetKeyObjectID(const int64_t *c, void *obj, uint64_t *id, const B2UnicodeString **name);
@@ -207,18 +209,10 @@ static void b2_DbgBreakPointWithStatus(uint32_t st);
 static uint32_t b2_DbgPrompt(const char *p, char *r, uint32_t sz);
 static int32_t b2_DifRegisterClassDriverPlugin(void *p);
 static uint8_t b2_ExAcquireRundownProtectionCacheAwareEx(uint64_t *r, uint32_t c);
-static void b2_ExNotifyBootDeviceRemoval(void *h);
 static int32_t b2_ExRegisterBootDevice(void *info, void **h);
 static void b2_ExReleaseRundownProtectionCacheAwareEx(uint64_t *r, uint32_t c);
-static int32_t b2_ExShareAddressSpaceWithDevice(void *p, void *d);
-static int32_t b2_ExShareSystemAddressSpaceWithDevice(void *d);
 static void *b2_FirstEntrySList(const uint64_t *lh);
 static uint8_t b2_FsRtlIsNameInUnUpcasedExpression(B2UnicodeString *e, B2UnicodeString *n, uint8_t ic, void *ut);
-static void b2_HalDisableInterrupt(uint32_t id);
-static int32_t b2_HalDmaAllocateCrashDumpRegistersEx(void *a, uint32_t n, uint32_t t, void *o);
-static int32_t b2_HalDmaFreeCrashDumpRegistersEx(void *a, uint32_t t);
-static int32_t b2_HalEnableInterrupt(uint32_t id);
-static uint64_t b2_HvlInvokeHypercall(uint64_t ctl, uint64_t in, uint64_t out);
 static void b2_IoAllocateController(void *c, void *d, int32_t (*r)(void*,void*,void*,void*), void *ctx);
 static uint8_t *b2_IoAllocateIrpEx(void *pdo, int8_t sc, uint8_t q);
 static void *b2_IoAllocateSfioStreamIdentifier(void *fo, uint32_t len, const void *sig, void **out);
@@ -227,25 +221,15 @@ static void b2_IoCleanupIrp(uint8_t *irp);
 static int32_t b2_IoConnectInterruptEx(void *params);
 static int32_t b2_IoConvertFileHandleToKernelHandle(void *fh, int8_t pm, uint32_t acc, uint32_t f, void **kh);
 static void *b2_IoCreateController(uint32_t sz);
-static int32_t b2_IoCreateDriver(B2UnicodeString *n, void *init);
 static int32_t b2_IoCreateFileEx(void **h, uint32_t acc, void *oa, void *iosb);
-static void b2_IoDeleteController(void *c);
-static void b2_IoDeleteDriver(void *d);
-static void b2_IoDisconnectInterruptEx(void *params);
-static void b2_IoFreeController(void *c);
-static int32_t b2_IoFreeSfioStreamIdentifier(void *fo, const void *sig);
 static int32_t b2_IoGetDeviceDirectory(void *pdo, uint32_t dt, uint32_t f, uint32_t a, void **h);
 static int32_t b2_IoGetDeviceNumaNode(void *pdo, uint16_t *node);
 static int32_t b2_IoGetIrpExtraCreateParameter(void *irp, void **ecp);
 static void *b2_IoGetSfioStreamIdentifier(void *fo, const void *sig);
 static int32_t b2_IoPropagateIrpExtension(void *dst, const void *src, uint32_t f);
 static int32_t b2_IoQueryFileDosDeviceName(void *fo, void **out);
-static void b2_IoQueueWorkItemToNode(void *wi, void *rtn, uint32_t qt, void *ctx, uint32_t node);
 static void b2_IoRemoveShareAccess(void *fo, B2ShareAccess *sa);
-static void b2_IoReportInterruptActive(void *p);
-static void b2_IoReportInterruptInactive(void *p);
 static int32_t b2_IoReportResourceForDetection(void *drv, void *dl, uint32_t dsz, void *dev, void *rl, uint32_t rsz, uint8_t *c);
-static void b2_IoRequestDeviceEject(void *pdo);
 static int32_t b2_IoRequestDeviceRemovalForReset(void *pdo, void *i);
 static int32_t b2_IoReserveDependency(void *d, uint32_t f);
 static int32_t b2_IoResolveDependency(void *d, uint32_t f);
@@ -259,18 +243,14 @@ static uint8_t b2_KeAcquireInterruptSpinLock(void *intr);
 static uint8_t b2_KeAcquireSpinLockForDpc(uint64_t *l);
 static int32_t b2_KeAddTriageDumpDataBlock(void *arr, void *addr, size_t sz);
 static void *b2_KeAllocateCalloutStackEx(uint32_t t, uint32_t n, uint32_t f, void *r);
-static void b2_KeAttachProcess(void *p);
 static void b2_KeCapturePersistentThreadState(void *ctx, void *thr, uint32_t c, uint64_t p1, uint64_t p2, uint64_t p3, uint64_t p4, void *buf);
-static void b2_KeDetachProcess(void);
 static void b2_KeEnterGuardedRegion(void);
 static int32_t b2_KeInitializeTriageDumpDataArray(uint8_t *arr, uint32_t sz);
 static void b2_KeLeaveGuardedRegion(void);
 static int32_t b2_KeQueryLogicalProcessorRelationship(const void *pn, uint32_t rel, void *buf, uint32_t *len);
-static void b2_KeReleaseInterruptSpinLock(void *intr, uint8_t irql);
 static void *b2_KeRemoveByKeyDeviceQueueIfBusy(void *q, uint32_t key);
 static void *b2_KeRemoveQueueEx(void *q, int8_t mode, uint8_t alert, const int64_t *to, void **list, uint32_t cnt);
 static void b2_KeRevertToUserAffinityThread(void);
-static int32_t b2_KeSetSelectedCpuSetsThread(void *t, const uint64_t *ids, uint32_t cnt);
 static void b2_KeSetSystemAffinityThread(uint64_t m);
 static void b2_KeSweepLocalCaches(void);
 static int32_t b2_KseRegisterShimEx(void *s, void *d, uint32_t f, void **h);
@@ -279,70 +259,38 @@ static int32_t b2_LdrAccessResource(void *base, const void *ent, void **data, ui
 static int32_t b2_LdrFindResource_U(void *base, const uint64_t *path, uint32_t lvl, void **ent);
 static int32_t b2_LdrResSearchResource(void *base, const uint64_t *path, uint32_t lvl, uint32_t f, void **data, size_t *sz, void *a, void *b);
 static int32_t b2_MmAllocateMdlForIoSpace(const void *rng, uint32_t cnt, void **mdl);
-static uint8_t b2_MmIsDriverSuspectForVerifier(void *d);
 static int32_t b2_MmLoadSystemImage(B2UnicodeString *fn, B2UnicodeString *p, B2UnicodeString *bn, uint32_t f, void **sec, void **base);
 static void *b2_MmMapMemoryDumpMdlEx(void *va, uint32_t sz, void *mdl, uint32_t f);
 static int32_t b2_MmMapViewOfSection(void *sec, void *p, void **base, size_t zb, size_t cs, int64_t *off, size_t *vs, uint32_t inh, uint32_t at, uint32_t prot);
 static int32_t b2_MmMdlPageContentsState(void *mdl, uint32_t f);
-static void b2_MmProbeAndLockSelectedPages(void *mdl, const void *seg, int8_t pm, uint32_t op);
 static void *b2_MmSecureVirtualMemory(void *addr, size_t sz, uint32_t mode);
 static int32_t b2_MmUnloadSystemImage(void *sec);
 static int32_t b2_MmUnmapViewOfSection(void *p, void *base);
-static void b2_MmUnsecureVirtualMemory(void *h);
 static int32_t b2_NtCreateEvent(void **h, uint32_t a, const void *oa, uint32_t et, uint8_t init);
 static int32_t b2_NtQueryInformationProcess(void *h, uint32_t cls, void *buf, uint32_t len, uint32_t *ret);
 static int32_t b2_NtQuerySystemInformation(uint32_t cls, void *buf, uint32_t len, uint32_t *ret);
 static int32_t b2_NtSetSecurityObject(void *h, uint32_t si, const void *sd);
 static int32_t b2_ObRegisterCallbacks(void *reg, void **h);
-static void b2_ObUnRegisterCallbacks(void *h);
 static int32_t b2_PoDisableSleepStates(uint32_t mask, uint32_t f, void **h);
-static void b2_PoFxActivateComponent(void *h, uint32_t c, uint32_t f);
-static void b2_PoFxAddComponentRelation(void *h, uint32_t c, void *dh, uint32_t dc);
-static void b2_PoFxCompleteDevicePowerNotRequired(void *h);
-static void b2_PoFxCompleteDirectedPowerDown(void *h);
-static void b2_PoFxCompleteIdleCondition(void *h, uint32_t c);
-static void b2_PoFxCompleteIdleState(void *h, uint32_t c);
-static void b2_PoFxIdleComponent(void *h, uint32_t c, uint32_t f);
 static int32_t b2_PoFxPowerOnCrashdumpDevice(void *h, void *ctx);
 static int32_t b2_PoFxRegisterCrashdumpDevice(void *h);
 static int32_t b2_PoFxRegisterDevice(void *pdo, const void *info, void **handle);
 static int32_t b2_PoFxRegisterDripsWatchdogCallback(void *h, uint32_t t, void *cb, void *ctx);
 static int32_t b2_PoFxRegisterPrimaryDevice(void *pdo, uint32_t f, void **h);
-static void b2_PoFxRemoveComponentRelation(void *h, uint32_t c, void *dh, uint32_t dc);
-static void b2_PoFxReportDevicePoweredOn(void *h);
-static void b2_PoFxSetComponentLatency(void *h, uint32_t c, uint64_t l);
-static void b2_PoFxSetComponentResidency(void *h, uint32_t c, uint64_t r);
-static void b2_PoFxSetComponentWake(void *h, uint32_t c, uint8_t w);
-static void b2_PoFxSetDeviceIdleTimeout(void *h, uint64_t t);
 static void b2_PoFxStartDevicePowerManagement(void *h);
-static void b2_PoFxUnregisterDevice(void *h);
-static uint8_t b2_PoGetSystemWake(void *irp);
 static int32_t b2_PoRegisterCoalescingCallback(void *cb, uint32_t f, void **h, void *ctx);
 static int32_t b2_PoRegisterSstNotificationHandler(void *cb, void *ctx, void **h);
-static void b2_PoSetHiberRange(void *mb, uint32_t f, void *addr, size_t len, uint32_t tag);
-static void b2_PoSetSystemWake(void *irp);
-static void b2_PoUnregisterCoalescingCallback(void *h);
-static void b2_PoUnregisterSstNotificationHandler(void *h);
-static int32_t b2_PsChargeProcessWakeCounter(void *p, void *c);
 static void *b2_PsGetCurrentServerSilo(void);
 static void *b2_PsGetCurrentThreadTeb(void);
 static void *b2_PsGetProcessPeb(const void *p);
-static uint8_t b2_PsGetProcessProtection(const void *p);
 static void *b2_PsGetProcessServerSilo(const void *p);
 static void *b2_PsGetProcessWow64Process(const void *p);
-static uint32_t b2_PsGetServerSiloServiceSessionId(void *s);
 static void *b2_PsGetThreadServerSilo(const void *t);
-static int32_t b2_PsImpersonateClient(void *t, void *tok, uint8_t co, uint8_t em, uint32_t lvl);
-static uint8_t b2_PsIsCurrentThreadInServerSilo(void);
-static uint8_t b2_PsIsSystemThread(const void *t);
 static int32_t b2_PsQueryProcessAttributesByToken(void *tok, uint8_t *a, uint8_t *b);
-static void b2_PsReleaseProcessWakeCounter(void *c);
 static int32_t b2_PsRemoveLoadImageNotifyRoutine(void *r);
 static int32_t b2_PsResumeProcess(void *p);
-static void b2_PsRevertToSelf(void);
 static int32_t b2_PsSetLoadImageNotifyRoutine(void *r);
 static int32_t b2_PsSuspendProcess(void *p);
-static int32_t b2_PsWrapApcWow64Thread(void **ctx, void **rtn);
 static int32_t b2_RtlAddAce(uint8_t *acl, uint32_t rev, uint32_t start, const void *list, uint32_t len);
 static int32_t b2_RtlAppendStringToString(B2String *d, const B2String *s);
 static int32_t b2_RtlCapabilityCheck(void *t, const B2UnicodeString *c, uint8_t *has);
@@ -354,7 +302,6 @@ static int32_t b2_RtlCmEncodeMemIoResource(B2CmResDesc *d, uint8_t t, uint64_t l
 static uint8_t b2_RtlContractHashTable(B2HashTable *ht);
 static uint8_t b2_RtlCreateHashTable(B2HashTable **ht, uint32_t shift, uint32_t flags);
 static B2RtlLinks *b2_RtlDelete(B2RtlLinks *l);
-static uint8_t b2_RtlDeleteElementGenericTable(B2GenTable *t, void *buf);
 static void b2_RtlDeleteHashTable(B2HashTable *ht);
 static int32_t b2_RtlDowncaseUnicodeString(B2UnicodeString *d, const B2UnicodeString *s, uint8_t alloc);
 static void b2_RtlEndEnumerationHashTable(B2HashTable *ht, B2HashCtx *ctx);
@@ -400,7 +347,6 @@ static int32_t b2_RtlSelfRelativeToAbsoluteSD(const uint8_t *r, uint8_t *a, uint
 static B2RtlLinks *b2_RtlSplay(B2RtlLinks *l);
 static int32_t b2_RtlSystemTimeToLocalTime(const int64_t *st, int64_t *lt);
 static int32_t b2_RtlUpcaseUnicodeStringToOemString(B2String *d, const B2UnicodeString *s, uint8_t a);
-static uint32_t b2_RtlWalkFrameChain(void **callers, uint32_t cnt, uint32_t f);
 static B2HashEntry *b2_RtlWeaklyEnumerateEntryHashTable(B2HashTable *ht, B2HashCtx *ctx);
 static int32_t b2_RtlWriteNonVolatileMemory(void *tok, void *dst, const void *src, size_t n, uint32_t f);
 static uint8_t b2_SeAccessCheckFromStateEx(void *sd, void *as, void *sc, uint32_t da, uint32_t pa, void **priv, const void *gm, int8_t pm, uint32_t *ga, int32_t *st);
@@ -412,12 +358,10 @@ static int32_t b2_SeGetLinkedToken(void *t, void **out);
 static int32_t b2_SeImpersonateClientEx(void *cs, void *t);
 static int32_t b2_SeLocateProcessImageName(void *p, B2UnicodeString **out);
 static int32_t b2_SeQuerySecurityAttributesToken(void *t, const B2UnicodeString *n, uint32_t c, void *buf, uint32_t l, uint32_t *r);
-static int32_t b2_SeReportSecurityEventWithSubCategory(uint32_t f, B2UnicodeString *s, void *sid, void *p, uint32_t sc);
 static int32_t b2_SeSetAuditParameter(void *p, uint32_t t, uint32_t i, void *d);
 static void *b2_VfQueryDispatchTable(uint32_t id);
 static int32_t b2_VslCreateSecureSection(void **h, uint64_t sz, uint32_t f);
 static int32_t b2_VslDeleteSecureSection(void *h);
-static int32_t b2_VslQuerySecureDevice(void *d, uint32_t c, void *b, uint32_t l);
 static int32_t b2_WmiQueryTraceInformation(uint32_t cls, void *info, uint32_t len, uint32_t *req, void *buf);
 static int32_t b2__snprintf(char *d, size_t c, const char *f, ...);
 static int32_t b2__snprintf_s(char *d, size_t sz, size_t cnt, const char *f, ...);
@@ -432,7 +376,6 @@ static int32_t b2_vDbgPrintExWithPrefix(const char *pfx, uint32_t cid, uint32_t 
 static int32_t b2_vswprintf_s(uint16_t *d, size_t c, const uint16_t *f, va_list ap);
 
 /* ---------- Function bodies ---------- */
-static int32_t b2_AlpcCreateSecurityContext(void *p, uint32_t f, void *attr) { (void)p; (void)f; (void)attr; return B2_STATUS_NOT_SUPPORTED; }
 static void *b2_AlpcGetMessageAttribute(const void *buf, uint32_t attr) { (void)buf; (void)attr; return NULL; }
 static int32_t b2_AlpcInitializeMessageAttribute(uint32_t mask, void *buf, size_t sz, size_t *req) { (void)mask; (void)buf; (void)sz; if (req) *req = 16u; return B2_STATUS_SUCCESS; }
 static int32_t b2_CmCallbackGetKeyObjectID(const int64_t *c, void *obj, uint64_t *id, const B2UnicodeString **name) { (void)c; if (!obj) return B2_STATUS_INVALID_PARAMETER; if (id) *id = (uint64_t)(uintptr_t)obj; if (name) *name = NULL; return B2_STATUS_SUCCESS; }
@@ -440,18 +383,10 @@ static void b2_DbgBreakPointWithStatus(uint32_t st) { __atomic_store_n(&g_b2_las
 static uint32_t b2_DbgPrompt(const char *p, char *r, uint32_t sz) { (void)p; if (r && sz) r[0] = '\0'; return 0u; }
 static int32_t b2_DifRegisterClassDriverPlugin(void *p) { return p ? B2_STATUS_NOT_SUPPORTED : B2_STATUS_INVALID_PARAMETER; }
 static uint8_t b2_ExAcquireRundownProtectionCacheAwareEx(uint64_t *r, uint32_t c) { if (!r) return 0u; for (;;) { uint64_t v=__atomic_load_n(r,__ATOMIC_ACQUIRE); if(v&1u) return 0u; if(__atomic_compare_exchange_n(r,&v,v+(uint64_t)c*2u,0,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED)) return 1u; } }
-static void b2_ExNotifyBootDeviceRemoval(void *h) { (void)h; }
 static int32_t b2_ExRegisterBootDevice(void *info, void **h) { if (!info || !h) return B2_STATUS_INVALID_PARAMETER; *h = b2_reg_alloc(info); return *h ? B2_STATUS_SUCCESS : B2_STATUS_INSUFFICIENT_RESOURCES; }
 static void b2_ExReleaseRundownProtectionCacheAwareEx(uint64_t *r, uint32_t c) { if (r) __atomic_sub_fetch(r, (uint64_t)c * 2u, __ATOMIC_RELEASE); }
-static int32_t b2_ExShareAddressSpaceWithDevice(void *p, void *d) { (void)p; (void)d; return B2_STATUS_NOT_SUPPORTED; }
-static int32_t b2_ExShareSystemAddressSpaceWithDevice(void *d) { (void)d; return B2_STATUS_NOT_SUPPORTED; }
 static void *b2_FirstEntrySList(const uint64_t *lh) { return lh ? (void *)(uintptr_t)(lh[1] & ~0xFULL) : NULL; }
 static uint8_t b2_FsRtlIsNameInUnUpcasedExpression(B2UnicodeString *e, B2UnicodeString *n, uint8_t ic, void *ut) { (void)ic; (void)ut; if (!e || !n) return 0u; return (e->length == n->length) ? 1u : 0u; }
-static void b2_HalDisableInterrupt(uint32_t id) { (void)id; }
-static int32_t b2_HalDmaAllocateCrashDumpRegistersEx(void *a, uint32_t n, uint32_t t, void *o) { (void)a; (void)n; (void)t; (void)o; return B2_STATUS_NOT_SUPPORTED; }
-static int32_t b2_HalDmaFreeCrashDumpRegistersEx(void *a, uint32_t t) { (void)a; (void)t; return B2_STATUS_SUCCESS; }
-static int32_t b2_HalEnableInterrupt(uint32_t id) { (void)id; return B2_STATUS_SUCCESS; }
-static uint64_t b2_HvlInvokeHypercall(uint64_t ctl, uint64_t in, uint64_t out) { (void)ctl; (void)in; (void)out; return 1u; }
 static void b2_IoAllocateController(void *c, void *d, int32_t (*r)(void*,void*,void*,void*), void *ctx) { if (r) r(d, NULL, NULL, ctx); (void)c; }
 static uint8_t *b2_IoAllocateIrpEx(void *pdo, int8_t sc, uint8_t q) { (void)pdo; (void)q; if (sc <= 0) return NULL; uint8_t *p = b2_alloc(0xD0u + (size_t)sc * 0x48u); if (!p) return NULL; *(int16_t *)p = 6; p[0x42u] = (uint8_t)sc; p[0x43u] = (uint8_t)(sc + 1); *(void **)(p + 0xB8u) = p + 0xD0u + (size_t)sc * 0x48u; return p; }
 static void *b2_IoAllocateSfioStreamIdentifier(void *fo, uint32_t len, const void *sig, void **out) { (void)fo; (void)sig; if (!out) return NULL; *out = b2_alloc(len); return *out; }
@@ -460,25 +395,15 @@ static void b2_IoCleanupIrp(uint8_t *irp) { if (irp) b2_zero(irp, 0xD0u); }
 static int32_t b2_IoConnectInterruptEx(void *params) { return params ? B2_STATUS_NOT_SUPPORTED : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_IoConvertFileHandleToKernelHandle(void *fh, int8_t pm, uint32_t acc, uint32_t f, void **kh) { (void)pm; (void)acc; (void)f; if (!kh) return B2_STATUS_INVALID_PARAMETER; *kh = NULL; return fh ? B2_STATUS_INVALID_HANDLE : B2_STATUS_INVALID_HANDLE; }
 static void *b2_IoCreateController(uint32_t sz) { return b2_alloc(32u + sz); }
-static int32_t b2_IoCreateDriver(B2UnicodeString *n, void *init) { (void)n; (void)init; return B2_STATUS_NOT_SUPPORTED; }
 static int32_t b2_IoCreateFileEx(void **h, uint32_t acc, void *oa, void *iosb) { (void)acc; (void)iosb; if (!h || !oa) return B2_STATUS_INVALID_PARAMETER; *h = NULL; return B2_STATUS_OBJECT_NAME_NOT_FOUND; }
-static void b2_IoDeleteController(void *c) { (void)c; }
-static void b2_IoDeleteDriver(void *d) { (void)d; }
-static void b2_IoDisconnectInterruptEx(void *params) { (void)params; }
-static void b2_IoFreeController(void *c) { (void)c; }
-static int32_t b2_IoFreeSfioStreamIdentifier(void *fo, const void *sig) { (void)fo; (void)sig; return B2_STATUS_SUCCESS; }
 static int32_t b2_IoGetDeviceDirectory(void *pdo, uint32_t dt, uint32_t f, uint32_t a, void **h) { (void)dt; (void)f; (void)a; if (!pdo || !h) return B2_STATUS_INVALID_PARAMETER; *h = NULL; return B2_STATUS_NOT_FOUND; }
 static int32_t b2_IoGetDeviceNumaNode(void *pdo, uint16_t *node) { if (!pdo || !node) return B2_STATUS_INVALID_PARAMETER; *node = 0u; return B2_STATUS_SUCCESS; }
 static int32_t b2_IoGetIrpExtraCreateParameter(void *irp, void **ecp) { if (!irp || !ecp) return B2_STATUS_INVALID_PARAMETER; *ecp = NULL; return B2_STATUS_NOT_FOUND; }
 static void *b2_IoGetSfioStreamIdentifier(void *fo, const void *sig) { (void)fo; (void)sig; return NULL; }
 static int32_t b2_IoPropagateIrpExtension(void *dst, const void *src, uint32_t f) { (void)f; return (dst && src) ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_IoQueryFileDosDeviceName(void *fo, void **out) { (void)fo; if (!out) return B2_STATUS_INVALID_PARAMETER; *out = NULL; return B2_STATUS_NOT_FOUND; }
-static void b2_IoQueueWorkItemToNode(void *wi, void *rtn, uint32_t qt, void *ctx, uint32_t node) { (void)wi; (void)rtn; (void)qt; (void)ctx; (void)node; }
 static void b2_IoRemoveShareAccess(void *fo, B2ShareAccess *sa) { (void)fo; if (sa && sa->open_count > 0u) sa->open_count--; }
-static void b2_IoReportInterruptActive(void *p) { (void)p; }
-static void b2_IoReportInterruptInactive(void *p) { (void)p; }
 static int32_t b2_IoReportResourceForDetection(void *drv, void *dl, uint32_t dsz, void *dev, void *rl, uint32_t rsz, uint8_t *c) { (void)drv; (void)dl; (void)dsz; (void)dev; (void)rl; (void)rsz; if (c) *c = 0u; return B2_STATUS_SUCCESS; }
-static void b2_IoRequestDeviceEject(void *pdo) { (void)pdo; }
 static int32_t b2_IoRequestDeviceRemovalForReset(void *pdo, void *i) { (void)i; return pdo ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_IoReserveDependency(void *d, uint32_t f) { (void)f; return d ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_IoResolveDependency(void *d, uint32_t f) { (void)f; return d ? B2_STATUS_NOT_FOUND : B2_STATUS_INVALID_PARAMETER; }
@@ -492,18 +417,14 @@ static uint8_t b2_KeAcquireInterruptSpinLock(void *intr) { (void)intr; return 2u
 static uint8_t b2_KeAcquireSpinLockForDpc(uint64_t *l) { if (l) while (__atomic_exchange_n(l,1u,__ATOMIC_ACQUIRE)) {} return 2u; }
 static int32_t b2_KeAddTriageDumpDataBlock(void *arr, void *addr, size_t sz) { return (arr && addr && sz > 0u) ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static void *b2_KeAllocateCalloutStackEx(uint32_t t, uint32_t n, uint32_t f, void *r) { (void)t; (void)n; (void)f; (void)r; return b2_alloc(4096u); }
-static void b2_KeAttachProcess(void *p) { (void)p; }
 static void b2_KeCapturePersistentThreadState(void *ctx, void *thr, uint32_t c, uint64_t p1, uint64_t p2, uint64_t p3, uint64_t p4, void *buf) { (void)ctx; (void)thr; (void)c; (void)p1; (void)p2; (void)p3; (void)p4; if (buf) b2_zero(buf, 64u); }
-static void b2_KeDetachProcess(void) {}
 static void b2_KeEnterGuardedRegion(void) { __atomic_add_fetch(&g_b2_guarded_depth, 1u, __ATOMIC_SEQ_CST); }
 static int32_t b2_KeInitializeTriageDumpDataArray(uint8_t *arr, uint32_t sz) { if (!arr || sz < 32u) return B2_STATUS_INVALID_PARAMETER; b2_zero(arr, 32u); *(uint32_t *)arr = sz; return B2_STATUS_SUCCESS; }
 static void b2_KeLeaveGuardedRegion(void) { if (g_b2_guarded_depth > 0u) __atomic_sub_fetch(&g_b2_guarded_depth, 1u, __ATOMIC_SEQ_CST); }
 static int32_t b2_KeQueryLogicalProcessorRelationship(const void *pn, uint32_t rel, void *buf, uint32_t *len) { (void)pn; (void)rel; (void)buf; if (!len) return B2_STATUS_INVALID_PARAMETER; *len = 0u; return B2_STATUS_NOT_SUPPORTED; }
-static void b2_KeReleaseInterruptSpinLock(void *intr, uint8_t irql) { (void)intr; (void)irql; }
 static void *b2_KeRemoveByKeyDeviceQueueIfBusy(void *q, uint32_t key) { (void)q; (void)key; return NULL; }
 static void *b2_KeRemoveQueueEx(void *q, int8_t mode, uint8_t alert, const int64_t *to, void **list, uint32_t cnt) { (void)q; (void)mode; (void)alert; (void)to; (void)list; (void)cnt; return NULL; }
 static void b2_KeRevertToUserAffinityThread(void) { g_b2_aff_mask = 1u; }
-static int32_t b2_KeSetSelectedCpuSetsThread(void *t, const uint64_t *ids, uint32_t cnt) { (void)t; (void)ids; (void)cnt; return B2_STATUS_SUCCESS; }
 static void b2_KeSetSystemAffinityThread(uint64_t m) { if (m) g_b2_aff_mask = m; }
 static void b2_KeSweepLocalCaches(void) { __atomic_signal_fence(__ATOMIC_SEQ_CST); }
 static int32_t b2_KseRegisterShimEx(void *s, void *d, uint32_t f, void **h) { (void)d; (void)f; if (!s || !h) return B2_STATUS_INVALID_PARAMETER; *h = b2_reg_alloc(s); return B2_STATUS_SUCCESS; }
@@ -512,70 +433,38 @@ static int32_t b2_LdrAccessResource(void *base, const void *ent, void **data, ui
 static int32_t b2_LdrFindResource_U(void *base, const uint64_t *path, uint32_t lvl, void **ent) { (void)base; (void)path; (void)lvl; if (ent) *ent = NULL; return B2_STATUS_NOT_FOUND; }
 static int32_t b2_LdrResSearchResource(void *base, const uint64_t *path, uint32_t lvl, uint32_t f, void **data, size_t *sz, void *a, void *b) { (void)base; (void)path; (void)lvl; (void)f; (void)a; (void)b; if (data) *data = NULL; if (sz) *sz = 0u; return B2_STATUS_NOT_FOUND; }
 static int32_t b2_MmAllocateMdlForIoSpace(const void *rng, uint32_t cnt, void **mdl) { (void)rng; (void)cnt; if (!mdl) return B2_STATUS_INVALID_PARAMETER; *mdl = NULL; return B2_STATUS_NOT_SUPPORTED; }
-static uint8_t b2_MmIsDriverSuspectForVerifier(void *d) { (void)d; return 0u; }
 static int32_t b2_MmLoadSystemImage(B2UnicodeString *fn, B2UnicodeString *p, B2UnicodeString *bn, uint32_t f, void **sec, void **base) { (void)fn; (void)p; (void)bn; (void)f; if (sec) *sec = NULL; if (base) *base = NULL; return B2_STATUS_NOT_SUPPORTED; }
 static void *b2_MmMapMemoryDumpMdlEx(void *va, uint32_t sz, void *mdl, uint32_t f) { (void)sz; (void)mdl; (void)f; return va; }
 static int32_t b2_MmMapViewOfSection(void *sec, void *p, void **base, size_t zb, size_t cs, int64_t *off, size_t *vs, uint32_t inh, uint32_t at, uint32_t prot) { (void)sec; (void)p; (void)zb; (void)cs; (void)off; (void)vs; (void)inh; (void)at; (void)prot; if (base) *base = NULL; return B2_STATUS_NOT_SUPPORTED; }
 static int32_t b2_MmMdlPageContentsState(void *mdl, uint32_t f) { (void)f; return mdl ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
-static void b2_MmProbeAndLockSelectedPages(void *mdl, const void *seg, int8_t pm, uint32_t op) { (void)mdl; (void)seg; (void)pm; (void)op; }
 static void *b2_MmSecureVirtualMemory(void *addr, size_t sz, uint32_t mode) { (void)sz; (void)mode; return addr; }
 static int32_t b2_MmUnloadSystemImage(void *sec) { return sec ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_MmUnmapViewOfSection(void *p, void *base) { (void)p; return base ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
-static void b2_MmUnsecureVirtualMemory(void *h) { (void)h; }
 static int32_t b2_NtCreateEvent(void **h, uint32_t a, const void *oa, uint32_t et, uint8_t init) { (void)a; (void)oa; (void)et; (void)init; if (!h) return B2_STATUS_INVALID_PARAMETER; *h = NULL; return B2_STATUS_NOT_SUPPORTED; }
 static int32_t b2_NtQueryInformationProcess(void *h, uint32_t cls, void *buf, uint32_t len, uint32_t *ret) { (void)cls; (void)buf; (void)len; if (ret) *ret = 0u; return h ? B2_STATUS_INVALID_HANDLE : B2_STATUS_INVALID_HANDLE; }
 static int32_t b2_NtQuerySystemInformation(uint32_t cls, void *buf, uint32_t len, uint32_t *ret) { (void)cls; (void)buf; (void)len; if (ret) *ret = 0u; return B2_STATUS_NOT_SUPPORTED; }
 static int32_t b2_NtSetSecurityObject(void *h, uint32_t si, const void *sd) { (void)si; if (!h) return B2_STATUS_INVALID_HANDLE; return sd ? B2_STATUS_INVALID_HANDLE : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_ObRegisterCallbacks(void *reg, void **h) { if (!reg || !h) return B2_STATUS_INVALID_PARAMETER; *h = b2_reg_alloc(reg); return B2_STATUS_SUCCESS; }
-static void b2_ObUnRegisterCallbacks(void *h) { (void)h; }
 static int32_t b2_PoDisableSleepStates(uint32_t mask, uint32_t f, void **h) { (void)mask; (void)f; if (!h) return B2_STATUS_INVALID_PARAMETER; *h = b2_reg_alloc((void *)(uintptr_t)mask); return B2_STATUS_SUCCESS; }
-static void b2_PoFxActivateComponent(void *h, uint32_t c, uint32_t f) { (void)h; (void)c; (void)f; }
-static void b2_PoFxAddComponentRelation(void *h, uint32_t c, void *dh, uint32_t dc) { (void)h; (void)c; (void)dh; (void)dc; }
-static void b2_PoFxCompleteDevicePowerNotRequired(void *h) { (void)h; }
-static void b2_PoFxCompleteDirectedPowerDown(void *h) { (void)h; }
-static void b2_PoFxCompleteIdleCondition(void *h, uint32_t c) { (void)h; (void)c; }
-static void b2_PoFxCompleteIdleState(void *h, uint32_t c) { (void)h; (void)c; }
-static void b2_PoFxIdleComponent(void *h, uint32_t c, uint32_t f) { (void)h; (void)c; (void)f; }
 static int32_t b2_PoFxPowerOnCrashdumpDevice(void *h, void *ctx) { (void)ctx; return h ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_PoFxRegisterCrashdumpDevice(void *h) { return h ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_PoFxRegisterDevice(void *pdo, const void *info, void **handle) { if (!pdo || !info || !handle) return B2_STATUS_INVALID_PARAMETER; *handle = b2_reg_alloc(pdo); return *handle ? B2_STATUS_SUCCESS : B2_STATUS_INSUFFICIENT_RESOURCES; }
 static int32_t b2_PoFxRegisterDripsWatchdogCallback(void *h, uint32_t t, void *cb, void *ctx) { (void)t; (void)ctx; return (h && cb) ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_PoFxRegisterPrimaryDevice(void *pdo, uint32_t f, void **h) { (void)f; if (!pdo || !h) return B2_STATUS_INVALID_PARAMETER; *h = b2_reg_alloc(pdo); return *h ? B2_STATUS_SUCCESS : B2_STATUS_INSUFFICIENT_RESOURCES; }
-static void b2_PoFxRemoveComponentRelation(void *h, uint32_t c, void *dh, uint32_t dc) { (void)h; (void)c; (void)dh; (void)dc; }
-static void b2_PoFxReportDevicePoweredOn(void *h) { (void)h; }
-static void b2_PoFxSetComponentLatency(void *h, uint32_t c, uint64_t l) { (void)h; (void)c; (void)l; }
-static void b2_PoFxSetComponentResidency(void *h, uint32_t c, uint64_t r) { (void)h; (void)c; (void)r; }
-static void b2_PoFxSetComponentWake(void *h, uint32_t c, uint8_t w) { (void)h; (void)c; (void)w; }
-static void b2_PoFxSetDeviceIdleTimeout(void *h, uint64_t t) { (void)h; (void)t; }
 static void b2_PoFxStartDevicePowerManagement(void *h) { if (h) __atomic_add_fetch(&g_b2_pofx_count, 1u, __ATOMIC_SEQ_CST); }
-static void b2_PoFxUnregisterDevice(void *h) { (void)h; }
-static uint8_t b2_PoGetSystemWake(void *irp) { (void)irp; return 0u; }
 static int32_t b2_PoRegisterCoalescingCallback(void *cb, uint32_t f, void **h, void *ctx) { (void)f; (void)ctx; if (!cb || !h) return B2_STATUS_INVALID_PARAMETER; *h = b2_reg_alloc(cb); return B2_STATUS_SUCCESS; }
 static int32_t b2_PoRegisterSstNotificationHandler(void *cb, void *ctx, void **h) { (void)ctx; if (!cb || !h) return B2_STATUS_INVALID_PARAMETER; *h = b2_reg_alloc(cb); return B2_STATUS_SUCCESS; }
-static void b2_PoSetHiberRange(void *mb, uint32_t f, void *addr, size_t len, uint32_t tag) { (void)mb; (void)f; (void)addr; (void)len; (void)tag; }
-static void b2_PoSetSystemWake(void *irp) { (void)irp; }
-static void b2_PoUnregisterCoalescingCallback(void *h) { (void)h; }
-static void b2_PoUnregisterSstNotificationHandler(void *h) { (void)h; }
-static int32_t b2_PsChargeProcessWakeCounter(void *p, void *c) { (void)p; (void)c; return B2_STATUS_SUCCESS; }
 static void *b2_PsGetCurrentServerSilo(void) { return NULL; }
 static void *b2_PsGetCurrentThreadTeb(void) { return NULL; }
 static void *b2_PsGetProcessPeb(const void *p) { (void)p; return NULL; }
-static uint8_t b2_PsGetProcessProtection(const void *p) { (void)p; return 0u; }
 static void *b2_PsGetProcessServerSilo(const void *p) { (void)p; return NULL; }
 static void *b2_PsGetProcessWow64Process(const void *p) { (void)p; return NULL; }
-static uint32_t b2_PsGetServerSiloServiceSessionId(void *s) { (void)s; return 0u; }
 static void *b2_PsGetThreadServerSilo(const void *t) { (void)t; return NULL; }
-static int32_t b2_PsImpersonateClient(void *t, void *tok, uint8_t co, uint8_t em, uint32_t lvl) { (void)t; (void)tok; (void)co; (void)em; (void)lvl; return B2_STATUS_SUCCESS; }
-static uint8_t b2_PsIsCurrentThreadInServerSilo(void) { return 0u; }
-static uint8_t b2_PsIsSystemThread(const void *t) { (void)t; return 1u; }
 static int32_t b2_PsQueryProcessAttributesByToken(void *tok, uint8_t *a, uint8_t *b) { (void)tok; if (a) *a = 0u; if (b) *b = 0u; return B2_STATUS_SUCCESS; }
-static void b2_PsReleaseProcessWakeCounter(void *c) { (void)c; }
 static int32_t b2_PsRemoveLoadImageNotifyRoutine(void *r) { return r ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_PsResumeProcess(void *p) { return p ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
-static void b2_PsRevertToSelf(void) {}
 static int32_t b2_PsSetLoadImageNotifyRoutine(void *r) { return r ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_PsSuspendProcess(void *p) { return p ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
-static int32_t b2_PsWrapApcWow64Thread(void **ctx, void **rtn) { (void)ctx; (void)rtn; return B2_STATUS_SUCCESS; }
 static int32_t b2_RtlAddAce(uint8_t *acl, uint32_t rev, uint32_t start, const void *list, uint32_t len) { (void)rev; (void)start; if (!acl || !list || len == 0u) return B2_STATUS_INVALID_PARAMETER; uint16_t asz = *(uint16_t *)(acl + 2u); if (8u + len > asz) return B2_STATUS_BUFFER_TOO_SMALL; b2_copy(acl + 8u, list, len); *(uint16_t *)(acl + 4u) += 1u; return B2_STATUS_SUCCESS; }
 static int32_t b2_RtlAppendStringToString(B2String *d, const B2String *s) { if(!d||!s) return B2_STATUS_INVALID_PARAMETER; if((uint32_t)d->length+s->length>d->max_length) return B2_STATUS_BUFFER_TOO_SMALL; b2_copy(d->buffer+d->length, s->buffer, s->length); d->length=(uint16_t)(d->length+s->length); return B2_STATUS_SUCCESS; }
 static int32_t b2_RtlCapabilityCheck(void *t, const B2UnicodeString *c, uint8_t *has) { (void)t; if (!c || !has) return B2_STATUS_INVALID_PARAMETER; *has = 0u; return B2_STATUS_SUCCESS; }
@@ -593,7 +482,6 @@ static uint8_t b2_RtlCreateHashTable(B2HashTable **ht, uint32_t shift, uint32_t 
     t->flags = flags; t->table_size = 64u; t->directory = dir; *ht = t; return 1u;
 }
 static B2RtlLinks *b2_RtlDelete(B2RtlLinks *l) { return l ? (l->left ? l->left : l->right) : NULL; }
-static uint8_t b2_RtlDeleteElementGenericTable(B2GenTable *t, void *buf) { (void)t; (void)buf; return 0u; }
 static void b2_RtlDeleteHashTable(B2HashTable *ht) { if (ht) { ht->num_entries = 0u; ht->directory = NULL; } }
 static int32_t b2_RtlDowncaseUnicodeString(B2UnicodeString *d, const B2UnicodeString *s, uint8_t alloc) { if (!d||!s) return B2_STATUS_INVALID_PARAMETER; size_t c=s->length/2u; uint16_t *b=alloc?b2_str_alloc(s->length+2u):d->buffer; if(!b||(!alloc&&d->max_length<s->length)) return B2_STATUS_BUFFER_TOO_SMALL; for(size_t i=0u;i<c;i++){uint16_t ch=s->buffer[i]; b[i]=(ch>='A'&&ch<='Z')?(uint16_t)(ch+32u):ch;} d->buffer=b; d->length=s->length; if(alloc) d->max_length=(uint16_t)(s->length+2u); return B2_STATUS_SUCCESS; }
 static void b2_RtlEndEnumerationHashTable(B2HashTable *ht, B2HashCtx *ctx) { (void)ht; if (ctx) b2_zero(ctx, sizeof(*ctx)); }
@@ -686,7 +574,6 @@ static int32_t b2_RtlSelfRelativeToAbsoluteSD(const uint8_t *r, uint8_t *a, uint
 static B2RtlLinks *b2_RtlSplay(B2RtlLinks *l) { return l; }
 static int32_t b2_RtlSystemTimeToLocalTime(const int64_t *st, int64_t *lt) { if (!st || !lt) return B2_STATUS_INVALID_PARAMETER; *lt = *st; return B2_STATUS_SUCCESS; }
 static int32_t b2_RtlUpcaseUnicodeStringToOemString(B2String *d, const B2UnicodeString *s, uint8_t a) { if(!d||!s) return B2_STATUS_INVALID_PARAMETER; uint16_t c=s->length/2u; uint8_t *b=a?(uint8_t*)b2_str_alloc(c+1u):d->buffer; if(!b||(!a&&d->max_length<c)) return B2_STATUS_BUFFER_TOO_SMALL; for(uint16_t i=0u;i<c;i++){uint16_t ch=s->buffer[i]; if(ch>='a'&&ch<='z') ch-=32u; b[i]=(ch<=0xFFu)?(uint8_t)ch:'?';} d->buffer=b; d->length=c; if(a) d->max_length=(uint16_t)(c+1u); return B2_STATUS_SUCCESS; }
-static uint32_t b2_RtlWalkFrameChain(void **callers, uint32_t cnt, uint32_t f) { (void)callers; (void)cnt; (void)f; return 0u; }
 static B2HashEntry *b2_RtlWeaklyEnumerateEntryHashTable(B2HashTable *ht, B2HashCtx *ctx) { return b2_RtlEnumerateEntryHashTable(ht, ctx); }
 static int32_t b2_RtlWriteNonVolatileMemory(void *tok, void *dst, const void *src, size_t n, uint32_t f) { (void)tok; (void)f; if (!dst || !src) return B2_STATUS_INVALID_PARAMETER; b2_copy(dst, src, n); return B2_STATUS_SUCCESS; }
 static uint8_t b2_SeAccessCheckFromStateEx(void *sd, void *as, void *sc, uint32_t da, uint32_t pa, void **priv, const void *gm, int8_t pm, uint32_t *ga, int32_t *st) { (void)sd; (void)as; (void)sc; (void)pa; (void)priv; (void)gm; (void)pm; if (ga) *ga = da; if (st) *st = 0; return 1u; }
@@ -698,12 +585,10 @@ static int32_t b2_SeGetLinkedToken(void *t, void **out) { (void)t; if (!out) ret
 static int32_t b2_SeImpersonateClientEx(void *cs, void *t) { (void)t; return cs ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static int32_t b2_SeLocateProcessImageName(void *p, B2UnicodeString **out) { (void)p; if (!out) return B2_STATUS_INVALID_PARAMETER; *out = NULL; return B2_STATUS_NOT_FOUND; }
 static int32_t b2_SeQuerySecurityAttributesToken(void *t, const B2UnicodeString *n, uint32_t c, void *buf, uint32_t l, uint32_t *r) { (void)t; (void)n; (void)c; (void)buf; (void)l; if (r) *r = 0u; return B2_STATUS_NOT_FOUND; }
-static int32_t b2_SeReportSecurityEventWithSubCategory(uint32_t f, B2UnicodeString *s, void *sid, void *p, uint32_t sc) { (void)f; (void)s; (void)sid; (void)p; (void)sc; return B2_STATUS_SUCCESS; }
 static int32_t b2_SeSetAuditParameter(void *p, uint32_t t, uint32_t i, void *d) { (void)t; (void)i; (void)d; return p ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
 static void *b2_VfQueryDispatchTable(uint32_t id) { (void)id; return NULL; }
 static int32_t b2_VslCreateSecureSection(void **h, uint64_t sz, uint32_t f) { (void)sz; (void)f; if (h) *h = NULL; return B2_STATUS_NOT_SUPPORTED; }
 static int32_t b2_VslDeleteSecureSection(void *h) { return h ? B2_STATUS_SUCCESS : B2_STATUS_INVALID_PARAMETER; }
-static int32_t b2_VslQuerySecureDevice(void *d, uint32_t c, void *b, uint32_t l) { (void)d; (void)c; (void)b; (void)l; return B2_STATUS_NOT_SUPPORTED; }
 static int32_t b2_WmiQueryTraceInformation(uint32_t cls, void *info, uint32_t len, uint32_t *req, void *buf) { (void)cls; (void)info; (void)len; (void)buf; if (req) *req = 0u; return B2_STATUS_NOT_SUPPORTED; }
 static int32_t b2__snprintf(char *d, size_t c, const char *f, ...) { va_list a; va_start(a,f); size_t n=b2_vfmt_a(d,c,f,a); va_end(a); return (n<c)?(int32_t)n:-1; }
 static int32_t b2__snprintf_s(char *d, size_t sz, size_t cnt, const char *f, ...) { if(!d||!sz||!f) return -1; size_t lim=(cnt!=(size_t)-1&&cnt+1u<sz)?(cnt+1u):sz; va_list a; va_start(a,f); size_t n=b2_vfmt_a(d,lim,f,a); va_end(a); return (n<lim)?(int32_t)n:-1; }
@@ -717,8 +602,15 @@ static int32_t b2_swprintf(uint16_t *d, size_t c, const uint16_t *f, ...) { if(!
 static int32_t b2_vDbgPrintExWithPrefix(const char *pfx, uint32_t cid, uint32_t lvl, const char *fmt, va_list ap) { (void)pfx; (void)cid; (void)lvl; if (!fmt) return B2_STATUS_INVALID_PARAMETER; char b[256]; b2_vfmt_a(b, sizeof(b), fmt, ap); return B2_STATUS_SUCCESS; }
 static int32_t b2_vswprintf_s(uint16_t *d, size_t c, const uint16_t *f, va_list ap) { if(!d||!c||!f) return -1; size_t n=b2_vfmt_w(d,c,f,ap); return (n<c)?(int32_t)n:-1; }
 
+/* Shared trivial stubs (replaces identical constant-return/no-op bodies). */
+static void b2_stub_noop(void) {}
+static uint64_t b2_stub_ret_0(void) { return 0u; }
+static uint64_t b2_stub_ret_1(void) { return 1u; }
+static int32_t b2_stub_ret_success(void) { return B2_STATUS_SUCCESS; }
+static int32_t b2_stub_ret_not_supported(void) { return B2_STATUS_NOT_SUPPORTED; }
+
 const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
-    { "AlpcCreateSecurityContext", (void *)b2_AlpcCreateSecurityContext },
+    { "AlpcCreateSecurityContext", (void *)(uintptr_t)&b2_stub_ret_not_supported },
     { "AlpcGetMessageAttribute", (void *)b2_AlpcGetMessageAttribute },
     { "AlpcInitializeMessageAttribute", (void *)b2_AlpcInitializeMessageAttribute },
     { "CmCallbackGetKeyObjectID", (void *)b2_CmCallbackGetKeyObjectID },
@@ -726,19 +618,19 @@ const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
     { "DbgPrompt", (void *)b2_DbgPrompt },
     { "DifRegisterClassDriverPlugin", (void *)b2_DifRegisterClassDriverPlugin },
     { "ExAcquireRundownProtectionCacheAwareEx", (void *)b2_ExAcquireRundownProtectionCacheAwareEx },
-    { "ExNotifyBootDeviceRemoval", (void *)b2_ExNotifyBootDeviceRemoval },
+    { "ExNotifyBootDeviceRemoval", (void *)(uintptr_t)&b2_stub_noop },
     { "ExRegisterBootDevice", (void *)b2_ExRegisterBootDevice },
     { "ExReleaseRundownProtectionCacheAwareEx", (void *)b2_ExReleaseRundownProtectionCacheAwareEx },
     { "ExSemaphoreObjectType", (void *)&ExSemaphoreObjectType },
-    { "ExShareAddressSpaceWithDevice", (void *)b2_ExShareAddressSpaceWithDevice },
-    { "ExShareSystemAddressSpaceWithDevice", (void *)b2_ExShareSystemAddressSpaceWithDevice },
+    { "ExShareAddressSpaceWithDevice", (void *)(uintptr_t)&b2_stub_ret_not_supported },
+    { "ExShareSystemAddressSpaceWithDevice", (void *)(uintptr_t)&b2_stub_ret_not_supported },
     { "FirstEntrySList", (void *)b2_FirstEntrySList },
     { "FsRtlIsNameInUnUpcasedExpression", (void *)b2_FsRtlIsNameInUnUpcasedExpression },
-    { "HalDisableInterrupt", (void *)b2_HalDisableInterrupt },
-    { "HalDmaAllocateCrashDumpRegistersEx", (void *)b2_HalDmaAllocateCrashDumpRegistersEx },
-    { "HalDmaFreeCrashDumpRegistersEx", (void *)b2_HalDmaFreeCrashDumpRegistersEx },
-    { "HalEnableInterrupt", (void *)b2_HalEnableInterrupt },
-    { "HvlInvokeHypercall", (void *)b2_HvlInvokeHypercall },
+    { "HalDisableInterrupt", (void *)(uintptr_t)&b2_stub_noop },
+    { "HalDmaAllocateCrashDumpRegistersEx", (void *)(uintptr_t)&b2_stub_ret_not_supported },
+    { "HalDmaFreeCrashDumpRegistersEx", (void *)(uintptr_t)&b2_stub_ret_success },
+    { "HalEnableInterrupt", (void *)(uintptr_t)&b2_stub_ret_success },
+    { "HvlInvokeHypercall", (void *)(uintptr_t)&b2_stub_ret_1 },
     { "IoAllocateController", (void *)b2_IoAllocateController },
     { "IoAllocateIrpEx", (void *)b2_IoAllocateIrpEx },
     { "IoAllocateSfioStreamIdentifier", (void *)b2_IoAllocateSfioStreamIdentifier },
@@ -747,25 +639,25 @@ const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
     { "IoConnectInterruptEx", (void *)b2_IoConnectInterruptEx },
     { "IoConvertFileHandleToKernelHandle", (void *)b2_IoConvertFileHandleToKernelHandle },
     { "IoCreateController", (void *)b2_IoCreateController },
-    { "IoCreateDriver", (void *)b2_IoCreateDriver },
+    { "IoCreateDriver", (void *)(uintptr_t)&b2_stub_ret_not_supported },
     { "IoCreateFileEx", (void *)b2_IoCreateFileEx },
-    { "IoDeleteController", (void *)b2_IoDeleteController },
-    { "IoDeleteDriver", (void *)b2_IoDeleteDriver },
-    { "IoDisconnectInterruptEx", (void *)b2_IoDisconnectInterruptEx },
-    { "IoFreeController", (void *)b2_IoFreeController },
-    { "IoFreeSfioStreamIdentifier", (void *)b2_IoFreeSfioStreamIdentifier },
+    { "IoDeleteController", (void *)(uintptr_t)&b2_stub_noop },
+    { "IoDeleteDriver", (void *)(uintptr_t)&b2_stub_noop },
+    { "IoDisconnectInterruptEx", (void *)(uintptr_t)&b2_stub_noop },
+    { "IoFreeController", (void *)(uintptr_t)&b2_stub_noop },
+    { "IoFreeSfioStreamIdentifier", (void *)(uintptr_t)&b2_stub_ret_success },
     { "IoGetDeviceDirectory", (void *)b2_IoGetDeviceDirectory },
     { "IoGetDeviceNumaNode", (void *)b2_IoGetDeviceNumaNode },
     { "IoGetIrpExtraCreateParameter", (void *)b2_IoGetIrpExtraCreateParameter },
     { "IoGetSfioStreamIdentifier", (void *)b2_IoGetSfioStreamIdentifier },
     { "IoPropagateIrpExtension", (void *)b2_IoPropagateIrpExtension },
     { "IoQueryFileDosDeviceName", (void *)b2_IoQueryFileDosDeviceName },
-    { "IoQueueWorkItemToNode", (void *)b2_IoQueueWorkItemToNode },
+    { "IoQueueWorkItemToNode", (void *)(uintptr_t)&b2_stub_noop },
     { "IoRemoveShareAccess", (void *)b2_IoRemoveShareAccess },
-    { "IoReportInterruptActive", (void *)b2_IoReportInterruptActive },
-    { "IoReportInterruptInactive", (void *)b2_IoReportInterruptInactive },
+    { "IoReportInterruptActive", (void *)(uintptr_t)&b2_stub_noop },
+    { "IoReportInterruptInactive", (void *)(uintptr_t)&b2_stub_noop },
     { "IoReportResourceForDetection", (void *)b2_IoReportResourceForDetection },
-    { "IoRequestDeviceEject", (void *)b2_IoRequestDeviceEject },
+    { "IoRequestDeviceEject", (void *)(uintptr_t)&b2_stub_noop },
     { "IoRequestDeviceRemovalForReset", (void *)b2_IoRequestDeviceRemovalForReset },
     { "IoReserveDependency", (void *)b2_IoReserveDependency },
     { "IoResolveDependency", (void *)b2_IoResolveDependency },
@@ -779,18 +671,18 @@ const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
     { "KeAcquireSpinLockForDpc", (void *)b2_KeAcquireSpinLockForDpc },
     { "KeAddTriageDumpDataBlock", (void *)b2_KeAddTriageDumpDataBlock },
     { "KeAllocateCalloutStackEx", (void *)b2_KeAllocateCalloutStackEx },
-    { "KeAttachProcess", (void *)b2_KeAttachProcess },
+    { "KeAttachProcess", (void *)(uintptr_t)&b2_stub_noop },
     { "KeCapturePersistentThreadState", (void *)b2_KeCapturePersistentThreadState },
-    { "KeDetachProcess", (void *)b2_KeDetachProcess },
+    { "KeDetachProcess", (void *)(uintptr_t)&b2_stub_noop },
     { "KeEnterGuardedRegion", (void *)b2_KeEnterGuardedRegion },
     { "KeInitializeTriageDumpDataArray", (void *)b2_KeInitializeTriageDumpDataArray },
     { "KeLeaveGuardedRegion", (void *)b2_KeLeaveGuardedRegion },
     { "KeQueryLogicalProcessorRelationship", (void *)b2_KeQueryLogicalProcessorRelationship },
-    { "KeReleaseInterruptSpinLock", (void *)b2_KeReleaseInterruptSpinLock },
+    { "KeReleaseInterruptSpinLock", (void *)(uintptr_t)&b2_stub_noop },
     { "KeRemoveByKeyDeviceQueueIfBusy", (void *)b2_KeRemoveByKeyDeviceQueueIfBusy },
     { "KeRemoveQueueEx", (void *)b2_KeRemoveQueueEx },
     { "KeRevertToUserAffinityThread", (void *)b2_KeRevertToUserAffinityThread },
-    { "KeSetSelectedCpuSetsThread", (void *)b2_KeSetSelectedCpuSetsThread },
+    { "KeSetSelectedCpuSetsThread", (void *)(uintptr_t)&b2_stub_ret_success },
     { "KeSetSystemAffinityThread", (void *)b2_KeSetSystemAffinityThread },
     { "KeSweepLocalCaches", (void *)b2_KeSweepLocalCaches },
     { "KseRegisterShimEx", (void *)b2_KseRegisterShimEx },
@@ -800,72 +692,72 @@ const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
     { "LdrResSearchResource", (void *)b2_LdrResSearchResource },
     { "Mm64BitPhysicalAddress", (void *)&Mm64BitPhysicalAddress },
     { "MmAllocateMdlForIoSpace", (void *)b2_MmAllocateMdlForIoSpace },
-    { "MmIsDriverSuspectForVerifier", (void *)b2_MmIsDriverSuspectForVerifier },
+    { "MmIsDriverSuspectForVerifier", (void *)(uintptr_t)&b2_stub_ret_0 },
     { "MmLoadSystemImage", (void *)b2_MmLoadSystemImage },
     { "MmMapMemoryDumpMdlEx", (void *)b2_MmMapMemoryDumpMdlEx },
     { "MmMapViewOfSection", (void *)b2_MmMapViewOfSection },
     { "MmMdlPageContentsState", (void *)b2_MmMdlPageContentsState },
-    { "MmProbeAndLockSelectedPages", (void *)b2_MmProbeAndLockSelectedPages },
+    { "MmProbeAndLockSelectedPages", (void *)(uintptr_t)&b2_stub_noop },
     { "MmSectionObjectType", (void *)&MmSectionObjectType },
     { "MmSecureVirtualMemory", (void *)b2_MmSecureVirtualMemory },
     { "MmUnloadSystemImage", (void *)b2_MmUnloadSystemImage },
     { "MmUnmapViewOfSection", (void *)b2_MmUnmapViewOfSection },
-    { "MmUnsecureVirtualMemory", (void *)b2_MmUnsecureVirtualMemory },
+    { "MmUnsecureVirtualMemory", (void *)(uintptr_t)&b2_stub_noop },
     { "NtCreateEvent", (void *)b2_NtCreateEvent },
     { "NtQueryInformationProcess", (void *)b2_NtQueryInformationProcess },
     { "NtQuerySystemInformation", (void *)b2_NtQuerySystemInformation },
     { "NtSetSecurityObject", (void *)b2_NtSetSecurityObject },
     { "ObRegisterCallbacks", (void *)b2_ObRegisterCallbacks },
-    { "ObUnRegisterCallbacks", (void *)b2_ObUnRegisterCallbacks },
+    { "ObUnRegisterCallbacks", (void *)(uintptr_t)&b2_stub_noop },
     { "PoDisableSleepStates", (void *)b2_PoDisableSleepStates },
-    { "PoFxActivateComponent", (void *)b2_PoFxActivateComponent },
-    { "PoFxAddComponentRelation", (void *)b2_PoFxAddComponentRelation },
-    { "PoFxCompleteDevicePowerNotRequired", (void *)b2_PoFxCompleteDevicePowerNotRequired },
-    { "PoFxCompleteDirectedPowerDown", (void *)b2_PoFxCompleteDirectedPowerDown },
-    { "PoFxCompleteIdleCondition", (void *)b2_PoFxCompleteIdleCondition },
-    { "PoFxCompleteIdleState", (void *)b2_PoFxCompleteIdleState },
-    { "PoFxIdleComponent", (void *)b2_PoFxIdleComponent },
+    { "PoFxActivateComponent", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxAddComponentRelation", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxCompleteDevicePowerNotRequired", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxCompleteDirectedPowerDown", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxCompleteIdleCondition", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxCompleteIdleState", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxIdleComponent", (void *)(uintptr_t)&b2_stub_noop },
     { "PoFxPowerOnCrashdumpDevice", (void *)b2_PoFxPowerOnCrashdumpDevice },
     { "PoFxRegisterCrashdumpDevice", (void *)b2_PoFxRegisterCrashdumpDevice },
     { "PoFxRegisterDevice", (void *)b2_PoFxRegisterDevice },
     { "PoFxRegisterDripsWatchdogCallback", (void *)b2_PoFxRegisterDripsWatchdogCallback },
     { "PoFxRegisterPrimaryDevice", (void *)b2_PoFxRegisterPrimaryDevice },
-    { "PoFxRemoveComponentRelation", (void *)b2_PoFxRemoveComponentRelation },
-    { "PoFxReportDevicePoweredOn", (void *)b2_PoFxReportDevicePoweredOn },
-    { "PoFxSetComponentLatency", (void *)b2_PoFxSetComponentLatency },
-    { "PoFxSetComponentResidency", (void *)b2_PoFxSetComponentResidency },
-    { "PoFxSetComponentWake", (void *)b2_PoFxSetComponentWake },
-    { "PoFxSetDeviceIdleTimeout", (void *)b2_PoFxSetDeviceIdleTimeout },
+    { "PoFxRemoveComponentRelation", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxReportDevicePoweredOn", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxSetComponentLatency", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxSetComponentResidency", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxSetComponentWake", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoFxSetDeviceIdleTimeout", (void *)(uintptr_t)&b2_stub_noop },
     { "PoFxStartDevicePowerManagement", (void *)b2_PoFxStartDevicePowerManagement },
-    { "PoFxUnregisterDevice", (void *)b2_PoFxUnregisterDevice },
-    { "PoGetSystemWake", (void *)b2_PoGetSystemWake },
+    { "PoFxUnregisterDevice", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoGetSystemWake", (void *)(uintptr_t)&b2_stub_ret_0 },
     { "PoRegisterCoalescingCallback", (void *)b2_PoRegisterCoalescingCallback },
     { "PoRegisterSstNotificationHandler", (void *)b2_PoRegisterSstNotificationHandler },
-    { "PoSetHiberRange", (void *)b2_PoSetHiberRange },
-    { "PoSetSystemWake", (void *)b2_PoSetSystemWake },
-    { "PoUnregisterCoalescingCallback", (void *)b2_PoUnregisterCoalescingCallback },
-    { "PoUnregisterSstNotificationHandler", (void *)b2_PoUnregisterSstNotificationHandler },
-    { "PsChargeProcessWakeCounter", (void *)b2_PsChargeProcessWakeCounter },
+    { "PoSetHiberRange", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoSetSystemWake", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoUnregisterCoalescingCallback", (void *)(uintptr_t)&b2_stub_noop },
+    { "PoUnregisterSstNotificationHandler", (void *)(uintptr_t)&b2_stub_noop },
+    { "PsChargeProcessWakeCounter", (void *)(uintptr_t)&b2_stub_ret_success },
     { "PsGetCurrentServerSilo", (void *)b2_PsGetCurrentServerSilo },
     { "PsGetCurrentThreadTeb", (void *)b2_PsGetCurrentThreadTeb },
     { "PsGetProcessPeb", (void *)b2_PsGetProcessPeb },
-    { "PsGetProcessProtection", (void *)b2_PsGetProcessProtection },
+    { "PsGetProcessProtection", (void *)(uintptr_t)&b2_stub_ret_0 },
     { "PsGetProcessServerSilo", (void *)b2_PsGetProcessServerSilo },
     { "PsGetProcessWow64Process", (void *)b2_PsGetProcessWow64Process },
-    { "PsGetServerSiloServiceSessionId", (void *)b2_PsGetServerSiloServiceSessionId },
+    { "PsGetServerSiloServiceSessionId", (void *)(uintptr_t)&b2_stub_ret_0 },
     { "PsGetThreadServerSilo", (void *)b2_PsGetThreadServerSilo },
-    { "PsImpersonateClient", (void *)b2_PsImpersonateClient },
-    { "PsIsCurrentThreadInServerSilo", (void *)b2_PsIsCurrentThreadInServerSilo },
-    { "PsIsSystemThread", (void *)b2_PsIsSystemThread },
+    { "PsImpersonateClient", (void *)(uintptr_t)&b2_stub_ret_success },
+    { "PsIsCurrentThreadInServerSilo", (void *)(uintptr_t)&b2_stub_ret_0 },
+    { "PsIsSystemThread", (void *)(uintptr_t)&b2_stub_ret_1 },
     { "PsLoadedModuleList", (void *)&PsLoadedModuleList },
     { "PsQueryProcessAttributesByToken", (void *)b2_PsQueryProcessAttributesByToken },
-    { "PsReleaseProcessWakeCounter", (void *)b2_PsReleaseProcessWakeCounter },
+    { "PsReleaseProcessWakeCounter", (void *)(uintptr_t)&b2_stub_noop },
     { "PsRemoveLoadImageNotifyRoutine", (void *)b2_PsRemoveLoadImageNotifyRoutine },
     { "PsResumeProcess", (void *)b2_PsResumeProcess },
-    { "PsRevertToSelf", (void *)b2_PsRevertToSelf },
+    { "PsRevertToSelf", (void *)(uintptr_t)&b2_stub_noop },
     { "PsSetLoadImageNotifyRoutine", (void *)b2_PsSetLoadImageNotifyRoutine },
     { "PsSuspendProcess", (void *)b2_PsSuspendProcess },
-    { "PsWrapApcWow64Thread", (void *)b2_PsWrapApcWow64Thread },
+    { "PsWrapApcWow64Thread", (void *)(uintptr_t)&b2_stub_ret_success },
     { "RtlAddAce", (void *)b2_RtlAddAce },
     { "RtlAppendStringToString", (void *)b2_RtlAppendStringToString },
     { "RtlCapabilityCheck", (void *)b2_RtlCapabilityCheck },
@@ -877,7 +769,7 @@ const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
     { "RtlContractHashTable", (void *)b2_RtlContractHashTable },
     { "RtlCreateHashTable", (void *)b2_RtlCreateHashTable },
     { "RtlDelete", (void *)b2_RtlDelete },
-    { "RtlDeleteElementGenericTable", (void *)b2_RtlDeleteElementGenericTable },
+    { "RtlDeleteElementGenericTable", (void *)(uintptr_t)&b2_stub_ret_0 },
     { "RtlDeleteHashTable", (void *)b2_RtlDeleteHashTable },
     { "RtlDowncaseUnicodeString", (void *)b2_RtlDowncaseUnicodeString },
     { "RtlEndEnumerationHashTable", (void *)b2_RtlEndEnumerationHashTable },
@@ -923,7 +815,7 @@ const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
     { "RtlSplay", (void *)b2_RtlSplay },
     { "RtlSystemTimeToLocalTime", (void *)b2_RtlSystemTimeToLocalTime },
     { "RtlUpcaseUnicodeStringToOemString", (void *)b2_RtlUpcaseUnicodeStringToOemString },
-    { "RtlWalkFrameChain", (void *)b2_RtlWalkFrameChain },
+    { "RtlWalkFrameChain", (void *)(uintptr_t)&b2_stub_ret_0 },
     { "RtlWeaklyEnumerateEntryHashTable", (void *)b2_RtlWeaklyEnumerateEntryHashTable },
     { "RtlWriteNonVolatileMemory", (void *)b2_RtlWriteNonVolatileMemory },
     { "SeAccessCheckFromStateEx", (void *)b2_SeAccessCheckFromStateEx },
@@ -936,12 +828,12 @@ const NorthGenBulk2ShimEntry g_north_gen_bulk2_shims[] = {
     { "SeLocateProcessImageName", (void *)b2_SeLocateProcessImageName },
     { "SePublicDefaultDacl", (void *)&SePublicDefaultDacl },
     { "SeQuerySecurityAttributesToken", (void *)b2_SeQuerySecurityAttributesToken },
-    { "SeReportSecurityEventWithSubCategory", (void *)b2_SeReportSecurityEventWithSubCategory },
+    { "SeReportSecurityEventWithSubCategory", (void *)(uintptr_t)&b2_stub_ret_success },
     { "SeSetAuditParameter", (void *)b2_SeSetAuditParameter },
     { "VfQueryDispatchTable", (void *)b2_VfQueryDispatchTable },
     { "VslCreateSecureSection", (void *)b2_VslCreateSecureSection },
     { "VslDeleteSecureSection", (void *)b2_VslDeleteSecureSection },
-    { "VslQuerySecureDevice", (void *)b2_VslQuerySecureDevice },
+    { "VslQuerySecureDevice", (void *)(uintptr_t)&b2_stub_ret_not_supported },
     { "WmiQueryTraceInformation", (void *)b2_WmiQueryTraceInformation },
     { "_snprintf", (void *)b2__snprintf },
     { "_snprintf_s", (void *)b2__snprintf_s },

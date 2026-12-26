@@ -219,15 +219,18 @@ static size_t nw5_strlen(const char *s) {
     return n;
 }
 
-static void nw5_zero(void *dst, size_t n) {
-    volatile uint8_t *d = (volatile uint8_t *)dst;
-    for (size_t i = 0u; i < n; i++) d[i] = 0u;
+typedef uint64_t __attribute__((may_alias, aligned(1))) nw5_u64_ua;
+static __attribute__((noinline)) void nw5_zero(void *dst, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    while (n >= 8u) { *(volatile nw5_u64_ua *)d = 0ULL; d += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = 0u; n--; }
 }
 
-static void nw5_copy(void *dst, const void *src, size_t n) {
-    volatile uint8_t *d = (volatile uint8_t *)dst;
-    const volatile uint8_t *s = (const volatile uint8_t *)src;
-    for (size_t i = 0u; i < n; i++) d[i] = s[i];
+static __attribute__((noinline)) void nw5_copy(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    while (n >= 8u) { *(volatile nw5_u64_ua *)d = *(const volatile nw5_u64_ua *)s; d += 8u; s += 8u; n -= 8u; }
+    while (n != 0u) { *(volatile uint8_t *)d++ = *(const volatile uint8_t *)s++; n--; }
 }
 
 static int nw5_guid_eq(const uint8_t a[16], const uint8_t b[16]) {
