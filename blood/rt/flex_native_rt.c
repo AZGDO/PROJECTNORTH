@@ -119,6 +119,53 @@ FLEX_EXPORT uint64_t flex_native_call_x64_sp(
     );
 }
 
+/* ---------- Direct Hardware GS-Segment Access (Preemption/SMP-Safe) ---------- */
+
+FLEX_EXPORT uint8_t flex_native_gs_load_u8(uint64_t off) {
+    uint8_t v;
+    __asm__ volatile("movb %%gs:(%1), %0" : "=q"(v) : "r"(off) : "memory");
+    return v;
+}
+
+FLEX_EXPORT uint16_t flex_native_gs_load_u16(uint64_t off) {
+    uint16_t v;
+    __asm__ volatile("movw %%gs:(%1), %0" : "=r"(v) : "r"(off) : "memory");
+    return v;
+}
+
+FLEX_EXPORT uint32_t flex_native_gs_load_u32(uint64_t off) {
+    uint32_t v;
+    __asm__ volatile("movl %%gs:(%1), %0" : "=r"(v) : "r"(off) : "memory");
+    return v;
+}
+
+FLEX_EXPORT uint64_t flex_native_gs_load_u64(uint64_t off) {
+    uint64_t v;
+    __asm__ volatile("movq %%gs:(%1), %0" : "=r"(v) : "r"(off) : "memory");
+    return v;
+}
+
+FLEX_EXPORT void flex_native_gs_store_u8(uint64_t off, uint8_t val) {
+    __asm__ volatile("movb %1, %%gs:(%0)" : : "r"(off), "q"(val) : "memory");
+}
+
+FLEX_EXPORT void flex_native_gs_store_u16(uint64_t off, uint16_t val) {
+    __asm__ volatile("movw %1, %%gs:(%0)" : : "r"(off), "r"(val) : "memory");
+}
+
+FLEX_EXPORT void flex_native_gs_store_u32(uint64_t off, uint32_t val) {
+    __asm__ volatile("movl %1, %%gs:(%0)" : : "r"(off), "r"(val) : "memory");
+}
+
+FLEX_EXPORT void flex_native_gs_store_u64(uint64_t off, uint64_t val) {
+    __asm__ volatile("movq %1, %%gs:(%0)" : : "r"(off), "r"(val) : "memory");
+}
+
+FLEX_EXPORT uint64_t flex_native_buf_ptr(const uint64_t *buf, uint64_t len) {
+    (void)len;
+    return (uint64_t)(uintptr_t)buf;
+}
+
 /* ---------- Direct Hardware SMP Atomics (SEQ_CST / LOCK-prefixed) ---------- */
 
 #define FLEX_DEFINE_ATOMICS(bits, ty)                                            \

@@ -301,9 +301,9 @@ class TestLinkerSize(unittest.TestCase):
             bmeta_sec = next(s for s in c_pe["secs"] if s.name == ".bmeta")
             self.assertEqual(bmeta_sec.vsize, fpl.BMETA_COMPACT_SIZE)
             bthnk_sec = next(s for s in c_pe["secs"] if s.name == ".bthnk")
-            self.assertEqual(bthnk_sec.vsize, 103 + 105 + 2 * 10)
+            self.assertEqual(bthnk_sec.vsize, 103 + 108 + 2 * 10)
             # First compact stub must decode to flex_nb_a RVA.
-            stub0_off = bthnk_sec.rptr + 103 + 105
+            stub0_off = bthnk_sec.rptr + 103 + 108
             self.assertEqual(c_raw[stub0_off], 0x68)
             delta32 = struct.unpack_from("<i", c_raw, stub0_off + 1)[0]
             self.assertEqual(bthnk_sec.va + delta32, c_info["btext_rva"])
@@ -835,6 +835,187 @@ class TestLinkerSize(unittest.TestCase):
             subprocess.check_call([
                 str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
                 "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2", "-O2", "-c", str(ll_p), "-o", str(obj_p),
+            ])
+            self.assertTrue(obj_p.stat().st_size > 0)
+
+    def test_v14_size_and_dispatch_passes(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)\n"
+            "declare i64 @flex_native_frame_top(ptr, i64)\n"
+            "define available_externally fastcc i8 @blood$fear_out_fear_out.fear_record_halt$bb01(ptr %m, i64 %va, ptr %msg) inlinehint #0 {\n"
+            "  ret i8 1\n"
+            "}\n"
+            "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_dispatch$bb02("
+            "ptr noalias nonnull align 8 dereferenceable(280) %arg_0, i64 noundef %arg_1, "
+            "i64 noundef %arg_2, i64 noundef %arg_3, i64 noundef %arg_4, i64 noundef %arg_5, "
+            "i64 noundef %arg_6, i64 noundef %arg_7) align 64 #0 {\n"
+            "  ret i64 0\n"
+            "}\n"
+            "define hidden fastcc noundef i64 @blood$fear_out_fear_out.flex_nb_dead$bb03(i64 %a0) align 64 #0 {\n"
+            "entry_alloca:\n"
+            "  %slot_8 = alloca [32 x i64], align 8\n"
+            "  %areg_2 = alloca [32 x i64], align 8\n"
+            "  br label %arr_pre_0\n"
+            "arr_pre_0:\n"
+            "  br label %arr_hdr_0\n"
+            "arr_hdr_0:\n"
+            "  %ari_0 = phi i64 [ 0, %arr_pre_0 ], [ %arn_0, %arr_latch_0 ]\n"
+            "  %arc_0 = icmp ult i64 %ari_0, 32\n"
+            "  br i1 %arc_0, label %arr_body_0, label %arr_done_0\n"
+            "arr_body_0:\n"
+            "  %arp_0 = getelementptr inbounds [32 x i64], ptr %areg_2, i64 0, i64 %ari_0\n"
+            "  store i64 0, ptr %arp_0, align 8\n"
+            "  br label %arr_latch_0\n"
+            "arr_latch_0:\n"
+            "  %arn_0 = add nuw i64 %ari_0, 1\n"
+            "  br label %arr_hdr_0\n"
+            "arr_done_0:\n"
+            "  call void @llvm.memcpy.p0.p0.i64(ptr nonnull align 8 %slot_8, ptr nonnull align 8 %areg_2, i64 256, i1 false)\n"
+            "  %sp = call i64 @flex_native_frame_top(ptr %slot_8, i64 32)\n"
+            "  ret i64 %sp\n"
+            "}\n"
+        )
+        out, n_halt = fpl._inline_fear_record_halt(ir)
+        self.assertEqual(n_halt, 1)
+        out, n_disp = fpl._rewrite_fear_dispatch(out, sp_off=136)
+        self.assertEqual(n_disp, 1)
+        out, n_kf = fpl._elide_kframe_zero_init(out)
+        self.assertEqual(n_kf, 1)
+        self.assertNotIn("arr_done_0:)", out)
+        self.assertIn("br label %arr_done_0", out)
+        self.assertNotIn("llvm.memcpy.p0.p0.i64(ptr nonnull align 8 %slot_8", out)
+        out, n_al = fpl._drop_align64(out + '\nattributes #0 = { nounwind uwtable "frame-pointer"="non-leaf" }\n')
+        self.assertGreaterEqual(n_al, 2)
+        self.assertIn("align 1 #0", out)
+        self.assertIn("minsize optsize nounwind", out)
+        self.assertIn('"frame-pointer"="none"', out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "v14.ll"
+            obj_p = pathlib.Path(td) / "v14.obj"
+            ll_p.write_text(out, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2", "-Oz", "-c", str(ll_p), "-o", str(obj_p),
+            ])
+            self.assertTrue(obj_p.stat().st_size > 0)
+
+    def test_v15_mem64_gs_xmm_icall_passes(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "declare i64 @flex_native_gs_load_u64(i64)\n"
+            "declare void @flex_native_gs_store_u8(i64, i8)\n"
+            "declare i64 @flex_native_buf_ptr(ptr, i64)\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_gs_load_u64$cc01(i64 noundef) #0\n"
+            "declare hidden fastcc i8 @blood$fear_out_fear_out.fear_gs_store_u8$cc02(i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_xmm_get$cc03(ptr noalias nonnull readonly align 8 dereferenceable(64), i64 noundef) #0\n"
+            "declare hidden fastcc i8 @blood$fear_out_fear_out.fear_xmm_set$cc04(ptr noalias nonnull align 8 dereferenceable(64), i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_xmm_hi$cc05(ptr noalias nonnull readonly align 8 dereferenceable(64), i64 noundef) #0\n"
+            "declare hidden fastcc i8 @blood$fear_out_fear_out.fear_set_xmm_hi$cc06(ptr noalias nonnull align 8 dereferenceable(64), i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_indirect_call$cc07(ptr noalias nonnull align 8 dereferenceable(64), i64 noundef, i64 noundef, i64 noundef, i64 noundef, i64 noundef, i64 noundef, i64 noundef) #0\n"
+            "define available_externally fastcc void @blood$fear_out_fear_out.Mem.kernel_init$cc08(ptr noalias nonnull sret(%S_mem) align 8 dereferenceable(64) %__sret, i64 noundef %arg_0, i64 noundef %arg_1, i64 noundef %arg_2) inlinehint #0 {\n"
+            "entry_alloca:\n"
+            "  %areg_8 = getelementptr inbounds i8, ptr %__sret, i64 0\n"
+            "  store i64 %arg_0, ptr %areg_8, align 8\n"
+            "  %msf_1 = getelementptr inbounds i8, ptr %areg_8, i64 8\n"
+            "  store i64 %arg_1, ptr %msf_1, align 8\n"
+            "  %msf_7 = getelementptr inbounds i8, ptr %areg_8, i64 56\n"
+            "  store i64 %arg_2, ptr %msf_7, align 8\n"
+            "  ret void\n"
+            "}\n"
+            "define available_externally fastcc noundef i64 @blood$fear_out_fear_out.fear_dispatch$cc09(ptr noalias nonnull align 8 dereferenceable(64) %arg_0, i64 noundef %arg_1, i64 noundef %arg_2, i64 noundef %arg_3, i64 noundef %arg_4, i64 noundef %arg_5, i64 noundef %arg_6, i64 noundef %arg_7) inlinehint #0 {\n"
+            "  ret i64 0\n"
+            "}\n"
+        )
+        spec = fpl._extract_mem_kernel_init_spec(ir)
+        self.assertEqual(spec, ("blood$fear_out_fear_out.Mem.kernel_init$cc08", 64, [(0, "%arg_0"), (8, "%arg_1"), (56, "%arg_2")]))
+        out, n_inl = fpl._inline_native_hal_ops(ir, legacy_xmm_hi=False, xmm0_off=48, xmm_ptr_off=56)
+        self.assertEqual(n_inl, 9)
+        self.assertIn("movq %gs:($1), $0", out)
+        self.assertIn("movb $1, %gs:($0)", out)
+        self.assertIn("getelementptr inbounds i8, ptr %mem, i64 56", out)
+        self.assertNotIn("getelementptr inbounds [16 x i64]", out)
+        out, n_ic = fpl._rewrite_fear_indirect_call(out, mem_sz=64, sp_off=0, has_last_unknown=False, inline_decls=True)
+        self.assertEqual(n_ic, 1)
+        out, n_dp = fpl._rewrite_fear_dispatch(out, sp_off=0, lu_off=None, mem_sz=64)
+        self.assertEqual(n_dp, 1)
+        self.assertIn("dereferenceable(64)", out)
+        out, n_mi = fpl._inline_mem_kernel_init(out, spec)
+        self.assertEqual(n_mi, 1)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "v15.ll"
+            obj_p = pathlib.Path(td) / "v15.obj"
+            ll_p.write_text(out, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2", "-Oz", "-c", str(ll_p), "-o", str(obj_p),
+            ])
+            self.assertTrue(obj_p.stat().st_size > 0)
+
+    def test_v16_devirtualize_pc_switch(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "define hidden fastcc i64 @test_sm(i64 %x) {\n"
+            "entry_alloca:\n"
+            "  %slot_pc = alloca i64, align 8\n"
+            "  %slot_scr = alloca i64, align 8\n"
+            "  store i64 0, ptr %slot_pc, align 8\n"
+            "  br label %bb_0\n"
+            "bb_0:\n"
+            "  br i1 true, label %bb_1, label %bb_9\n"
+            "bb_1:\n"
+            "  %r_1 = load i64, ptr %slot_pc, align 8\n"
+            "  store i64 %r_1, ptr %slot_scr, align 8\n"
+            "  %r_2 = load i64, ptr %slot_scr, align 8\n"
+            "  switch i64 %r_2, label %bb_7 [\n"
+            "    i64 0, label %bb_2\n"
+            "    i64 1, label %bb_3\n"
+            "    i64 2, label %bb_4\n"
+            "    i64 3, label %bb_5\n"
+            "  ]\n"
+            "bb_2:\n"
+            "  %t0 = icmp eq i64 %x, 0\n"
+            "  br i1 %t0, label %bb_20, label %bb_21\n"
+            "bb_20:\n"
+            "  store i64 1, ptr %slot_pc, align 8\n"
+            "  %u0 = select i1 true, i8 0, i8 0\n"
+            "  br label %bb_8\n"
+            "bb_21:\n"
+            "  store i64 2, ptr %slot_pc, align 8\n"
+            "  br label %bb_8\n"
+            "bb_3:\n"
+            "  store i64 3, ptr %slot_pc, align 8\n"
+            "  br label %bb_8\n"
+            "bb_4:\n"
+            "  ret i64 42\n"
+            "bb_5:\n"
+            "  ret i64 7\n"
+            "bb_7:\n"
+            "  ret i64 0\n"
+            "bb_8:\n"
+            "  %u1 = select i1 true, i8 0, i8 0\n"
+            "  br label %bb_0\n"
+            "bb_9:\n"
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out, nf, ne = fpl._devirtualize_pc_switch(ir)
+        self.assertEqual(nf, 1)
+        self.assertEqual(ne, 4)
+        self.assertNotIn("switch i64", out)
+        self.assertIn("br label %bb_3", out)
+        self.assertIn("br label %bb_4", out)
+        self.assertIn("br label %bb_5", out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "v16.ll"
+            obj_p = pathlib.Path(td) / "v16.obj"
+            ll_p.write_text(out, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2", "-Oz", "-c", str(ll_p), "-o", str(obj_p),
             ])
             self.assertTrue(obj_p.stat().st_size > 0)
 

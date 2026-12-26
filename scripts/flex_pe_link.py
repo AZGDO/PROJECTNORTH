@@ -48,7 +48,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v13b_inline_xmm_hi_atomic_gs_rw"
+NATIVE_IR_POSTPASS_VERSION = "native_v19_minsize_no_inlinehint_atomics"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v4_align2m_merge_xdata"
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -94,7 +94,7 @@ BMETA_COMPACT_SIZE = 156
 BTHNK_INLINE_NO_RAX_SIZE = 86
 BTHNK_INLINE_PRAX_SIZE = 88
 BTHNK_COMPACT_COMMON_NO_RAX_SIZE = 103
-BTHNK_COMPACT_COMMON_PRAX_SIZE = 105
+BTHNK_COMPACT_COMMON_PRAX_SIZE = 108
 BTHNK_COMPACT_STUB_SIZE = 10
 VALID_BTHNK_MODES = ("inline", "compact")
 
@@ -102,7 +102,7 @@ WIN11_26100_CTXE_JNE_RVA = 0xBF01C2
 WIN11_26100_CTXE_JNE_BYTES = bytes.fromhex("0f858a5e0200")
 
 # Shared MS-x64 shadow-space argument forwarding sequence (a4..a7 -> [rsp+0x20..0x38])
-# when entry_rsp == rsp + 0x78.
+# when entry_rsp == rsp + 0x78 (inline, compact no_rax) or rsp + 0x88 (compact prax).
 _COPY_STACK_ARGS_A4_A7 = (
     b"\x4C\x8B\x9C\x24\xA0\x00\x00\x00"  # mov r11, [rsp + 0xa0] (a4)
     b"\x4C\x89\x5C\x24\x20"              # mov [rsp + 0x20], r11
@@ -111,6 +111,16 @@ _COPY_STACK_ARGS_A4_A7 = (
     b"\x4C\x8B\x9C\x24\xB0\x00\x00\x00"  # mov r11, [rsp + 0xb0] (a6)
     b"\x4C\x89\x5C\x24\x30"              # mov [rsp + 0x30], r11
     b"\x4C\x8B\x9C\x24\xB8\x00\x00\x00"  # mov r11, [rsp + 0xb8] (a7)
+    b"\x4C\x89\x5C\x24\x38"              # mov [rsp + 0x38], r11
+)
+_COPY_STACK_ARGS_A4_A7_PRAX88 = (
+    b"\x4C\x8B\x9C\x24\xB0\x00\x00\x00"  # mov r11, [rsp + 0xb0] (a4)
+    b"\x4C\x89\x5C\x24\x20"              # mov [rsp + 0x20], r11
+    b"\x4C\x8B\x9C\x24\xB8\x00\x00\x00"  # mov r11, [rsp + 0xb8] (a5)
+    b"\x4C\x89\x5C\x24\x28"              # mov [rsp + 0x28], r11
+    b"\x4C\x8B\x9C\x24\xC0\x00\x00\x00"  # mov r11, [rsp + 0xc0] (a6)
+    b"\x4C\x89\x5C\x24\x30"              # mov [rsp + 0x30], r11
+    b"\x4C\x8B\x9C\x24\xC8\x00\x00\x00"  # mov r11, [rsp + 0xc8] (a7)
     b"\x4C\x89\x5C\x24\x38"              # mov [rsp + 0x38], r11
 )
 _PUSH_VOLATILE_BASE = b"\x51\x52\x41\x50\x41\x51\x41\x52\x41\x53"  # rcx,rdx,r8..r11
@@ -161,7 +171,7 @@ _BLOOD_DEAD_CS_SAVE_LOAD_RE = re.compile(
 _NATIVE_INLINE_DEFS: dict[str, str] = {
     "flex_native_image_base": (
         "define available_externally i64 @flex_native_image_base() alwaysinline nounwind {\n"
-        "  %v = load volatile i64, ptr @g_flex_image_base, align 8\n"
+        "  %v = load i64, ptr @g_flex_image_base, align 8\n"
         "  ret i64 %v\n"
         "}"
     ),
@@ -225,6 +235,31 @@ for _bits in (8, 16, 32, 64):
         f"}}"
     )
 
+_NATIVE_INLINE_DEFS["flex_native_buf_ptr"] = (
+    "define available_externally i64 @flex_native_buf_ptr(ptr %buf, i64 %len) alwaysinline nounwind {\n"
+    "  %v = ptrtoint ptr %buf to i64\n"
+    "  ret i64 %v\n"
+    "}"
+)
+for _gbits, _gty, _gsz, _gcons_ld, _gcons_st in (
+    (8, "i8", "b", "=q,r,~{memory}", "r,q,~{memory}"),
+    (16, "i16", "w", "=r,r,~{memory}", "r,r,~{memory}"),
+    (32, "i32", "l", "=r,r,~{memory}", "r,r,~{memory}"),
+    (64, "i64", "q", "=r,r,~{memory}", "r,r,~{memory}"),
+):
+    _NATIVE_INLINE_DEFS[f"flex_native_gs_load_u{_gbits}"] = (
+        f"define available_externally {_gty} @flex_native_gs_load_u{_gbits}(i64 %off) alwaysinline nounwind {{\n"
+        f'  %v = call {_gty} asm sideeffect "mov{_gsz} %gs:($1), $0", "{_gcons_ld}"(i64 %off)\n'
+        f"  ret {_gty} %v\n"
+        f"}}"
+    )
+    _NATIVE_INLINE_DEFS[f"flex_native_gs_store_u{_gbits}"] = (
+        f"define available_externally void @flex_native_gs_store_u{_gbits}(i64 %off, {_gty} %val) alwaysinline nounwind {{\n"
+        f'  call void asm sideeffect "mov{_gsz} $1, %gs:($0)", "{_gcons_st}"(i64 %off, {_gty} %val)\n'
+        f"  ret void\n"
+        f"}}"
+    )
+
 _NATIVE_INLINE_DEFS["hal_flex_read_cr8"] = (
     "define available_externally i64 @hal_flex_read_cr8() alwaysinline nounwind {\n"
     "  %v = call i64 asm sideeffect \"mov %cr8, $0\", \"=r\"()\n"
@@ -241,15 +276,17 @@ _NATIVE_INLINE_DECL_RE = re.compile(
 # and pure scalar ALU/compare/shift/mask/bitop helpers (matched by name prefix + hash suffix
 # so Blood compiler updates stay compatible).
 _FEAR_INLINE_NAMES = (
-    r"fear_(?:load_u(?:8|16|32|64)|store_u(?:8|16|32|64)|atomic_mfence|img_va"
+    r"fear_(?:load_u(?:8|16|32|64)|store_u(?:8|16|32|64)"
+    r"|gs_load_u(?:8|16|32|64)|gs_store_u(?:8|16|32|64)"
+    r"|atomic_(?:mfence|cmpxchg|xadd|xchg|rmw)|sys_(?:cli|sti)|img_va"
     r"|eq|ne|ult|ule|ugt|uge|slt|sle|sgt|sge|select|mask|sext|trunc|zext"
     r"|sar|sar_w|shl_w|shr_w|rol|ror|rol_w|ror_w|add_carry|sub_borrow"
     r"|add_overflow|sub_overflow|mulhi_u|mulhi_s|mulhi_u_w|mulhi_s_w"
     r"|div_u|rem_u|div_s|rem_s|bswap|popcnt|parity|ctz|clz"
-    r"|xmm_hi|set_xmm_hi)"
+    r"|xmm_get|xmm_set|xmm_hi|set_xmm_hi)"
 )
 _FEAR_INLINE_DECL_RE = re.compile(
-    r"^declare\s+hidden\s+fastcc\s+(?:noundef\s+)?(i8|i64)\s+"
+    r"^declare\s+hidden\s+fastcc\s+(?:noundef\s+)?(i8|i64|void)\s+"
     r"@(blood\$fear_out_fear_out\.(" + _FEAR_INLINE_NAMES + r")\$[0-9a-f]+)"
     r"\(([^)]*)\)[^\n]*$",
     re.MULTILINE,
@@ -271,7 +308,15 @@ def _fear_mask_ir(bits_var: str, pfx: str) -> str:
     )
 
 
-def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
+def _fear_inline_body(
+    kind: str,
+    ret_ty: str,
+    sym: str,
+    *,
+    legacy_xmm_hi: bool = True,
+    xmm0_off: int = 48,
+    xmm_ptr_off: int = 56,
+) -> str | None:
     if kind in _FEAR_ICMP_PREDS and ret_ty == "i64":
         pred = _FEAR_ICMP_PREDS[kind]
         return (
@@ -545,7 +590,92 @@ def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
             f"  ret i64 %r\n"
             f"}}"
         )
+    if kind == "fear_xmm_get" and ret_ty == "i64":
+        if legacy_xmm_hi:
+            return None
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %idx) alwaysinline nounwind {{\n"
+            f"  %is0 = icmp eq i64 %idx, 0\n"
+            f"  br i1 %is0, label %r0, label %chk\n"
+            f"r0:\n"
+            f"  %p0 = getelementptr inbounds i8, ptr %mem, i64 {xmm0_off}\n"
+            f"  %v0 = load i64, ptr %p0, align 8\n"
+            f"  ret i64 %v0\n"
+            f"chk:\n"
+            f"  %ok = icmp ule i64 %idx, 3\n"
+            f"  %pp = getelementptr inbounds i8, ptr %mem, i64 {xmm_ptr_off}\n"
+            f"  %xp = load i64, ptr %pp, align 8\n"
+            f"  %nz = icmp ne i64 %xp, 0\n"
+            f"  %go = and i1 %ok, %nz\n"
+            f"  br i1 %go, label %rd, label %zero\n"
+            f"rd:\n"
+            f"  %im = sub i64 %idx, 1\n"
+            f"  %bo = shl i64 %im, 3\n"
+            f"  %addr = add i64 %xp, %bo\n"
+            f"  %ap = inttoptr i64 %addr to ptr\n"
+            f"  %v = load volatile i64, ptr %ap, align 1\n"
+            f"  ret i64 %v\n"
+            f"zero:\n"
+            f"  ret i64 0\n"
+            f"}}"
+        )
+    if kind == "fear_xmm_set" and ret_ty == "i8":
+        if legacy_xmm_hi:
+            return None
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %idx, i64 %val) alwaysinline nounwind {{\n"
+            f"  %is0 = icmp eq i64 %idx, 0\n"
+            f"  br i1 %is0, label %w0, label %chk\n"
+            f"w0:\n"
+            f"  %p0 = getelementptr inbounds i8, ptr %mem, i64 {xmm0_off}\n"
+            f"  store i64 %val, ptr %p0, align 8\n"
+            f"  ret i8 0\n"
+            f"chk:\n"
+            f"  %ok = icmp ule i64 %idx, 3\n"
+            f"  %pp = getelementptr inbounds i8, ptr %mem, i64 {xmm_ptr_off}\n"
+            f"  %xp = load i64, ptr %pp, align 8\n"
+            f"  %nz = icmp ne i64 %xp, 0\n"
+            f"  %go = and i1 %ok, %nz\n"
+            f"  br i1 %go, label %wr, label %done\n"
+            f"wr:\n"
+            f"  %im = sub i64 %idx, 1\n"
+            f"  %bo = shl i64 %im, 3\n"
+            f"  %addr = add i64 %xp, %bo\n"
+            f"  %ap = inttoptr i64 %addr to ptr\n"
+            f"  store volatile i64 %val, ptr %ap, align 1\n"
+            f"  br label %done\n"
+            f"done:\n"
+            f"  ret i8 0\n"
+            f"}}"
+        )
     if kind == "fear_xmm_hi" and ret_ty == "i64":
+        if not legacy_xmm_hi:
+            return (
+                f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %idx) alwaysinline nounwind {{\n"
+                f"  %is0 = icmp eq i64 %idx, 0\n"
+                f"  br i1 %is0, label %r0, label %chk\n"
+                f"r0:\n"
+                f"  %p0 = getelementptr inbounds i8, ptr %mem, i64 8\n"
+                f"  %v0 = load i64, ptr %p0, align 8\n"
+                f"  ret i64 %v0\n"
+                f"chk:\n"
+                f"  %ok = icmp ult i64 %idx, 6\n"
+                f"  %pp = getelementptr inbounds i8, ptr %mem, i64 {xmm_ptr_off}\n"
+                f"  %xp = load i64, ptr %pp, align 8\n"
+                f"  %nz = icmp ne i64 %xp, 0\n"
+                f"  %go = and i1 %ok, %nz\n"
+                f"  br i1 %go, label %rd, label %zero\n"
+                f"rd:\n"
+                f"  %ia = add i64 %idx, 2\n"
+                f"  %bo = shl i64 %ia, 3\n"
+                f"  %addr = add i64 %xp, %bo\n"
+                f"  %ap = inttoptr i64 %addr to ptr\n"
+                f"  %v = load volatile i64, ptr %ap, align 1\n"
+                f"  ret i64 %v\n"
+                f"zero:\n"
+                f"  ret i64 0\n"
+                f"}}"
+            )
         return (
             f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %idx) alwaysinline nounwind {{\n"
             f"  %ok = icmp ult i64 %idx, 16\n"
@@ -557,6 +687,33 @@ def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
             f"}}"
         )
     if kind == "fear_set_xmm_hi" and ret_ty == "i8":
+        if not legacy_xmm_hi:
+            return (
+                f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %idx, i64 %val) alwaysinline nounwind {{\n"
+                f"  %is0 = icmp eq i64 %idx, 0\n"
+                f"  br i1 %is0, label %w0, label %chk\n"
+                f"w0:\n"
+                f"  %p0 = getelementptr inbounds i8, ptr %mem, i64 8\n"
+                f"  store i64 %val, ptr %p0, align 8\n"
+                f"  ret i8 0\n"
+                f"chk:\n"
+                f"  %ok = icmp ult i64 %idx, 6\n"
+                f"  %pp = getelementptr inbounds i8, ptr %mem, i64 {xmm_ptr_off}\n"
+                f"  %xp = load i64, ptr %pp, align 8\n"
+                f"  %nz = icmp ne i64 %xp, 0\n"
+                f"  %go = and i1 %ok, %nz\n"
+                f"  br i1 %go, label %wr, label %done\n"
+                f"wr:\n"
+                f"  %ia = add i64 %idx, 2\n"
+                f"  %bo = shl i64 %ia, 3\n"
+                f"  %addr = add i64 %xp, %bo\n"
+                f"  %ap = inttoptr i64 %addr to ptr\n"
+                f"  store volatile i64 %val, ptr %ap, align 1\n"
+                f"  br label %done\n"
+                f"done:\n"
+                f"  ret i8 0\n"
+                f"}}"
+            )
         return (
             f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %idx, i64 %val) alwaysinline nounwind {{\n"
             f"  %ok = icmp ult i64 %idx, 16\n"
@@ -637,12 +794,129 @@ def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
             f"  ret {ret_ty} 0\n"
             f"}}"
         )
+    if kind == "fear_sys_cli" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "cli", "~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_sti" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "sti", "~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_atomic_cmpxchg" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %bw, i64 %addr, i64 %exp, i64 %des) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"  switch i64 %bw, label %w8 [ i64 1, label %w1 i64 2, label %w2 i64 4, label %w4 ]\n"
+            f"w1:\n"
+            f"  %e1 = trunc i64 %exp to i8\n  %d1 = trunc i64 %des to i8\n"
+            f"  %r1 = cmpxchg volatile ptr %p, i8 %e1, i8 %d1 seq_cst seq_cst, align 1\n"
+            f"  %o1 = extractvalue {{ i8, i1 }} %r1, 0\n  %z1 = zext i8 %o1 to i64\n  ret i64 %z1\n"
+            f"w2:\n"
+            f"  %e2 = trunc i64 %exp to i16\n  %d2 = trunc i64 %des to i16\n"
+            f"  %r2 = cmpxchg volatile ptr %p, i16 %e2, i16 %d2 seq_cst seq_cst, align 2\n"
+            f"  %o2 = extractvalue {{ i16, i1 }} %r2, 0\n  %z2 = zext i16 %o2 to i64\n  ret i64 %z2\n"
+            f"w4:\n"
+            f"  %e4 = trunc i64 %exp to i32\n  %d4 = trunc i64 %des to i32\n"
+            f"  %r4 = cmpxchg volatile ptr %p, i32 %e4, i32 %d4 seq_cst seq_cst, align 4\n"
+            f"  %o4 = extractvalue {{ i32, i1 }} %r4, 0\n  %z4 = zext i32 %o4 to i64\n  ret i64 %z4\n"
+            f"w8:\n"
+            f"  %r8 = cmpxchg volatile ptr %p, i64 %exp, i64 %des seq_cst seq_cst, align 8\n"
+            f"  %o8 = extractvalue {{ i64, i1 }} %r8, 0\n  ret i64 %o8\n"
+            f"}}"
+        )
+    if kind in ("fear_atomic_xadd", "fear_atomic_xchg") and ret_ty == "i64":
+        aop = "add" if kind == "fear_atomic_xadd" else "xchg"
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %bw, i64 %addr, i64 %val) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"  switch i64 %bw, label %w8 [ i64 1, label %w1 i64 2, label %w2 i64 4, label %w4 ]\n"
+            f"w1:\n"
+            f"  %v1 = trunc i64 %val to i8\n"
+            f"  %o1 = atomicrmw volatile {aop} ptr %p, i8 %v1 seq_cst, align 1\n"
+            f"  %z1 = zext i8 %o1 to i64\n  ret i64 %z1\n"
+            f"w2:\n"
+            f"  %v2 = trunc i64 %val to i16\n"
+            f"  %o2 = atomicrmw volatile {aop} ptr %p, i16 %v2 seq_cst, align 2\n"
+            f"  %z2 = zext i16 %o2 to i64\n  ret i64 %z2\n"
+            f"w4:\n"
+            f"  %v4 = trunc i64 %val to i32\n"
+            f"  %o4 = atomicrmw volatile {aop} ptr %p, i32 %v4 seq_cst, align 4\n"
+            f"  %z4 = zext i32 %o4 to i64\n  ret i64 %z4\n"
+            f"w8:\n"
+            f"  %o8 = atomicrmw volatile {aop} ptr %p, i64 %val seq_cst, align 8\n"
+            f"  ret i64 %o8\n"
+            f"}}"
+        )
+    if kind == "fear_atomic_rmw" and ret_ty == "i64":
+        def _rmw_bw(bw: int, al: int) -> str:
+            ty = f"i{bw}"
+            tr = f"  %v{bw} = trunc i64 %val to {ty}\n" if bw < 64 else ""
+            vn = f"%v{bw}" if bw < 64 else "%val"
+            zx = lambda o: f"  %z{bw}_{o} = zext {ty} %r{bw}_{o} to i64\n  ret i64 %z{bw}_{o}\n" if bw < 64 else f"  ret i64 %r{bw}_{o}\n"
+            arms = "\n".join(
+                f"w{bw}_{opn}:\n  %r{bw}_{opn} = atomicrmw volatile {opn} ptr %p, {ty} {vn} seq_cst, align {al}\n{zx(opn)}"
+                for opn in ("add", "sub", "and", "or", "xor")
+            )
+            return (
+                f"w{bw}:\n{tr}"
+                f"  switch i64 %op, label %zero [ i64 0, label %w{bw}_add i64 1, label %w{bw}_sub i64 2, label %w{bw}_and i64 3, label %w{bw}_or i64 4, label %w{bw}_xor ]\n"
+                f"{arms}"
+            )
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %op, i64 %bw, i64 %addr, i64 %val) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"  switch i64 %bw, label %w64 [ i64 1, label %w8 i64 2, label %w16 i64 4, label %w32 ]\n"
+            f"{_rmw_bw(8, 1)}{_rmw_bw(16, 2)}{_rmw_bw(32, 4)}{_rmw_bw(64, 8)}"
+            f"zero:\n  ret i64 0\n"
+            f"}}"
+        )
     if kind == "fear_img_va":
         return (
             f"define available_externally fastcc {ret_ty} @{sym}(i64 %rva) alwaysinline nounwind {{\n"
-            f"  %b = load volatile i64, ptr @g_flex_image_base, align 8\n"
+            f"  %b = load i64, ptr @g_flex_image_base, align 8\n"
             f"  %v = add i64 %b, %rva\n"
             f"  ret {ret_ty} %v\n"
+            f"}}"
+        )
+    if kind.startswith("fear_gs_load_u"):
+        bits = kind[len("fear_gs_load_u"):]
+        aty, asm_s, cons = _GS_LOAD_ASM[bits]
+        if bits == "64":
+            return (
+                f"define available_externally fastcc {ret_ty} @{sym}(i64 %off) alwaysinline nounwind {{\n"
+                f'  %v = call i64 asm sideeffect "{asm_s}", "{cons}"(i64 %off)\n'
+                f"  ret {ret_ty} %v\n"
+                f"}}"
+            )
+        return (
+            f"define available_externally fastcc {ret_ty} @{sym}(i64 %off) alwaysinline nounwind {{\n"
+            f'  %t = call {aty} asm sideeffect "{asm_s}", "{cons}"(i64 %off)\n'
+            f"  %v = zext {aty} %t to i64\n"
+            f"  ret {ret_ty} %v\n"
+            f"}}"
+        )
+    if kind.startswith("fear_gs_store_u"):
+        bits = kind[len("fear_gs_store_u"):]
+        aty, asm_s, cons = _GS_STORE_ASM[bits]
+        ret_inst = "  ret void\n" if ret_ty == "void" else f"  ret {ret_ty} 0\n"
+        if bits == "64":
+            return (
+                f"define available_externally fastcc {ret_ty} @{sym}(i64 %off, i64 %val) alwaysinline nounwind {{\n"
+                f'  call void asm sideeffect "{asm_s}", "{cons}"(i64 %off, i64 %val)\n'
+                f"{ret_inst}"
+                f"}}"
+            )
+        return (
+            f"define available_externally fastcc {ret_ty} @{sym}(i64 %off, i64 %val) alwaysinline nounwind {{\n"
+            f"  %t = trunc i64 %val to {aty}\n"
+            f'  call void asm sideeffect "{asm_s}", "{cons}"(i64 %off, {aty} %t)\n'
+            f"{ret_inst}"
             f"}}"
         )
     if kind.startswith("fear_load_u"):
@@ -673,14 +947,14 @@ def _fear_inline_body(kind: str, ret_ty: str, sym: str) -> str | None:
 
 
 _MEM_INIT_DEF_RE = re.compile(
-    r"^define\s+(?:internal|hidden)\s+fastcc\s+void\s+"
+    r"^define\s+(?:available_externally|internal|hidden)\s+fastcc\s+void\s+"
     r"@(blood\$fear_out_fear_out\.Mem\.kernel_init\$[0-9a-f]+)"
-    r"\(ptr\s+[^,]*dereferenceable\((\d+)\)\s+%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+)\)"
+    r"\(ptr\s+[^,]*dereferenceable\((\d+)\)\s+%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+)(?:,\s*i64\s+(?:noundef\s+)?%(\w+))?\)"
     r"[^\n]*\{.*?\n\}",
     re.MULTILINE | re.DOTALL,
 )
 _MEM_INIT_DECL_RE = re.compile(
-    r"^declare\s+hidden\s+fastcc\s+void\s+"
+    r"^declare\s+(?:hidden|internal)\s+fastcc\s+void\s+"
     r"@(blood\$fear_out_fear_out\.Mem\.kernel_init\$[0-9a-f]+)"
     r"\(([^)]*)\)[^\n]*$",
     re.MULTILINE,
@@ -692,7 +966,7 @@ def _extract_mem_kernel_init_spec(text: str) -> tuple[str, int, list[tuple[int, 
     m = _MEM_INIT_DEF_RE.search(text)
     if not m:
         return None
-    sym, sz_s, _sret, a0, a1, a2 = m.groups()
+    sym, sz_s, sret, a0, a1, a2 = m.groups()
     body = m.group(0)
     slot_to_arg: dict[str, str] = {}
     for sm in re.finditer(r"store\s+i64\s+(%\w+),\s*ptr\s+(%\w+)", body):
@@ -701,15 +975,18 @@ def _extract_mem_kernel_init_spec(text: str) -> tuple[str, int, list[tuple[int, 
             slot_to_arg[dst] = "%arg_0"
         elif src == f"%{a1}":
             slot_to_arg[dst] = "%arg_1"
-        elif src == f"%{a2}":
+        elif a2 is not None and src == f"%{a2}":
             slot_to_arg[dst] = "%arg_2"
-    val_to_arg: dict[str, str] = {f"%{a0}": "%arg_0", f"%{a1}": "%arg_1", f"%{a2}": "%arg_2"}
+    val_to_arg: dict[str, str] = {f"%{a0}": "%arg_0", f"%{a1}": "%arg_1"}
+    if a2 is not None:
+        val_to_arg[f"%{a2}"] = "%arg_2"
     for lm in re.finditer(r"(%\w+)\s*=\s*load\s+i64,\s*ptr\s+(%\w+)", body):
         if lm.group(2) in slot_to_arg:
             val_to_arg[lm.group(1)] = slot_to_arg[lm.group(2)]
-    ptr_to_off: dict[str, int] = {}
-    for gm in re.finditer(r"(%\w+)\s*=\s*getelementptr\s+inbounds\s+i8,\s*ptr\s+%\w+,\s*i64\s+(\d+)", body):
-        ptr_to_off[gm.group(1)] = int(gm.group(2))
+    ptr_to_off: dict[str, int] = {f"%{sret}": 0}
+    for gm in re.finditer(r"(%\w+)\s*=\s*getelementptr\s+inbounds\s+i8,\s*ptr\s+(%\w+),\s*i64\s+(\d+)", body):
+        if gm.group(2) in ptr_to_off:
+            ptr_to_off[gm.group(1)] = ptr_to_off[gm.group(2)] + int(gm.group(3))
     stores: list[tuple[int, str]] = []
     for stm in re.finditer(r"store\s+i64\s+(%\w+|-?\d+),\s*ptr\s+(%\w+)", body):
         val, ptr = stm.group(1), stm.group(2)
@@ -720,7 +997,8 @@ def _extract_mem_kernel_init_spec(text: str) -> tuple[str, int, list[tuple[int, 
             stores.append((off, val_to_arg[val]))
         elif val.lstrip("-").isdigit() and int(val) != 0:
             stores.append((off, val))
-    if len(stores) < 3:
+    min_stores = 2 if a2 is None else 3
+    if len(stores) < min_stores:
         return None
     stores.sort()
     return (sym, int(sz_s), stores)
@@ -728,8 +1006,10 @@ def _extract_mem_kernel_init_spec(text: str) -> tuple[str, int, list[tuple[int, 
 
 def _format_mem_kernel_init(linkage: str, spec: tuple[str, int, list[tuple[int, str]]]) -> str:
     sym, sz, stores = spec
+    has_arg2 = any(expr == "%arg_2" for _, expr in stores)
+    sig_args = "i64 %arg_0, i64 %arg_1, i64 %arg_2" if has_arg2 else "i64 %arg_0, i64 %arg_1"
     lines = [
-        f"define {linkage} fastcc void @{sym}(ptr noalias nonnull align 8 dereferenceable({sz}) %__sret, i64 %arg_0, i64 %arg_1, i64 %arg_2) alwaysinline nounwind {{",
+        f"define {linkage} fastcc void @{sym}(ptr noalias nonnull align 8 dereferenceable({sz}) %__sret, {sig_args}) alwaysinline nounwind {{",
         f"  call void @llvm.memset.p0.i64(ptr align 8 %__sret, i8 0, i64 {sz}, i1 false)",
     ]
     for idx, (off, val) in enumerate(stores):
@@ -771,7 +1051,13 @@ def _inline_mem_kernel_init(
     return out, replaced
 
 
-def _inline_native_hal_ops(text: str) -> tuple[str, int]:
+def _inline_native_hal_ops(
+    text: str,
+    *,
+    legacy_xmm_hi: bool = True,
+    xmm0_off: int = 48,
+    xmm_ptr_off: int = 56,
+) -> tuple[str, int]:
     """Replace external `declare` lines for trivial native CR3/atomic/base & fear_out ops with inlineable IR."""
     need_img_base_glob = False
     needed_intrinsics: set[str] = set()
@@ -788,7 +1074,14 @@ def _inline_native_hal_ops(text: str) -> tuple[str, int]:
     def _sub_fear(m: re.Match[str]) -> str:
         nonlocal need_img_base_glob, replaced
         ret_ty, sym, kind = m.group(1), m.group(2), m.group(3)
-        body = _fear_inline_body(kind, ret_ty, sym)
+        body = _fear_inline_body(
+            kind,
+            ret_ty,
+            sym,
+            legacy_xmm_hi=legacy_xmm_hi,
+            xmm0_off=xmm0_off,
+            xmm_ptr_off=xmm_ptr_off,
+        )
         if body is None:
             return m.group(0)
         if kind == "fear_img_va":
@@ -837,6 +1130,124 @@ _IR_STORE_I64_LINE_RE = re.compile(r"^store i64 [^,]+,\s*ptr %\w+,\s*align 8$")
 _IR_TOK_RE = re.compile(r"%\w+")
 _IR_LOAD_I64_SUB_RE = re.compile(r"^(\s*%\w+\s*=\s*)load i64,\s*ptr (%\w+),\s*align 8$", re.MULTILINE)
 _IR_STORE_I64_SUB_RE = re.compile(r"^(\s*)store i64 ([^,]+),\s*ptr (%\w+),\s*align 8$", re.MULTILINE)
+
+
+_UNIT_SELECT_RE = re.compile(r"^%\w+ = select i1 true, i8 0, i8 0$")
+_SM_HDR_RE = re.compile(
+    r"^(bb_\d+):\n"
+    r"  (%\w+) = load i64, ptr (%\w+), align 8\n"
+    r"  store i64 \2, ptr (%\w+), align 8\n"
+    r"  (%\w+) = load i64, ptr \4, align 8\n"
+    r"  switch i64 \5, label (%\w+) \[(.*?)\n  \]",
+    re.MULTILINE | re.DOTALL,
+)
+_BLK_SPLIT_RE = re.compile(r"^(bb_\d+):\n(.*?)(?=^(?:bb_\d+:|\}))", re.MULTILINE | re.DOTALL)
+
+
+def _devirtualize_pc_switch(text: str) -> tuple[str, int, int]:
+    """Turn Blood-emitted `loop { match __pc { ... } }` state machines back into direct branches.
+
+    When every transition stores a constant integer into the `%__pc` slot and branches
+    through pure empty/unit-select trampolines back to the single dispatcher header,
+    rewriting those edges directly to `br label %case_K` eliminates the dispatcher loop
+    and lets LLVM run full `mem2reg`, SCCP, GVN, SimplifyCFG, and register allocation
+    without needing `_mitigate_sm_phi_explosion` volatile spills (~40% smaller code).
+    """
+    if "switch i64 " not in text:
+        return text, 0, 0
+    out_parts: list[str] = []
+    pos = 0
+    rw_fns = 0
+    rw_edges = 0
+    for fm in _IR_DEF_RE.finditer(text):
+        out_parts.append(text[pos : fm.start()])
+        body = fm.group(0)
+        pos = fm.end()
+        if "switch i64 " not in body or " phi " in body:
+            out_parts.append(body)
+            continue
+        sm = _SM_HDR_RE.search(body)
+        if not sm:
+            out_parts.append(body)
+            continue
+        hdr_lbl, rA, pc_slot, scr_slot, rB, def_lbl, cases_txt = sm.groups()
+        cases = {int(k): lbl for k, lbl in re.findall(r"i64 (-?\d+), label (%\w+)", cases_txt)}
+        if len(cases) < 4:
+            out_parts.append(body)
+            continue
+        pc_loads = re.findall(rf"load i64, ptr {re.escape(pc_slot)}\b", body)
+        pc_stores = re.findall(rf"store i64 ([^,]+), ptr {re.escape(pc_slot)}\b", body)
+        if len(pc_loads) != 1 or not pc_stores or any(not v.lstrip("-").isdigit() for v in pc_stores):
+            out_parts.append(body)
+            continue
+        # Only rewrite when the header block has nothing else and pc_slot is never escaped.
+        blk_map: dict[str, list[str]] = {}
+        for bm in _BLK_SPLIT_RE.finditer(body):
+            blk_map[f"%{bm.group(1)}"] = [
+                ln.strip()
+                for ln in bm.group(2).splitlines()
+                if ln.strip() and not _UNIT_SELECT_RE.match(ln.strip())
+            ]
+        hdr_aliases: set[str] = {f"%{hdr_lbl}"}
+        for _ in range(16):
+            added = False
+            for bl, blines in blk_map.items():
+                if bl in hdr_aliases:
+                    continue
+                if len(blines) == 1:
+                    ln = blines[0]
+                    bm1 = re.match(r"^br label (%\w+)$", ln)
+                    bm2 = re.match(r"^br i1 true, label (%\w+), label %\w+$", ln)
+                    tgt = bm1.group(1) if bm1 else (bm2.group(1) if bm2 else None)
+                    if tgt in hdr_aliases:
+                        hdr_aliases.add(bl)
+                        added = True
+            if not added:
+                break
+        # Reject if pc_slot address escapes into anything other than load/store/alloca/lifetime.
+        escaped = False
+        for ln in body.splitlines():
+            ls = ln.strip()
+            if pc_slot not in ls:
+                continue
+            if (
+                ls == f"{pc_slot} = alloca i64, align 8"
+                or ls == f"{rA} = load i64, ptr {pc_slot}, align 8"
+                or re.match(rf"^store i64 -?\d+, ptr {re.escape(pc_slot)}, align 8$", ls)
+                or "llvm.lifetime." in ls
+            ):
+                continue
+            escaped = True
+            break
+        if escaped:
+            out_parts.append(body)
+            continue
+        old_e = rw_edges
+
+        def _sub(xm: re.Match[str]) -> str:
+            nonlocal rw_edges
+            k, mid, tgt = int(xm.group(1)), xm.group(2), xm.group(3)
+            if tgt in hdr_aliases:
+                rw_edges += 1
+                return f"{mid}  br label {cases.get(k, def_lbl)}"
+            return xm.group(0)
+
+        new_body = re.sub(
+            rf"  store i64 (-?\d+), ptr {re.escape(pc_slot)}, align 8\n((?:  %\w+ = select i1 true, i8 0, i8 0\n)*)  br label (%\w+)",
+            _sub,
+            body,
+        )
+        if rw_edges > old_e:
+            rw_fns += 1
+            if not re.findall(rf"store i64 [^,]+, ptr {re.escape(pc_slot)}\b", new_body):
+                # Only collapse dispatcher to `unreachable` if no non-alias block jumps to hdr_lbl.
+                # Every branch into hdr_lbl must come from hdr_aliases (which become dead).
+                new_body = _SM_HDR_RE.sub(f"{hdr_lbl}:\n  unreachable", new_body, count=1)
+            out_parts.append(new_body)
+        else:
+            out_parts.append(body)
+    out_parts.append(text[pos:])
+    return ("".join(out_parts), rw_fns, rw_edges) if rw_fns else (text, 0, 0)
 
 
 def _mitigate_sm_phi_explosion(
@@ -1328,44 +1739,82 @@ _FEAR_ICALL_DEF_RE = re.compile(
 )
 
 
-def _rewrite_fear_indirect_call(text: str) -> tuple[str, int]:
-    """Forward MS-x64 stack args a4..a14 (instead of only a4..a7) across native calls."""
-    if "fear_indirect_call$" not in text or "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_indirect_call$" not in text:
+_FEAR_ICALL_DECL_RE = re.compile(
+    r"^declare\s+hidden\s+fastcc\s+noundef\s+i64\s+"
+    r"@(blood\$fear_out_fear_out\.fear_indirect_call\$[0-9a-f]+)"
+    r"\(([^)]*)\)[^\n]*$",
+    re.MULTILINE,
+)
+
+
+def _rewrite_fear_indirect_call(
+    text: str,
+    *,
+    mem_sz: int = 280,
+    sp_off: int | None = None,
+    has_last_unknown: bool = True,
+    inline_decls: bool = False,
+) -> tuple[str, int]:
+    """Forward MS-x64 stack args a4..a14 (and inline `fear_indirect_call` decls in v15)."""
+    if "fear_indirect_call$" not in text:
         return text, 0
-    m = _FEAR_ICALL_DEF_RE.search(text)
-    if not m:
-        return text, 0
-    sym, mem_p, tgt, a0, a1, a2, a3 = m.groups()
-    body = m.group(0)
-    sp_m = re.search(r"getelementptr inbounds i8, ptr %" + re.escape(mem_p) + r", i64 (\d+)\s*\n\s*%\w+\s*=\s*load i64, ptr %\w+, align 8\s*\n\s*%\w+\s*=\s*icmp eq i64", body)
-    sp_off = int(sp_m.group(1)) if sp_m else 136
-    lu_m = re.search(r"getelementptr inbounds i8, ptr %" + re.escape(mem_p) + r", i64 (\d+)\s*\n\s*store i64", body)
-    lu_off = int(lu_m.group(1)) if lu_m else 144
-    repl = (
-        f"define hidden fastcc noundef i64 @{sym}(ptr noalias nonnull align 8 dereferenceable(280) %{mem_p}, "
-        f"i64 noundef %{tgt}, i64 noundef %{a0}, i64 noundef %{a1}, i64 noundef %{a2}, i64 noundef %{a3}, "
-        f"i64 noundef %_a4, i64 noundef %_a5) nounwind {{\n"
-        f"  %z = icmp eq i64 %{tgt}, 0\n"
-        f"  br i1 %z, label %null_tgt, label %call_tgt\n"
-        f"null_tgt:\n"
-        f"  %lu_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {lu_off}\n"
-        f"  store i64 0, ptr %lu_p, align 8\n"
-        f"  ret i64 0\n"
-        f"call_tgt:\n"
-        f"  %sp_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {sp_off}\n"
-        f"  %sp = load i64, ptr %sp_p, align 8\n"
-        f"  %r = call i64 @flex_native_call_x64_sp(i64 %{tgt}, i64 %{a0}, i64 %{a1}, i64 %{a2}, i64 %{a3}, i64 %sp)\n"
-        f"  ret i64 %r\n"
-        f"}}"
-    )
-    out = text[: m.start()] + repl + text[m.end() :]
-    if "declare i64 @flex_native_call_x64_sp(" not in out:
+    count = 0
+    out = text
+
+    def _build_body(linkage: str, sym: str, mem_p: str, tgt: str, a0: str, a1: str, a2: str, a3: str, eff_sp: int, eff_lu: int | None) -> str:
+        extra = " alwaysinline" if linkage == "available_externally" else ""
+        null_blk = (
+            f"  %lu_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {eff_lu}\n"
+            f"  store i64 0, ptr %lu_p, align 8\n"
+            f"  ret i64 0\n"
+            if eff_lu is not None
+            else "  ret i64 0\n"
+        )
+        return (
+            f"define {linkage} fastcc noundef i64 @{sym}(ptr noalias nonnull align 8 dereferenceable({mem_sz}) %{mem_p}, "
+            f"i64 noundef %{tgt}, i64 noundef %{a0}, i64 noundef %{a1}, i64 noundef %{a2}, i64 noundef %{a3}, "
+            f"i64 noundef %_a4, i64 noundef %_a5){extra} nounwind {{\n"
+            f"  %z = icmp eq i64 %{tgt}, 0\n"
+            f"  br i1 %z, label %null_tgt, label %call_tgt\n"
+            f"null_tgt:\n"
+            f"{null_blk}"
+            f"call_tgt:\n"
+            f"  %sp_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {eff_sp}\n"
+            f"  %sp = load i64, ptr %sp_p, align 8\n"
+            f"  %r = call i64 @flex_native_call_x64_sp(i64 %{tgt}, i64 %{a0}, i64 %{a1}, i64 %{a2}, i64 %{a3}, i64 %sp)\n"
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+
+    if "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_indirect_call$" in out:
+        m = _FEAR_ICALL_DEF_RE.search(out)
+        if m:
+            sym, mem_p, tgt, a0, a1, a2, a3 = m.groups()
+            body = m.group(0)
+            sp_m = re.search(r"getelementptr inbounds i8, ptr %" + re.escape(mem_p) + r", i64 (\d+)\s*\n\s*%\w+\s*=\s*load i64, ptr %\w+, align 8\s*\n\s*%\w+\s*=\s*icmp eq i64", body)
+            eff_sp = sp_off if sp_off is not None else (int(sp_m.group(1)) if sp_m else 136)
+            eff_lu: int | None = None
+            if has_last_unknown:
+                lu_m = re.search(r"getelementptr inbounds i8, ptr %" + re.escape(mem_p) + r", i64 (\d+)\s*\n\s*store i64", body)
+                eff_lu = int(lu_m.group(1)) if lu_m else 144
+            repl = _build_body("hidden", sym, mem_p, tgt, a0, a1, a2, a3, eff_sp, eff_lu)
+            out = out[: m.start()] + repl + out[m.end() :]
+            count += 1
+
+    if inline_decls and sp_off is not None and not has_last_unknown:
+        def _sub_decl(dm: re.Match[str]) -> str:
+            nonlocal count
+            count += 1
+            return _build_body("available_externally", dm.group(1), "mem", "tgt", "a0", "a1", "a2", "a3", sp_off, None)
+        out = _FEAR_ICALL_DECL_RE.sub(_sub_decl, out)
+
+    if count and "declare i64 @flex_native_call_x64_sp(" not in out:
         out = out.replace(
             f'target triple = "{TARGET_TRIPLE}"',
             f'target triple = "{TARGET_TRIPLE}"\ndeclare i64 @flex_native_call_x64_sp(i64, i64, i64, i64, i64, i64) nounwind',
             1,
         )
-    return out, 1
+    return out, count
 
 
 _GS_LOAD_ASM = {
@@ -1490,6 +1939,144 @@ def _rewrite_gs_loads(text: str, gs_off: int = 160) -> tuple[str, int]:
     return ("".join(out_parts), total) if total else (text, 0)
 
 
+_FEAR_DISPATCH_DEF_RE = re.compile(
+    r"^define\s+(available_externally|internal|hidden)\s+fastcc\s+noundef\s+i64\s+"
+    r"@(blood\$fear_out_fear_out\.fear_dispatch\$[0-9a-f]+)"
+    r"\(ptr\s+[^,]+%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),"
+    r"\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),\s*i64\s+(?:noundef\s+)?%(\w+),"
+    r"\s*i64\s+(?:noundef\s+)?%\w+,\s*i64\s+(?:noundef\s+)?%\w+\)"
+    r"[^\n]*\{.*?\n\}",
+    re.MULTILINE | re.DOTALL,
+)
+_FEAR_RECORD_HALT_DEF_RE = re.compile(
+    r"^define\s+available_externally\s+fastcc\s+i8\s+"
+    r"@(blood\$fear_out_fear_out\.fear_record_halt\$[0-9a-f]+)\([^\n]*\)\s*[^\n]*\{.*?\n\}",
+    re.MULTILINE | re.DOTALL,
+)
+_FLEX_NB_MEMCPY_RE = re.compile(
+    r"^\s*call\s+void\s+@llvm\.memcpy\.p0\.p0\.i64\(ptr\s+nonnull\s+align\s+8\s+%slot_\d+,\s*ptr\s+nonnull\s+align\s+8\s+(%areg_\d+),\s*i64\s+\d+,\s*i1\s+false\)\s*$",
+    re.MULTILINE,
+)
+
+
+def _rewrite_fear_dispatch(
+    text: str,
+    sp_off: int = 136,
+    lu_off: int | None = 144,
+    mem_sz: int = 280,
+) -> tuple[str, int]:
+    """Short-circuit fear_dispatch directly through flex_native_call_x64_sp.
+
+    In --native-x64 every patched kernel target carries a live E9 hook, so calling
+    target_va directly hits Blood flex_nb_* or stock ntoskrnl.exe, forwards a0..a14,
+    and lets /OPT:REF dead-strip all 41 fear_dispatch_b* binary-search buckets (~1.1 MB).
+    """
+    if "define available_externally fastcc noundef i64 @blood$fear_out_fear_out.fear_dispatch$" not in text and "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_dispatch$" not in text and "define internal fastcc noundef i64 @blood$fear_out_fear_out.fear_dispatch$" not in text:
+        return text, 0
+    m = _FEAR_DISPATCH_DEF_RE.search(text)
+    if not m:
+        return text, 0
+    linkage, sym, mem_p, tgt, a0, a1, a2, a3 = m.groups()
+    extra_attr = " alwaysinline" if linkage == "available_externally" else ""
+    null_blk = (
+        f"  %lu_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {lu_off}\n"
+        f"  store i64 0, ptr %lu_p, align 8\n"
+        f"  ret i64 0\n"
+        if lu_off is not None
+        else "  ret i64 0\n"
+    )
+    repl = (
+        f"define {linkage} fastcc noundef i64 @{sym}(ptr noalias nonnull align 8 dereferenceable({mem_sz}) %{mem_p}, "
+        f"i64 noundef %{tgt}, i64 noundef %{a0}, i64 noundef %{a1}, i64 noundef %{a2}, i64 noundef %{a3}, "
+        f"i64 noundef %_a4, i64 noundef %_a5){extra_attr} nounwind {{\n"
+        f"  %z = icmp eq i64 %{tgt}, 0\n"
+        f"  br i1 %z, label %null_tgt, label %call_tgt\n"
+        f"null_tgt:\n"
+        f"{null_blk}"
+        f"call_tgt:\n"
+        f"  %sp_p = getelementptr inbounds i8, ptr %{mem_p}, i64 {sp_off}\n"
+        f"  %sp = load i64, ptr %sp_p, align 8\n"
+        f"  %r = call i64 @flex_native_call_x64_sp(i64 %{tgt}, i64 %{a0}, i64 %{a1}, i64 %{a2}, i64 %{a3}, i64 %sp)\n"
+        f"  ret i64 %r\n"
+        f"}}"
+    )
+    out = text[: m.start()] + repl + text[m.end() :]
+    if "declare i64 @flex_native_call_x64_sp(" not in out:
+        out = out.replace(
+            f'target triple = "{TARGET_TRIPLE}"',
+            f'target triple = "{TARGET_TRIPLE}"\ndeclare i64 @flex_native_call_x64_sp(i64, i64, i64, i64, i64, i64) nounwind',
+            1,
+        )
+    return out, 1
+
+
+def _inline_fear_record_halt(text: str) -> tuple[str, int]:
+    """Turn fear_record_halt into an alwaysinline no-op (halted/last_unknown are write-only)."""
+    if "fear_record_halt$" not in text:
+        return text, 0
+    cnt = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal cnt
+        cnt += 1
+        sym = m.group(1)
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %_m, i64 %_va, ptr %_msg) "
+            f"alwaysinline nounwind {{\n  ret i8 0\n}}"
+        )
+
+    out = _FEAR_RECORD_HALT_DEF_RE.sub(_repl, text)
+    return out, cnt
+
+
+def _elide_kframe_zero_init(text: str) -> tuple[str, int]:
+    """Skip redundant zero-init loops and memcpy of kframe in flex_nb_* wrappers.
+
+    x64 calling conventions do not require zeroed stack frames below SP, and wrappers
+    explicitly write outgoing stack args [sp+40..sp+64] when needed.
+    """
+    if "flex_native_frame_top" not in text or "llvm.memcpy.p0.p0.i64" not in text:
+        return text, 0
+    total = 0
+    out_parts: list[str] = []
+    pos = 0
+    for m in _IR_DEF_RE.finditer(text):
+        out_parts.append(text[pos : m.start()])
+        fn = m.group(0)
+        pos = m.end()
+        if (
+            "blood$fear_out_fear_out.flex_nb_" in fn
+            and "flex_native_frame_top" in fn
+            and "br label %arr_pre_0" in fn
+            and "arr_done_0:" in fn
+        ):
+            mc = _FLEX_NB_MEMCPY_RE.search(fn)
+            if mc:
+                areg = mc.group(1)
+                if f"getelementptr inbounds [" in fn and f", ptr {areg}," in fn:
+                    fn = fn[: mc.start()] + fn[mc.end() :]
+                    fn = fn.replace("br label %arr_pre_0", "br label %arr_done_0", 1)
+                    total += 1
+        out_parts.append(fn)
+    out_parts.append(text[pos:])
+    return ("".join(out_parts), total) if total else (text, 0)
+
+
+def _drop_align64(text: str) -> tuple[str, int]:
+    """Lower Blood-emitted `align 64`, `frame-pointer=non-leaf`, and add `minsize optsize` for size-opt builds."""
+    out = text
+    cnt = 0
+    if " align 64 " in out:
+        out, cnt = re.subn(r"^(define\s+[^\n]*?)\s+align\s+64(\s+)", r"\1 align 1\2", out, flags=re.MULTILINE)
+    if '"frame-pointer"="non-leaf"' in out:
+        out = out.replace('"frame-pointer"="non-leaf"', '"frame-pointer"="none"')
+        cnt += 1
+    if "attributes #0 = { nounwind " in out and " minsize " not in out:
+        out = out.replace("attributes #0 = { nounwind ", "attributes #0 = { minsize optsize nounwind ", 1)
+        cnt += 1
+    return out, cnt
+
+
 def _process_native_ll(
     ll: pathlib.Path,
     dst_dir: pathlib.Path,
@@ -1515,19 +2102,52 @@ def _process_native_ll(
     text = ll.read_text(encoding="utf-8", errors="strict")
     if bbe.is_std_only_shard(ll, text):
         return ("skip", None, 0, 0, "")
+    mem_sz = mem_init_spec[1] if mem_init_spec is not None else 280
+    is_v15_mem = mem_sz <= 64
+    gs_off: int | None = None if is_v15_mem else 160
+    sp_off = 0 if is_v15_mem else 136
+    xmm_ptr_off = 56
+    if mem_init_spec is not None:
+        has_arg2 = any(expr == "%arg_2" for _, expr in mem_init_spec[2])
+        for off, expr in mem_init_spec[2]:
+            if expr == "%arg_0":
+                sp_off = off
+            elif expr == "%arg_1" and not is_v15_mem:
+                gs_off = off
+            elif expr == "%arg_1" and is_v15_mem and not has_arg2:
+                xmm_ptr_off = off
+            elif expr == "%arg_2" and is_v15_mem:
+                xmm_ptr_off = off
+    xmm0_off = max(0, xmm_ptr_off - 8)
     stripped, tl_c, _ = bbe.strip_ir_text(text, TARGET_TRIPLE)
     stripped = _neutralize_native_blood_tls(stripped)
     if inline_ops:
-        stripped, _ = _inline_native_hal_ops(stripped)
+        stripped, _ = _inline_native_hal_ops(
+            stripped,
+            legacy_xmm_hi=not is_v15_mem,
+            xmm0_off=xmm0_off,
+            xmm_ptr_off=xmm_ptr_off,
+        )
         stripped, _ = _inline_mem_kernel_init(stripped, mem_init_spec)
-    gs_off = 160
-    if mem_init_spec is not None:
-        for off, expr in mem_init_spec[2]:
-            if expr == "%arg_1":
-                gs_off = off
-                break
-    stripped, _ = _rewrite_gs_loads(stripped, gs_off=gs_off)
-    stripped, _ = _rewrite_fear_indirect_call(stripped)
+    stripped, _ = _inline_fear_record_halt(stripped)
+    if gs_off is not None:
+        stripped, _ = _rewrite_gs_loads(stripped, gs_off=gs_off)
+    stripped, _ = _rewrite_fear_indirect_call(
+        stripped,
+        mem_sz=mem_sz,
+        sp_off=sp_off if is_v15_mem else None,
+        has_last_unknown=not is_v15_mem,
+        inline_decls=inline_ops and is_v15_mem,
+    )
+    stripped, _ = _rewrite_fear_dispatch(
+        stripped,
+        sp_off=sp_off,
+        lu_off=None if is_v15_mem else 144,
+        mem_sz=mem_sz,
+    )
+    stripped, _ = _elide_kframe_zero_init(stripped)
+    stripped, _ = _drop_align64(stripped)
+    stripped, _, _ = _devirtualize_pc_switch(stripped)
     stripped, _ = _mitigate_sm_phi_explosion(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
@@ -1739,7 +2359,9 @@ def build_payload_dll(
             "-ffreestanding", "-fno-stack-protector", "-mno-red-zone",
             "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2",
             "-fno-vectorize", "-fno-slp-vectorize",
-            "-funwind-tables", f"-O{flex_opt}", "-ffunction-sections", "-fdata-sections",
+            "-funwind-tables", f"-O{flex_opt}",
+            *(["-mllvm", "-inlinehint-threshold=0"] if flex_opt == "z" else []),
+            "-ffunction-sections", "-fdata-sections",
             "-Wno-override-module", "-c",
         ]
         ir_jobs = [(ll, obj_dir / f"nb_{ll.stem}.obj", kept_hashes.get(ll)) for ll in kept_ir]
@@ -1892,19 +2514,23 @@ def _emit_ltcg_thunk(thunk_rva: int, target_rva: int, *, preserve_rax: bool = Fa
 
 
 def _emit_compact_common_trampoline(common_rva: int, anchor_rva: int, *, preserve_rax: bool = False) -> bytes:
-    """Emit shared 103-byte (105-byte with preserve_rax) dispatcher for compact `.bthnk` stubs.
+    """Emit shared 103-byte (108-byte with preserve_rax) dispatcher for compact `.bthnk` stubs.
 
     Expects entry RSP = 16n with `[rsp] = sign_extend(target_rva - anchor_rva)` and
     `[rsp+8] = caller_retaddr`, preserving all volatile GPRs and forwarding stack args a4..a7.
+    Note: preserve_rax must allocate 0x48 (not 0x38!) so `[rsp+0x38]` (forwarded a7) stays
+    strictly below saved R11 at `[rsp+0x48]` (`entry_rsp - 0x40`).
     """
     if preserve_rax:
-        head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x38" + _COPY_STACK_ARGS_A4_A7
-        tail = b"\x48\x83\xC4\x38" + _POP_VOLATILE_BASE + b"\x58\x48\x83\xC4\x08\xC3"
+        head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x48" + _COPY_STACK_ARGS_A4_A7_PRAX88
+        tail = b"\x48\x83\xC4\x48" + _POP_VOLATILE_BASE + b"\x58\x48\x83\xC4\x08\xC3"
+        # movsxd r11, dword ptr [rsp + 0x80] (disp32; 0x80 overflows signed disp8)
+        movsxd = b"\x4C\x63\x9C\x24\x80\x00\x00\x00"
     else:
         head = _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x40" + _COPY_STACK_ARGS_A4_A7
         tail = b"\x48\x83\xC4\x40" + _POP_VOLATILE_BASE + b"\x48\x83\xC4\x08\xC3"
-    # movsxd r11, dword ptr [rsp + 0x70] ; lea r10, [rip + disp32] ; add r11, r10 ; call r11
-    movsxd = b"\x4C\x63\x5C\x24\x70"
+        # movsxd r11, dword ptr [rsp + 0x70]
+        movsxd = b"\x4C\x63\x5C\x24\x70"
     lea_rva = common_rva + len(head) + len(movsxd)
     disp32 = anchor_rva - (lea_rva + 7)
     if not (-0x80000000 <= disp32 <= 0x7FFFFFFF):
@@ -1987,7 +2613,7 @@ def _build_bmeta_payload(
             _unwind_code(0, 2, 0),   # ALLOC_SMALL 0x08 (delta pushed by stub)
         ])
         uw_common_prax = _pack_unwind_info(15, [
-            _unwind_code(15, 2, 6),  # ALLOC_SMALL 0x38
+            _unwind_code(15, 2, 8),  # ALLOC_SMALL 0x48
             _unwind_code(11, 0, 11), _unwind_code(9, 0, 10), _unwind_code(7, 0, 9),
             _unwind_code(5, 0, 8), _unwind_code(3, 0, 2), _unwind_code(2, 0, 1),
             _unwind_code(1, 0, 0),
