@@ -1,0 +1,3964 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood freestanding MS-x64-ABI WDM runtime covering:
+//   - blood/rt/wdm_core_drivers.c   (19 exports)
+//   - blood/rt/wdm_wave1_drivers.c  (25 exports: 20 pure Blood, 4 va_list, 1 __chkstk in hal_stubs.S)
+//   - blood/rt/wdm_wave2_sync_ex.c  (83 exports)
+//   - blood/rt/wdm_wave3_io_mm.c    (25 exports: 24 pure Blood, 1 va_list)
+//   - blood/rt/wdm_wave4_io_ob_se.c (60 exports)
+// Total C table parity: 19 + 25 + 83 + 25 + 60 = 212 unique exports
+//   (206 pure Blood + 5 va_list in rt_varargs.c + 1 __chkstk in hal_stubs.S).
+//
+// Zero static mut: all mutable state is carved from hal_bss_core_w14_ptr()
+// (512 KiB = 0x80000 B, 4096-aligned, zero-init). Non-zero initial scalars use
+// base-offset arithmetic so first-touch requires zero init locks or races.
+//
+// -------- .bss slab layout (base = hal_bss_core_w14_ptr(), 512 KiB) --------
+//   0x00000..0x10000  Core pool (64 KiB, 16-aligned)
+//   0x10000           Core pool_pos (u64), 0x10008 irp_rr (u32), 0x1000C fs_count (u32)
+//   0x10010           Core irql (u8), 0x10014 critical_depth (i32)
+//   0x10020..0x10120  Core fs_devices[32] (u64 each)
+//   0x10120..0x10320  Core startio_attrs[32] (16 B each: 0:dev 8:def 9:nonc 10:in_sio)
+//   0x10320..0x21620  Core irp_slots[16] (stride 0x1130 = 4400 B)
+//   0x21700..0x21730  W1 hooks[6] (dbg_sink, bc_hook, bp_hook, free_hook, dev_lookup, uefi_get)
+//   0x21730..0x21760  W1 bugcheck state (0:active 4:code 8:p1 16:p2 24:p3 32:p4 40:count)
+//   0x21760..0x21798  W1 scalars (bp_hits, pool_frees, wake_srcs, prev_mode, stall_sink, tz_bias, last_dbg_len, reinit_count)
+//   0x217A0..0x219A0  W1 last_dbg[512]
+//   0x219A0..0x21BA0  W1 wmi_regs[32] (16 B each: 0:dev 8:state 12:updates)
+//   0x21BA0..0x21DA0  W1 reinit[16] (32 B each: 0:drv 8:routine 16:ctx 24:count)
+//   0x21DA0..0x223A0  W1 io_maps[64] (24 B each: 0:pa 8:len 16:attr 20:in_use)
+//   0x22400..0x2A400  W2 pool (32 KiB, 16-aligned)
+//   0x2A400..0x2A448  W2 scalars/hooks (pool_pos, alloc_h, free_h, sys_t_h, int_t_h, tick_off, dpc_queued, bc_code, cur_tid)
+//   0x2A500..0x2A528  W3 hooks[5] (etw_sink, assert_h, purecall_h, dpc_flush_h, obj_deref_h)
+//   0x2A530..0x2A580  W3 scalars (etw_seq, rng_off, err_cnt, dpc_flushes, purecalls, asserts, derefs) + activity_id[16]
+//   0x2A580..0x2B580  W3 etw[64] (64 B each)
+//   0x2B580..0x30780  W3 reg[32] (656 B = 0x290 each)
+//   0x30780..0x34880  W3 symlinks[32] (520 B = 0x208 each)
+//   0x34880..0x34D80  W3 power_cbs[32] (40 B = 0x28 each)
+//   0x34D80..0x35D80  W3 err_logs[16] (256 B = 0x100 each)
+//   0x35E00..0x3DE00  W4 pool (32 KiB, 16-aligned)
+//   0x3DE00..0x3DE60  W4 scalars/hooks (pool_pos, alloc_h, free_h, perf_off, feat_stamp_off, feat_usage, feat_notif_off, feat_prov, del_sym, tid_off, ob_h_off, ob_slot)
+//   0x3DE60..0x3E260  W4 ob_handles[64] (16 B each: 0:handle 8:object)
+//   0x3E260..0x3E2A0  W4 system_process[64]
+//   Total used: 0x3E2A0 (254,624 B / 524,288 B; 269,664 B headroom)
+//
+// -------- Complete 212-entry Export Mapping Table --------
+// [core: 19]
+//   "ExAllocatePoolWithTag"                         -> "nb_w14_ex_alloc_pool_tag"
+//   "IoBuildDeviceIoControlRequest"                 -> "nb_w14_io_build_ioctl_req"
+//   "IoBuildSynchronousFsdRequest"                  -> "nb_w14_io_build_sync_fsd_req"
+//   "IoCsqInitialize"                               -> "nb_w14_io_csq_init"
+//   "IoCsqInsertIrp"                                -> "nb_w14_io_csq_insert_irp"
+//   "IoCsqRemoveNextIrp"                            -> "nb_w14_io_csq_remove_next_irp"
+//   "IoRegisterFileSystem"                          -> "nb_w14_io_register_fs"
+//   "IoSetStartIoAttributes"                        -> "nb_w14_io_set_startio_attrs"
+//   "IoStartNextPacket"                             -> "nb_w14_io_start_next_packet"
+//   "IoStartPacket"                                 -> "nb_w14_io_start_packet"
+//   "IoUnregisterFileSystem"                        -> "nb_w14_io_unregister_fs"
+//   "IofCallDriver"                                 -> "nb_w14_iof_call_driver"
+//   "KeEnterCriticalRegion"                         -> "nb_w14_ke_enter_crit_region"
+//   "KeLeaveCriticalRegion"                         -> "nb_w14_ke_leave_crit_region"
+//   "KeLowerIrql"                                   -> "nb_w14_ke_lower_irql"
+//   "KeRemoveDeviceQueue"                           -> "nb_w14_ke_remove_dev_queue"
+//   "KeRemoveEntryDeviceQueue"                      -> "nb_w14_ke_remove_entry_dev_queue"
+//   "KeWaitForSingleObject"                         -> "nb_w14_ke_wait_single"
+//   "KfRaiseIrql"                                   -> "nb_w14_kf_raise_irql"
+// [wave1: 25]
+//   "DbgBreakPoint"                                 -> "nb_w14_dbg_break_point"
+//   "DbgPrint"                                      -> rt_varargs.c (va_list)
+//   "DbgPrintEx"                                    -> rt_varargs.c (va_list)
+//   "ExFreePool"                                    -> "nb_w14_ex_free_pool"
+//   "ExGetFirmwareEnvironmentVariable"              -> "nb_w14_ex_get_fw_env_var"
+//   "ExGetPreviousMode"                             -> "nb_w14_ex_get_prev_mode"
+//   "ExSystemTimeToLocalTime"                       -> "nb_w14_ex_sys_time_to_local"
+//   "IoGetDeviceObjectPointer"                      -> "nb_w14_io_get_dev_obj_ptr"
+//   "IoRegisterDriverReinitialization"              -> "nb_w14_io_register_drv_reinit"
+//   "IoWMIRegistrationControl"                      -> "nb_w14_io_wmi_reg_ctrl"
+//   "KeBugCheckEx"                                  -> "nb_w14_ke_bugcheck_ex"
+//   "KeStallExecutionProcessor"                     -> "nb_w14_ke_stall_exec_proc"
+//   "MmMapIoSpace"                                  -> "nb_w14_mm_map_io_space"
+//   "MmMapIoSpaceEx"                                -> "nb_w14_mm_map_io_space_ex"
+//   "MmUnmapIoSpace"                                -> "nb_w14_mm_unmap_io_space"
+//   "PoSetFixedWakeSource"                          -> "nb_w14_po_set_fixed_wake_src"
+//   "RtlGUIDFromString"                             -> "nb_w14_rtl_guid_from_string"
+//   "RtlIsNtDdiVersionAvailable"                    -> "nb_w14_rtl_is_ntddi_avail"
+//   "RtlTimeFieldsToTime"                           -> "nb_w14_rtl_time_fields_to_time"
+//   "RtlTimeToTimeFields"                           -> "nb_w14_rtl_time_to_time_fields"
+//   "__C_specific_handler"                          -> "nb_w14_c_specific_handler"
+//   "__chkstk"                                      -> __chkstk (real asm in hal_stubs.S:294)
+//   "_itoa_s"                                       -> "nb_w14_itoa_s"
+//   "_vsnprintf"                                    -> rt_varargs.c (va_list)
+//   "vsprintf"                                      -> rt_varargs.c (va_list)
+// [wave2: 83]
+//   "ExAcquireFastMutexUnsafe"                      -> "nb_w14_ex_acq_fast_mutex_unsafe"
+//   "ExAcquirePushLockExclusiveEx"                  -> "nb_w14_u64_spin_lock"
+//   "ExAcquirePushLockSharedEx"                     -> "nb_w14_ex_acq_push_shared"
+//   "ExAcquireResourceExclusiveLite"                -> "nb_w14_ex_acq_res_excl"
+//   "ExAcquireResourceSharedLite"                   -> "nb_w14_ex_acq_res_shared"
+//   "ExAcquireSpinLockExclusive"                    -> "nb_w14_ex_acq_spin_excl"
+//   "ExAcquireSpinLockExclusiveAtDpcLevel"          -> "nb_w14_ex_acq_spin_excl"
+//   "ExAcquireSpinLockShared"                       -> "nb_w14_ex_acq_spin_shared"
+//   "ExAcquireSpinLockSharedAtDpcLevel"             -> "nb_w14_ex_acq_spin_shared"
+//   "ExAllocateFromLookasideListEx"                 -> "nb_w14_ex_alloc_lookaside"
+//   "ExAllocateFromNPagedLookasideList"             -> "nb_w14_ex_alloc_lookaside"
+//   "ExAllocateFromPagedLookasideList"              -> "nb_w14_ex_alloc_lookaside"
+//   "ExConvertPushLockExclusiveToShared"            -> "nb_w14_ex_conv_push_excl_to_sh"
+//   "ExDeleteLookasideListEx"                       -> "nb_w14_ex_del_lookaside"
+//   "ExDeleteNPagedLookasideList"                   -> "nb_w14_ex_del_lookaside"
+//   "ExDeletePagedLookasideList"                    -> "nb_w14_ex_del_lookaside"
+//   "ExDeleteResourceLite"                          -> "nb_w14_ex_zero_res"
+//   "ExFreePool2"                                   -> "nb_w14_ex_free_pool2"
+//   "ExFreeToLookasideListEx"                       -> "nb_w14_ex_free_lookaside"
+//   "ExFreeToNPagedLookasideList"                   -> "nb_w14_ex_free_lookaside"
+//   "ExFreeToPagedLookasideList"                    -> "nb_w14_ex_free_lookaside"
+//   "ExInitializeLookasideListEx"                   -> "nb_w14_ex_init_lookaside_ex"
+//   "ExInitializeNPagedLookasideList"               -> "nb_w14_ex_init_np_lookaside"
+//   "ExInitializePagedLookasideList"                -> "nb_w14_ex_init_p_lookaside"
+//   "ExInitializePushLock"                          -> "nb_w14_u64_store_zero"
+//   "ExInitializeResourceLite"                      -> "nb_w14_ex_zero_res"
+//   "ExIsResourceAcquiredExclusiveLite"             -> "nb_w14_ex_is_res_acq_excl"
+//   "ExIsResourceAcquiredSharedLite"                -> "nb_w14_ex_is_res_acq_shared"
+//   "ExReleaseFastMutexUnsafe"                      -> "nb_w14_ex_rel_fast_mutex_unsafe"
+//   "ExReleasePushLockExclusiveEx"                  -> "nb_w14_u64_store_zero"
+//   "ExReleasePushLockSharedEx"                     -> "nb_w14_ex_rel_push_shared"
+//   "ExReleaseResourceAndLeaveCriticalRegion"       -> "nb_w14_ex_rel_res"
+//   "ExReleaseResourceForThreadLite"                -> "nb_w14_ex_rel_res"
+//   "ExReleaseResourceLite"                         -> "nb_w14_ex_rel_res"
+//   "ExReleaseSpinLockExclusive"                    -> "nb_w14_ex_rel_spin_excl"
+//   "ExReleaseSpinLockExclusiveFromDpcLevel"        -> "nb_w14_ex_rel_spin_excl"
+//   "ExReleaseSpinLockShared"                       -> "nb_w14_ex_rel_spin_shared"
+//   "ExReleaseSpinLockSharedFromDpcLevel"           -> "nb_w14_ex_rel_spin_shared"
+//   "ExTryToAcquireFastMutex"                       -> "nb_w14_ex_try_acq_fast_mutex"
+//   "ExTryToAcquireResourceExclusiveLite"           -> "nb_w14_ex_acq_res_excl"
+//   "KeBugCheck"                                    -> "nb_w14_ke_bugcheck"
+//   "KeCancelTimer"                                 -> "nb_w14_ke_cancel_timer"
+//   "KeCancelTimer2"                                -> "nb_w14_ke_cancel_timer"
+//   "KeClearEvent"                                  -> "nb_w14_ke_clear_event"
+//   "KeInitializeDeviceQueue"                       -> "nb_w14_ke_init_dev_queue"
+//   "KeInitializeDpc"                               -> "nb_w14_ke_init_dpc"
+//   "KeInitializeMutant"                            -> "nb_w14_ke_init_mutant"
+//   "KeInitializeMutex"                             -> "nb_w14_ke_init_mutex"
+//   "KeInitializeQueue"                             -> "nb_w14_ke_init_queue"
+//   "KeInitializeSemaphore"                         -> "nb_w14_ke_init_semaphore"
+//   "KeInitializeThreadedDpc"                       -> "nb_w14_ke_init_threaded_dpc"
+//   "KeInitializeTimer"                             -> "nb_w14_ke_init_timer"
+//   "KeInitializeTimer2"                            -> "nb_w14_ke_init_timer2"
+//   "KeInitializeTimerEx"                           -> "nb_w14_ke_init_timer_ex"
+//   "KeInsertByKeyDeviceQueue"                      -> "nb_w14_ke_insert_by_key_dev_q"
+//   "KeInsertDeviceQueue"                           -> "nb_w14_ke_insert_dev_queue"
+//   "KeInsertHeadQueue"                             -> "nb_w14_ke_insert_head_queue"
+//   "KeInsertQueue"                                 -> "nb_w14_ke_insert_queue"
+//   "KeInsertQueueDpc"                              -> "nb_w14_ke_insert_queue_dpc"
+//   "KeQueryInterruptTimePrecise"                   -> "nb_w14_ke_query_int_time_precise"
+//   "KeQuerySystemTimePrecise"                      -> "nb_w14_ke_query_sys_time_precise"
+//   "KeQueryUnbiasedInterruptTime"                  -> "nb_w14_ke_query_unb_int_time"
+//   "KeQueryUnbiasedInterruptTimePrecise"           -> "nb_w14_ke_query_int_time_precise"
+//   "KeReadStateMutant"                             -> "nb_w14_ke_read_disp_state"
+//   "KeReadStateMutex"                              -> "nb_w14_ke_read_disp_state"
+//   "KeReadStateQueue"                              -> "nb_w14_ke_read_disp_state"
+//   "KeReadStateSemaphore"                          -> "nb_w14_ke_read_disp_state"
+//   "KeReadStateTimer"                              -> "nb_w14_ke_read_state_timer"
+//   "KeReleaseMutant"                               -> "nb_w14_ke_release_mutant"
+//   "KeReleaseMutex"                                -> "nb_w14_ke_release_mutex"
+//   "KeReleaseSemaphore"                            -> "nb_w14_ke_release_semaphore"
+//   "KeReleaseSpinLockForDpc"                       -> "nb_w14_u64_store_zero"
+//   "KeReleaseSpinLockFromDpcLevel"                 -> "nb_w14_u64_store_zero"
+//   "KeRemoveQueue"                                 -> "nb_w14_ke_remove_queue"
+//   "KeRemoveQueueDpc"                              -> "nb_w14_ke_remove_queue_dpc"
+//   "KeRundownQueue"                                -> "nb_w14_ke_rundown_queue"
+//   "KeSetCoalescableTimer"                         -> "nb_w14_ke_set_coalescable_timer"
+//   "KeSetImportanceDpc"                            -> "nb_w14_ke_set_importance_dpc"
+//   "KeSetTargetProcessorDpc"                       -> "nb_w14_ke_set_target_proc_dpc"
+//   "KeSetTimer"                                    -> "nb_w14_ke_set_timer"
+//   "KeSetTimerEx"                                  -> "nb_w14_ke_set_timer_ex"
+//   "RtlAnsiStringToUnicodeString"                  -> "nb_w14_rtl_ansi_to_unicode"
+//   "RtlUnicodeStringToAnsiString"                  -> "nb_w14_rtl_unicode_to_ansi"
+// [wave3: 25]
+//   "EtwActivityIdControl"                          -> "nb_w14_etw_activity_id_ctrl"
+//   "EtwRegister"                                   -> "nb_w14_etw_register"
+//   "EtwSetInformation"                             -> "nb_w14_etw_set_info"
+//   "EtwUnregister"                                 -> "nb_w14_etw_unregister"
+//   "EtwWrite"                                      -> "nb_w14_etw_write"
+//   "EtwWriteTransfer"                              -> "nb_w14_etw_write_transfer"
+//   "IoAllocateErrorLogEntry"                       -> "nb_w14_io_alloc_err_log"
+//   "IoAttachDeviceToDeviceStack"                   -> "nb_w14_io_attach_dev_stack"
+//   "IoCreateSymbolicLink"                          -> "nb_w14_io_create_symlink"
+//   "IoWriteErrorLogEntry"                          -> "nb_w14_io_write_err_log"
+//   "KeAcquireSpinLockAtDpcLevel"                   -> "nb_w14_u64_spin_lock"
+//   "KeFlushQueuedDpcs"                             -> "nb_w14_ke_flush_queued_dpcs"
+//   "MmMapLockedPagesSpecifyCache"                  -> "nb_w14_mm_map_locked_pages"
+//   "ObfDereferenceObject"                          -> "nb_w14_obf_deref_object"
+//   "PoRegisterPowerSettingCallback"                -> "nb_w14_po_reg_power_cb"
+//   "PoUnregisterPowerSettingCallback"              -> "nb_w14_po_unreg_power_cb"
+//   "RtlAssert"                                     -> "nb_w14_rtl_assert"
+//   "RtlCheckRegistryKey"                           -> "nb_w14_rtl_check_reg_key"
+//   "RtlDeleteRegistryValue"                        -> "nb_w14_rtl_delete_reg_val"
+//   "RtlFindLeastSignificantBit"                    -> "nb_w14_rtl_find_lsb"
+//   "RtlFindMostSignificantBit"                     -> "nb_w14_rtl_find_msb"
+//   "RtlQueryRegistryValues"                        -> "nb_w14_rtl_query_reg_vals"
+//   "RtlWriteRegistryValue"                         -> "nb_w14_rtl_write_reg_val"
+//   "_purecall"                                     -> "nb_w14_purecall"
+//   "_vsnwprintf"                                   -> rt_varargs.c (va_list)
+// [wave4: 60]
+//   "ExAcquireRundownProtection"                    -> "nb_w14_ex_acq_rundown"
+//   "ExAllocateTimer"                               -> "nb_w14_ex_alloc_timer"
+//   "ExDeleteTimer"                                 -> "nb_w14_ex_del_timer"
+//   "ExInitializeRundownProtection"                 -> "nb_w14_u64_store_zero"
+//   "ExReleaseRundownProtection"                    -> "nb_w14_ex_rel_rundown"
+//   "ExSetTimer"                                    -> "nb_w14_ex_set_timer"
+//   "ExWaitForRundownProtectionRelease"             -> "nb_w14_ex_wait_rundown_rel"
+//   "IoAcquireRemoveLockEx"                         -> "nb_w14_io_acq_remove_lock_ex"
+//   "IoAllocateIrp"                                 -> "nb_w14_io_alloc_irp"
+//   "IoAllocateMdl"                                 -> "nb_w14_io_alloc_mdl"
+//   "IoAllocateWorkItem"                            -> "nb_w14_io_alloc_work_item"
+//   "IoBuildPartialMdl"                             -> "nb_w14_io_build_partial_mdl"
+//   "IoCancelIrp"                                   -> "nb_w14_io_cancel_irp"
+//   "IoDeleteSymbolicLink"                          -> "nb_w14_io_delete_symlink"
+//   "IoDetachDevice"                                -> "nb_w14_io_detach_device"
+//   "IoFreeIrp"                                     -> "nb_w14_io_free_irp"
+//   "IoFreeMdl"                                     -> "nb_w14_io_free_mdl"
+//   "IoFreeWorkItem"                                -> "nb_w14_io_free_work_item"
+//   "IoGetAttachedDeviceReference"                  -> "nb_w14_io_get_attached_dev_ref"
+//   "IoGetCurrentProcess"                           -> "nb_w14_get_current_process"
+//   "IoGetRelatedDeviceObject"                      -> "nb_w14_io_get_related_dev_obj"
+//   "IoInitializeRemoveLockEx"                      -> "nb_w14_io_init_remove_lock_ex"
+//   "IoQueueWorkItem"                               -> "nb_w14_io_queue_work_item"
+//   "IoQueueWorkItemEx"                             -> "nb_w14_io_queue_work_item_ex"
+//   "IoReleaseRemoveLockAndWaitEx"                  -> "nb_w14_io_rel_remove_lock_wait"
+//   "IoReleaseRemoveLockEx"                         -> "nb_w14_io_rel_remove_lock_ex"
+//   "KeAcquireInStackQueuedSpinLock"                -> "nb_w14_ke_acq_queued_spin"
+//   "KeDelayExecutionThread"                        -> "nb_w14_ke_delay_exec_thread"
+//   "KeQueryPerformanceCounter"                     -> "nb_w14_ke_query_perf_counter"
+//   "KeReleaseInStackQueuedSpinLock"                -> "nb_w14_ke_rel_queued_spin"
+//   "KeWaitForMultipleObjects"                      -> "nb_w14_ke_wait_multiple"
+//   "MmBuildMdlForNonPagedPool"                     -> "nb_w14_mm_build_mdl_np"
+//   "MmProbeAndLockPages"                           -> "nb_w14_mm_probe_and_lock_pages"
+//   "MmUnlockPages"                                 -> "nb_w14_mm_unlock_pages"
+//   "MmUnmapLockedPages"                            -> "nb_w14_mm_unmap_locked_pages"
+//   "ObOpenObjectByPointer"                         -> "nb_w14_ob_open_obj_by_ptr"
+//   "ObReferenceObjectByHandle"                     -> "nb_w14_ob_ref_obj_by_handle"
+//   "ObfReferenceObject"                            -> "nb_w14_obf_ref_object"
+//   "PoCallDriver"                                  -> "nb_w14_po_call_driver"
+//   "PoSetPowerState"                               -> "nb_w14_po_set_power_state"
+//   "PoStartNextPowerIrp"                           -> "nb_w14_noop"
+//   "PsCreateSystemThread"                          -> "nb_w14_ps_create_sys_thread"
+//   "PsGetCurrentProcess"                           -> "nb_w14_get_current_process"
+//   "PsTerminateSystemThread"                       -> "nb_w14_ps_term_sys_thread"
+//   "RtlArmFeatureUsageProviderFlushNotification"   -> "nb_w14_noop"
+//   "RtlFreeAnsiString"                             -> "nb_w14_rtl_free_ansi_string"
+//   "RtlFreeUnicodeString"                          -> "nb_w14_rtl_free_unicode_string"
+//   "RtlGetDaclSecurityDescriptor"                  -> "nb_w14_rtl_get_dacl_sd"
+//   "RtlLengthSecurityDescriptor"                   -> "nb_w14_rtl_length_sd"
+//   "RtlNotifyFeatureUsage"                         -> "nb_w14_rtl_notify_feat_usage"
+//   "RtlQueryFeatureConfiguration"                  -> "nb_w14_rtl_query_feat_cfg"
+//   "RtlQueryFeatureConfigurationChangeStamp"       -> "nb_w14_rtl_query_feat_stamp"
+//   "RtlRecordFeatureUsage"                         -> "nb_w14_rtl_record_feat_usage"
+//   "RtlRegisterFeatureConfigurationChangeNotification" -> "nb_w14_rtl_reg_feat_notif"
+//   "RtlRegisterFeatureUsageProvider"               -> "nb_w14_rtl_reg_feat_provider"
+//   "RtlStringFromGUID"                             -> "nb_w14_rtl_string_from_guid"
+//   "RtlUnregisterFeatureConfigurationChangeNotification" -> "nb_w14_noop"
+//   "RtlUnregisterFeatureUsageProvider"             -> "nb_w14_noop"
+//   "SeCaptureSubjectContext"                       -> "nb_w14_se_capture_subj_ctx"
+//   "SeReleaseSubjectContext"                       -> "nb_w14_se_release_subj_ctx"
+
+namespace north_boot
+
+// ---------- Extern assembly services (exact frozen contract) ----------
+
+priv extern service W14Bss {
+    fn core_w14_ptr() -> u64 = "hal_bss_core_w14_ptr";
+}
+
+priv extern service W14Atm {
+    fn fence() = "hal_atm_fence";
+    fn load_8(addr: u64) -> u8 = "hal_atm_load_8";
+    fn load_32(addr: u64) -> u32 = "hal_atm_load_32";
+    fn load_64(addr: u64) -> u64 = "hal_atm_load_64";
+    fn store_8(addr: u64, val: u8) = "hal_atm_store_8";
+    fn store_32(addr: u64, val: u32) = "hal_atm_store_32";
+    fn store_64(addr: u64, val: u64) = "hal_atm_store_64";
+    fn xchg_32(addr: u64, val: u32) -> u32 = "hal_atm_xchg_32";
+    fn xchg_64(addr: u64, val: u64) -> u64 = "hal_atm_xchg_64";
+    fn cas_32(addr: u64, expected: u32, desired: u32) -> u32 = "hal_atm_cas_32";
+    fn cas_64(addr: u64, expected: u64, desired: u64) -> u64 = "hal_atm_cas_64";
+    fn add_32(addr: u64, val: u32) -> u32 = "hal_atm_add_32";
+    fn add_64(addr: u64, val: u64) -> u64 = "hal_atm_add_64";
+    fn sub_32(addr: u64, val: u32) -> u32 = "hal_atm_sub_32";
+    fn sub_64(addr: u64, val: u64) -> u64 = "hal_atm_sub_64";
+    fn or_32(addr: u64, val: u32) -> u32 = "hal_atm_or_32";
+}
+
+priv extern service W14Call {
+    fn c0(fn_ptr: u64) -> u64 = "hal_call0";
+    fn c1(fn_ptr: u64, a0: u64) -> u64 = "hal_call1";
+    fn c2(fn_ptr: u64, a0: u64, a1: u64) -> u64 = "hal_call2";
+    fn c3(fn_ptr: u64, a0: u64, a1: u64, a2: u64) -> u64 = "hal_call3";
+    fn c4(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 = "hal_call4";
+    fn c5(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 = "hal_call5";
+    fn c6(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 = "hal_call6";
+    fn csq_cancel_addr() -> u64 = "hal_w14_csq_cancel_addr";
+}
+
+// ---------- NTSTATUS & shared constants ----------
+
+priv const W14_STATUS_SUCCESS: u32 = 0x00000000u32
+priv const W14_STATUS_TIMEOUT: u32 = 0x00000102u32
+priv const W14_STATUS_PENDING: u32 = 0x00000103u32
+priv const W14_STATUS_BUFFER_OVERFLOW: u32 = 0x80000005u32
+priv const W14_STATUS_INVALID_HANDLE: u32 = 0xC0000008u32
+priv const W14_STATUS_INVALID_PARAMETER: u32 = 0xC000000Du32
+priv const W14_STATUS_INVALID_DEVICE_REQUEST: u32 = 0xC0000010u32
+priv const W14_STATUS_NO_MEMORY: u32 = 0xC0000017u32
+priv const W14_STATUS_BUFFER_TOO_SMALL: u32 = 0xC0000023u32
+priv const W14_STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xC0000034u32
+priv const W14_STATUS_OBJECT_NAME_COLLISION: u32 = 0xC0000035u32
+priv const W14_STATUS_MUTANT_NOT_OWNED: u32 = 0xC0000046u32
+priv const W14_STATUS_DELETE_PENDING: u32 = 0xC0000056u32
+priv const W14_STATUS_INSUFFICIENT_RESOURCES: u32 = 0xC000009Au32
+priv const W14_STATUS_VARIABLE_NOT_FOUND: u32 = 0xC0000100u32
+priv const W14_STATUS_NOT_FOUND: u32 = 0xC0000225u32
+
+priv const W14_EINVAL: i32 = 22i32
+priv const W14_ERANGE: i32 = 34i32
+
+// ---------- .bss slab offsets (hal_bss_core_w14_ptr()) ----------
+
+priv const NCD_POOL_BASE: u64 = 0x00000u64
+priv const NCD_POOL_CAP: u64 = 0x10000u64
+priv const NCD_POOL_POS: u64 = 0x10000u64
+priv const NCD_IRP_RR: u64 = 0x10008u64
+priv const NCD_FS_COUNT: u64 = 0x1000Cu64
+priv const NCD_IRQL: u64 = 0x10010u64
+priv const NCD_IRQL_SCRATCH: u64 = 0x10011u64
+priv const NCD_CRIT_DEPTH: u64 = 0x10014u64
+priv const NCD_FS_DEVS: u64 = 0x10020u64
+priv const NCD_MAX_FS_DEVS: u32 = 32u32
+priv const NCD_STARTIO_ATTRS: u64 = 0x10120u64
+priv const NCD_MAX_STARTIO: u32 = 32u32
+priv const NCD_IRP_SLOTS_BASE: u64 = 0x10320u64
+priv const NCD_IRP_SLOT_STRIDE: u64 = 0x1130u64
+priv const NCD_IRP_SLOTS: u32 = 16u32
+priv const NCD_IRP_SYSBUF_OFF: u64 = 0x118u64
+priv const NCD_IRP_SYSBUF_SIZE: u64 = 4096u64
+priv const NCD_IRP_IN_USE_OFF: u64 = 0x1118u64
+priv const NCD_POOL_MAGIC: u32 = 0x4E434450u32
+
+priv const W1_DBG_SINK: u64 = 0x21700u64
+priv const W1_BUGCHECK_HOOK: u64 = 0x21708u64
+priv const W1_BP_HOOK: u64 = 0x21710u64
+priv const W1_POOL_FREE_HOOK: u64 = 0x21718u64
+priv const W1_DEV_LOOKUP: u64 = 0x21720u64
+priv const W1_UEFI_GET_VAR: u64 = 0x21728u64
+priv const W1_BC_ACTIVE: u64 = 0x21730u64
+priv const W1_BC_CODE: u64 = 0x21734u64
+priv const W1_BC_P1: u64 = 0x21738u64
+priv const W1_BC_P2: u64 = 0x21740u64
+priv const W1_BC_P3: u64 = 0x21748u64
+priv const W1_BC_P4: u64 = 0x21750u64
+priv const W1_BC_COUNT: u64 = 0x21758u64
+priv const W1_BP_HITS: u64 = 0x21760u64
+priv const W1_POOL_FREES: u64 = 0x21768u64
+priv const W1_FIXED_WAKE_SRCS: u64 = 0x21770u64
+priv const W1_PREV_MODE: u64 = 0x21774u64
+priv const W1_STALL_SINK: u64 = 0x21778u64
+priv const W1_TZ_BIAS: u64 = 0x21780u64
+priv const W1_LAST_DBG_LEN: u64 = 0x21788u64
+priv const W1_REINIT_COUNT: u64 = 0x21790u64
+priv const W1_LAST_DBG: u64 = 0x217A0u64
+priv const W1_DBG_RING_SIZE: u64 = 512u64
+priv const W1_WMI_REGS: u64 = 0x219A0u64
+priv const W1_MAX_WMI_REGS: u32 = 32u32
+priv const W1_REINIT: u64 = 0x21BA0u64
+priv const W1_MAX_REINIT: u32 = 16u32
+priv const W1_IO_MAPS: u64 = 0x21DA0u64
+priv const W1_MAX_IO_MAPS: u32 = 64u32
+priv const W1_EP_SCRATCH: u64 = 0x223A0u64
+
+priv const W2_POOL_BASE: u64 = 0x22400u64
+priv const W2_POOL_CAP: u64 = 32768u64
+priv const W2_POOL_POS: u64 = 0x2A400u64
+priv const W2_POOL_ALLOC_HOOK: u64 = 0x2A408u64
+priv const W2_POOL_FREE_HOOK: u64 = 0x2A410u64
+priv const W2_SYS_TIME_HOOK: u64 = 0x2A418u64
+priv const W2_INT_TIME_HOOK: u64 = 0x2A420u64
+priv const W2_TICK_OFF: u64 = 0x2A428u64
+priv const W2_DPC_QUEUED: u64 = 0x2A430u64
+priv const W2_BUGCHECK_CODE: u64 = 0x2A438u64
+priv const W2_CUR_TID: u64 = 0x2A440u64
+priv const W2_POOL_MAGIC: u32 = 0x5732504Cu32
+priv const W2_POOL_FREED: u32 = 0xDEAD504Cu32
+
+priv const W3_ETW_SINK: u64 = 0x2A500u64
+priv const W3_ASSERT_HOOK: u64 = 0x2A508u64
+priv const W3_PURECALL_HOOK: u64 = 0x2A510u64
+priv const W3_DPC_FLUSH_HOOK: u64 = 0x2A518u64
+priv const W3_OBJ_DEREF_HOOK: u64 = 0x2A520u64
+priv const W3_ETW_SEQ: u64 = 0x2A530u64
+priv const W3_RNG_OFF: u64 = 0x2A538u64
+priv const W3_ERR_LOG_COUNT: u64 = 0x2A540u64
+priv const W3_DPC_FLUSHES: u64 = 0x2A548u64
+priv const W3_PURECALLS: u64 = 0x2A550u64
+priv const W3_ASSERTS: u64 = 0x2A558u64
+priv const W3_DEREFS: u64 = 0x2A560u64
+priv const W3_ACTIVITY_ID: u64 = 0x2A570u64
+priv const W3_ETW_BASE: u64 = 0x2A580u64
+priv const W3_ETW_MAX: u32 = 64u32
+priv const W3_REG_BASE: u64 = 0x2B580u64
+priv const W3_REG_STRIDE: u64 = 0x290u64
+priv const W3_REG_MAX: u32 = 32u32
+priv const W3_REG_MAX_PATH: u64 = 128u64
+priv const W3_REG_MAX_NAME: u64 = 64u64
+priv const W3_REG_MAX_DATA: u32 = 256u32
+priv const W3_SYMLINK_BASE: u64 = 0x30780u64
+priv const W3_SYMLINK_STRIDE: u64 = 0x208u64
+priv const W3_SYMLINK_MAX: u32 = 32u32
+priv const W3_SYMLINK_MAX_CHARS: u64 = 128u64
+priv const W3_POWER_CB_BASE: u64 = 0x34880u64
+priv const W3_POWER_CB_STRIDE: u64 = 40u64
+priv const W3_POWER_CB_MAX: u32 = 32u32
+priv const W3_ERR_LOG_BASE: u64 = 0x34D80u64
+priv const W3_ERR_LOG_STRIDE: u64 = 256u64
+priv const W3_ERR_LOG_MAX: u32 = 16u32
+priv const W3_ERR_LOG_MAX_SIZE: u8 = 240u8
+priv const W3_ETW_HANDLE_BASE: u64 = 0x4554570000000001u64
+
+priv const W4_POOL_BASE: u64 = 0x35E00u64
+priv const W4_POOL_CAP: u64 = 32768u64
+priv const W4_POOL_POS: u64 = 0x3DE00u64
+priv const W4_ALLOC_HOOK: u64 = 0x3DE08u64
+priv const W4_FREE_HOOK: u64 = 0x3DE10u64
+priv const W4_PERF_OFF: u64 = 0x3DE18u64
+priv const W4_FEAT_STAMP_OFF: u64 = 0x3DE20u64
+priv const W4_FEAT_USAGE: u64 = 0x3DE28u64
+priv const W4_FEAT_NOTIF_OFF: u64 = 0x3DE30u64
+priv const W4_FEAT_PROV: u64 = 0x3DE38u64
+priv const W4_DELETED_SYMLINKS: u64 = 0x3DE40u64
+priv const W4_THREAD_OFF: u64 = 0x3DE48u64
+priv const W4_OB_HANDLE_OFF: u64 = 0x3DE50u64
+priv const W4_OB_SLOT_SEQ: u64 = 0x3DE58u64
+priv const W4_OB_HANDLES: u64 = 0x3DE60u64
+priv const W4_SYSTEM_PROCESS: u64 = 0x3E260u64
+priv const W4_POOL_MAGIC: u32 = 0x5734504Cu32
+priv const W4_POOL_FREED: u32 = 0xDEAD5734u32
+
+// ---------- WDK x64 field offsets ----------
+
+priv const DRV_OFF_START_IO: u64 = 0x60u64
+priv const DRV_OFF_MAJOR_FN: u64 = 0x70u64
+
+priv const DEV_OFF_REF_COUNT: u64 = 0x04u64
+priv const DEV_OFF_DRIVER_OBJ: u64 = 0x08u64
+priv const DEV_OFF_ATTACHED_DEV: u64 = 0x18u64
+priv const DEV_OFF_CURRENT_IRP: u64 = 0x20u64
+priv const DEV_OFF_STACK_SIZE: u64 = 0x4Cu64
+priv const DEV_OFF_DEVICE_QUEUE: u64 = 0x68u64
+
+priv const IRP_SIZE_BYTES: u64 = 0xD0u64
+priv const IRP_OFF_TYPE: u64 = 0x00u64
+priv const IRP_OFF_SIZE: u64 = 0x02u64
+priv const IRP_OFF_MDL: u64 = 0x08u64
+priv const IRP_OFF_ASSOC_SYS_BUF: u64 = 0x18u64
+priv const IRP_OFF_IO_STATUS: u64 = 0x30u64
+priv const IRP_OFF_STACK_COUNT: u64 = 0x42u64
+priv const IRP_OFF_CURRENT_LOC: u64 = 0x43u64
+priv const IRP_OFF_CANCEL: u64 = 0x44u64
+priv const IRP_OFF_CANCEL_IRQL: u64 = 0x45u64
+priv const IRP_OFF_USER_IOSB: u64 = 0x48u64
+priv const IRP_OFF_USER_EVENT: u64 = 0x50u64
+priv const IRP_OFF_CANCEL_ROUTINE: u64 = 0x68u64
+priv const IRP_OFF_USER_BUFFER: u64 = 0x70u64
+priv const IRP_OFF_TAIL_DEV_Q_ENTRY: u64 = 0x78u64
+priv const IRP_OFF_TAIL_DRV_CTX_3: u64 = 0x90u64
+priv const IRP_OFF_TAIL_CUR_SL: u64 = 0xB8u64
+
+priv const W4_IRP_SIZE_BASE: u64 = 88u64
+priv const W4_IRP_OFF_IO_STATUS: u64 = 40u64
+priv const W4_IRP_OFF_CANCEL: u64 = 76u64
+priv const W4_IRP_OFF_CANCEL_ROUTINE: u64 = 80u64
+
+priv const SL_SIZE_BYTES: u64 = 0x48u64
+priv const SL_OFF_MAJOR_FN: u64 = 0x00u64
+priv const SL_OFF_PARAM_0: u64 = 0x08u64
+priv const SL_OFF_PARAM_1: u64 = 0x10u64
+priv const SL_OFF_PARAM_2: u64 = 0x18u64
+priv const SL_OFF_PARAM_3: u64 = 0x20u64
+priv const SL_OFF_DEVICE_OBJ: u64 = 0x28u64
+
+priv const MDL_MAPPED_TO_SYSTEM_VA: u16 = 0x0001u16
+priv const MDL_PAGES_LOCKED: u16 = 0x0002u16
+priv const MDL_SOURCE_NONPAGED: u16 = 0x0004u16
+priv const MDL_PARTIAL: u16 = 0x0010u16
+
+priv const TARGET_NTDDI: u32 = 0x0A000010u32
+priv const TICKS_PER_MS: i64 = 10000i64
+priv const TICKS_PER_SEC: i64 = 10000000i64
+priv const TICKS_PER_DAY: i64 = 864000000000i64
+priv const EPOCH_1601_TO_1970_DAYS: i64 = 134774i64
+
+// ---------- Low-level memory, list, lock, string & calendar helpers ----------
+
+@overflow(wrap)
+priv fn rd_u8(addr: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd_u16(addr: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd_u32(addr: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd_u64(addr: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd_i8(addr: u64) -> i8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i8> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd_i16(addr: u64) -> i16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i16> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd_i32(addr: u64) -> i32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd_i64(addr: u64) -> i64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i64> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn wr_u8(addr: u64, val: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr_u16(addr: u64, val: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr_u32(addr: u64, val: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr_u64(addr: u64, val: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr_i8(addr: u64, val: i8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i8> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr_i16(addr: u64, val: i16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i16> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr_i32(addr: u64, val: i32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i32> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr_i64(addr: u64, val: i64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i64> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn zero_bytes(dst: u64, n: u64) needs { std.Unsafe } {
+    let d = dst
+    let rem = n
+    while rem >= 8u64 {
+        wr_u64(d, 0u64)
+        d = d + 8u64
+        rem = rem - 8u64
+    }
+    while rem != 0u64 {
+        wr_u8(d, 0u8)
+        d = d + 1u64
+        rem = rem - 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn copy_bytes(dst: u64, src: u64, n: u64) needs { std.Unsafe } {
+    let d = dst
+    let s = src
+    let rem = n
+    while rem >= 8u64 {
+        wr_u64(d, rd_u64(s))
+        d = d + 8u64
+        s = s + 8u64
+        rem = rem - 8u64
+    }
+    while rem != 0u64 {
+        wr_u8(d, rd_u8(s))
+        d = d + 1u64
+        s = s + 1u64
+        rem = rem - 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn list_init(h: u64) needs { std.Unsafe } {
+    wr_u64(h, h)
+    wr_u64(h + 8u64, h)
+}
+
+@overflow(wrap)
+priv fn list_empty(h: u64) -> bool needs { std.Unsafe } {
+    rd_u64(h) == h
+}
+
+@overflow(wrap)
+priv fn list_insert_tail(h: u64, e: u64) needs { std.Unsafe } {
+    let b = rd_u64(h + 8u64)
+    wr_u64(e, h)
+    wr_u64(e + 8u64, b)
+    wr_u64(b, e)
+    wr_u64(h + 8u64, e)
+}
+
+@overflow(wrap)
+priv fn list_insert_head(h: u64, e: u64) needs { std.Unsafe } {
+    let f = rd_u64(h)
+    wr_u64(e, f)
+    wr_u64(e + 8u64, h)
+    wr_u64(f + 8u64, e)
+    wr_u64(h, e)
+}
+
+@overflow(wrap)
+priv fn list_remove_head(h: u64) -> u64 needs { std.Unsafe } {
+    let f = rd_u64(h)
+    if f == h { return 0u64 }
+    let next = rd_u64(f)
+    wr_u64(h, next)
+    wr_u64(next + 8u64, h)
+    wr_u64(f, f)
+    wr_u64(f + 8u64, f)
+    f
+}
+
+priv fn spin_acquire_64(lock: u64) needs { W14Atm } {
+    while W14Atm.xchg_64(lock, 1u64) != 0u64 {}
+}
+
+priv fn spin_acquire_32(lock: u64) needs { W14Atm } {
+    while W14Atm.xchg_32(lock, 1u32) != 0u32 {}
+}
+
+@overflow(wrap)
+priv fn rw_acquire_shared_64(pl: u64) needs { W14Atm } {
+    loop {
+        let cur = W14Atm.load_64(pl)
+        if (cur & 1u64) == 0u64 {
+            if W14Atm.cas_64(pl, cur, cur + 2u64) == cur {
+                return
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn rw_acquire_shared_32(sl: u64) needs { W14Atm } {
+    loop {
+        let cur = W14Atm.load_32(sl)
+        if (cur & 1u32) == 0u32 {
+            if W14Atm.cas_32(sl, cur, cur + 2u32) == cur {
+                return
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn towlower_u16(ch: u16) -> u16 {
+    if ch >= 65u16 && ch <= 90u16 {
+        return ch + 32u16
+    }
+    ch
+}
+
+@overflow(wrap)
+priv fn wcslen(s: u64) -> u64 needs { std.Unsafe } {
+    if s == 0u64 { return 0u64 }
+    let n = 0u64
+    while rd_u16(s + n * 2u64) != 0u16 {
+        n = n + 1u64
+    }
+    n
+}
+
+@overflow(wrap)
+priv fn copy_wstr(dst: u64, dst_cap: u64, src: u64, src_len: u64) needs { std.Unsafe } {
+    if dst_cap == 0u64 { return }
+    let limit = dst_cap - 1u64
+    let n = if src_len < limit { src_len } else { limit }
+    let i = 0u64
+    while i < n {
+        let ch = if src != 0u64 { rd_u16(src + i * 2u64) } else { 0u16 }
+        wr_u16(dst + i * 2u64, ch)
+        i = i + 1u64
+    }
+    wr_u16(dst + n * 2u64, 0u16)
+}
+
+@overflow(wrap)
+priv fn wstr_eq_ci_ptr_len(stored: u64, buf: u64, len: u64) -> bool needs { std.Unsafe } {
+    if buf == 0u64 { return false }
+    let i = 0u64
+    while i < len {
+        let a = rd_u16(stored + i * 2u64)
+        let b = rd_u16(buf + i * 2u64)
+        if a == 0u16 || towlower_u16(a) != towlower_u16(b) {
+            return false
+        }
+        i = i + 1u64
+    }
+    rd_u16(stored + len * 2u64) == 0u16
+}
+
+@overflow(wrap)
+priv fn wstr_eq_ci(a: u64, b: u64) -> bool needs { std.Unsafe } {
+    if a == 0u64 || b == 0u64 { return a == b }
+    let i = 0u64
+    loop {
+        let ca = rd_u16(a + i * 2u64)
+        let cb = rd_u16(b + i * 2u64)
+        if ca == 0u16 || cb == 0u16 {
+            return ca == 0u16 && cb == 0u16
+        }
+        if towlower_u16(ca) != towlower_u16(cb) {
+            return false
+        }
+        i = i + 1u64
+    }
+}
+
+priv fn hex_val(ch: u16) -> i32 {
+    if ch >= 48u16 && ch <= 57u16 { return (ch - 48u16).to_i32() }
+    if ch >= 97u16 && ch <= 102u16 { return (ch - 87u16).to_i32() }
+    if ch >= 65u16 && ch <= 70u16 { return (ch - 55u16).to_i32() }
+    -1i32
+}
+
+@overflow(wrap)
+priv fn parse_hex_u8(addr: u64, out_ptr: u64) -> bool needs { std.Unsafe } {
+    let hi = hex_val(rd_u16(addr))
+    let lo = hex_val(rd_u16(addr + 2u64))
+    if hi < 0i32 || lo < 0i32 { return false }
+    wr_u8(out_ptr, ((hi << 4) | lo).to_u8())
+    true
+}
+
+priv fn hex_digit_upper(n: u8) -> u16 {
+    let v = n & 0xFu8
+    if v < 10u8 { (48u16 + v.to_u16()) } else { (55u16 + v.to_u16()) }
+}
+
+@overflow(wrap)
+priv fn write_hex_byte_u16(out: u64, b: u8) needs { std.Unsafe } {
+    wr_u16(out, hex_digit_upper(b >> 4))
+    wr_u16(out + 2u64, hex_digit_upper(b))
+}
+
+priv fn is_leap_year(y: i64) -> bool {
+    ((y % 4i64) == 0i64 && (y % 100i64) != 0i64) || (y % 400i64) == 0i64
+}
+
+priv fn days_in_month(y: i64, m: i64) -> i64 {
+    if m == 2i64 {
+        return if is_leap_year(y) { 29i64 } else { 28i64 }
+    }
+    if m == 4i64 || m == 6i64 || m == 9i64 || m == 11i64 { return 30i64 }
+    if m >= 1i64 && m <= 12i64 { return 31i64 }
+    0i64
+}
+
+@overflow(wrap)
+priv fn days_from_civil(year: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2i64 { year - 1i64 } else { year }
+    let era = (if y >= 0i64 { y } else { y - 399i64 }) / 400i64
+    let yoe = y - era * 400i64
+    let mp = if m > 2i64 { m - 3i64 } else { m + 9i64 }
+    let doy = (153i64 * mp + 2i64) / 5i64 + d - 1i64
+    let doe = yoe * 365i64 + yoe / 4i64 - yoe / 100i64 + doy
+    era * 146097i64 + doe - 719468i64
+}
+
+@overflow(wrap)
+priv fn civil_from_days(z_in: i64) -> (i64, i64, i64) {
+    let z = z_in + 719468i64
+    let era = (if z >= 0i64 { z } else { z - 146096i64 }) / 146097i64
+    let doe = z - era * 146097i64
+    let yoe = (doe - doe / 1460i64 + doe / 36524i64 - doe / 146096i64) / 365i64
+    let y = yoe + era * 400i64
+    let doy = doe - (365i64 * yoe + yoe / 4i64 - yoe / 100i64)
+    let mp = (5i64 * doy + 2i64) / 153i64
+    let d = doy - (153i64 * mp + 2i64) / 5i64 + 1i64
+    let m = if mp < 10i64 { mp + 3i64 } else { mp - 9i64 }
+    if m <= 2i64 { y = y + 1i64 }
+    (y, m, d)
+}
+
+@overflow(wrap)
+priv fn w3_splitmix64(base: u64) -> u64 needs { W14Atm } {
+    let step = 0x9E3779B97F4A7C15u64
+    let old = W14Atm.add_64(base + W3_RNG_OFF, step)
+    let z = old + step + step
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9u64
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBu64
+    z ^ (z >> 31)
+}
+
+@overflow(wrap)
+priv fn w3_gen_guid(base: u64, out: u64) needs { std.Unsafe, W14Atm } {
+    let a = w3_splitmix64(base)
+    let b = w3_splitmix64(base)
+    wr_u64(out, a)
+    wr_u64(out + 8u64, b)
+    let b7 = rd_u8(out + 7u64)
+    let b8 = rd_u8(out + 8u64)
+    wr_u8(out + 7u64, (b7 & 0x0Fu8) | 0x40u8)
+    wr_u8(out + 8u64, (b8 & 0x3Fu8) | 0x80u8)
+}
+
+// =========================================================================
+// Section 1: Core WDM drivers (wdm_core_drivers.c — 19 exports)
+// =========================================================================
+
+@overflow(wrap)
+priv fn ncd_alloc_irp_slot(base: u64) -> u64 needs { std.Unsafe } {
+    let rr = rd_u32(base + NCD_IRP_RR)
+    let i = 0u32
+    while i < NCD_IRP_SLOTS {
+        let idx = (rr + i) & (NCD_IRP_SLOTS - 1u32)
+        let slot = base + NCD_IRP_SLOTS_BASE + idx.to_u64() * NCD_IRP_SLOT_STRIDE
+        if rd_u8(slot + NCD_IRP_IN_USE_OFF) == 0u8 {
+            wr_u32(base + NCD_IRP_RR, (idx + 1u32) & (NCD_IRP_SLOTS - 1u32))
+            zero_bytes(slot, IRP_SIZE_BYTES + SL_SIZE_BYTES)
+            wr_u8(slot + NCD_IRP_IN_USE_OFF, 1u8)
+            return slot
+        }
+        i = i + 1u32
+    }
+    let slot = base + NCD_IRP_SLOTS_BASE + rr.to_u64() * NCD_IRP_SLOT_STRIDE
+    wr_u32(base + NCD_IRP_RR, (rr + 1u32) & (NCD_IRP_SLOTS - 1u32))
+    zero_bytes(slot, IRP_SIZE_BYTES + SL_SIZE_BYTES)
+    wr_u8(slot + NCD_IRP_IN_USE_OFF, 1u8)
+    slot
+}
+
+@overflow(wrap)
+priv fn ncd_init_list_if_empty(q: u64) needs { std.Unsafe } {
+    let head = q + 8u64
+    if rd_u64(head) == 0u64 || rd_u64(head + 8u64) == 0u64 {
+        list_init(head)
+    }
+}
+
+@overflow(wrap)
+priv fn ncd_find_or_alloc_startio(base: u64, dev: u64, create: bool) -> u64 needs { std.Unsafe } {
+    let free_slot = 0u64
+    let i = 0u32
+    while i < NCD_MAX_STARTIO {
+        let a = base + NCD_STARTIO_ATTRS + i.to_u64() * 16u64
+        let cur = rd_u64(a)
+        if cur == dev { return a }
+        if free_slot == 0u64 && cur == 0u64 {
+            free_slot = a
+        }
+        i = i + 1u32
+    }
+    if create && free_slot != 0u64 {
+        wr_u64(free_slot, dev)
+        wr_u8(free_slot + 8u64, 0u8)
+        wr_u8(free_slot + 9u64, 0u8)
+        wr_u8(free_slot + 10u64, 0u8)
+        return free_slot
+    }
+    0u64
+}
+
+@overflow(wrap)
+priv fn ncd_kf_raise_irql(base: u64, new_irql: u8) -> u8 needs { W14Atm } {
+    let p = base + NCD_IRQL
+    let old = W14Atm.load_8(p)
+    if new_irql > old {
+        W14Atm.store_8(p, new_irql)
+        W14Atm.fence()
+    }
+    old
+}
+
+@overflow(wrap)
+priv fn ncd_ke_lower_irql(base: u64, new_irql: u8) needs { W14Atm } {
+    W14Atm.store_8(base + NCD_IRQL, new_irql)
+}
+
+@overflow(wrap)
+priv fn ncd_remove_dev_queue(q: u64) -> u64 needs { std.Unsafe } {
+    if q == 0u64 { return 0u64 }
+    ncd_init_list_if_empty(q)
+    let head = q + 8u64
+    let node = list_remove_head(head)
+    if node == 0u64 {
+        wr_u8(q + 0x20u64, 0u8)
+        return 0u64
+    }
+    wr_u8(node + 0x14u64, 0u8)
+    node
+}
+
+@overflow(wrap)
+priv fn ncd_insert_queue_entry_locked(q: u64, entry: u64, sort_key_ptr: u64) needs { std.Unsafe } {
+    ncd_init_list_if_empty(q)
+    let head = q + 8u64
+    if sort_key_ptr != 0u64 {
+        let key = rd_u32(sort_key_ptr)
+        wr_u32(entry + 0x10u64, key)
+        let cur = rd_u64(head + 8u64)
+        while cur != head {
+            if rd_u32(cur + 0x10u64) <= key { break }
+            cur = rd_u64(cur + 8u64)
+        }
+        let after = rd_u64(cur)
+        wr_u64(entry, after)
+        wr_u64(entry + 8u64, cur)
+        wr_u64(cur, entry)
+        wr_u64(after + 8u64, entry)
+    } else {
+        wr_u32(entry + 0x10u64, 0u32)
+        list_insert_tail(head, entry)
+    }
+    wr_u8(entry + 0x14u64, 1u8)
+}
+
+@overflow(wrap)
+priv fn ncd_invoke_start_io(base: u64, dev: u64, irp: u64) needs { std.Unsafe, W14Call } {
+    let drv = rd_u64(dev + DEV_OFF_DRIVER_OBJ)
+    if drv == 0u64 { return }
+    let start_io = rd_u64(drv + DRV_OFF_START_IO)
+    if start_io == 0u64 { return }
+    let attr = ncd_find_or_alloc_startio(base, dev, false)
+    if attr != 0u64 { wr_u8(attr + 10u64, 1u8) }
+    let _ = W14Call.c2(start_io, dev, irp)
+    if attr != 0u64 { wr_u8(attr + 10u64, 0u8) }
+}
+
+@overflow(wrap)
+@export("nb_w14_ex_alloc_pool_tag")
+pub fn w14_ex_alloc_pool_tag(pool_type: u32, number_of_bytes: u64, tag: u32) -> u64 {
+    let _ = pool_type
+    let req = if number_of_bytes == 0u64 { 16u64 } else { number_of_bytes }
+    if req > NCD_POOL_CAP { return 0u64 }
+    let aligned = (req + 15u64) & (0u64 - 16u64)
+    let need = 16u64 + aligned
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let pos = rd_u64(base + NCD_POOL_POS)
+        if need > NCD_POOL_CAP - pos { return 0u64 }
+        let hdr = base + NCD_POOL_BASE + pos
+        wr_u64(base + NCD_POOL_POS, pos + need)
+        wr_u64(hdr, number_of_bytes)
+        wr_u32(hdr + 8u64, tag)
+        wr_u32(hdr + 12u64, NCD_POOL_MAGIC)
+        let user = hdr + 16u64
+        zero_bytes(user, aligned)
+        user
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_kf_raise_irql")
+pub fn w14_kf_raise_irql(new_irql: u8) -> u8 {
+    provide { W14Bss, W14Atm } {
+        ncd_kf_raise_irql(W14Bss.core_w14_ptr(), new_irql)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_lower_irql")
+pub fn w14_ke_lower_irql(new_irql: u8) {
+    provide { W14Bss, W14Atm } {
+        ncd_ke_lower_irql(W14Bss.core_w14_ptr(), new_irql)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_enter_crit_region")
+pub fn w14_ke_enter_crit_region() {
+    provide { W14Bss, W14Atm } {
+        let _ = W14Atm.add_32(W14Bss.core_w14_ptr() + NCD_CRIT_DEPTH, 1u32)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_leave_crit_region")
+pub fn w14_ke_leave_crit_region() {
+    provide { W14Bss, W14Atm } {
+        let p = W14Bss.core_w14_ptr() + NCD_CRIT_DEPTH
+        if W14Atm.load_32(p).to_i32() > 0i32 {
+            let _ = W14Atm.sub_32(p, 1u32)
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_wait_single")
+pub fn w14_ke_wait_single(object: u64, wait_reason: u32, wait_mode: i8, alertable: u8, timeout: u64) -> u32 {
+    let _ = wait_reason
+    let _ = wait_mode
+    let _ = alertable
+    let _ = timeout
+    if object == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Atm } {
+        let state = W14Atm.load_32(object + 4u64).to_i32()
+        if state > 0i32 {
+            if rd_u8(object) == 1u8 {
+                W14Atm.store_32(object + 4u64, 0u32)
+            }
+            return W14_STATUS_SUCCESS
+        }
+        W14_STATUS_TIMEOUT
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_register_fs")
+pub fn w14_io_register_fs(device_object: u64) {
+    if device_object == 0u64 { return }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let count = rd_u32(base + NCD_FS_COUNT)
+        let i = 0u32
+        while i < count {
+            if rd_u64(base + NCD_FS_DEVS + i.to_u64() * 8u64) == device_object { return }
+            i = i + 1u32
+        }
+        if count >= NCD_MAX_FS_DEVS { return }
+        let j = count
+        while j > 0u32 {
+            let prev = rd_u64(base + NCD_FS_DEVS + (j - 1u32).to_u64() * 8u64)
+            wr_u64(base + NCD_FS_DEVS + j.to_u64() * 8u64, prev)
+            j = j - 1u32
+        }
+        wr_u64(base + NCD_FS_DEVS, device_object)
+        wr_u32(base + NCD_FS_COUNT, count + 1u32)
+        let rc = rd_i32(device_object + DEV_OFF_REF_COUNT)
+        wr_i32(device_object + DEV_OFF_REF_COUNT, rc + 1i32)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_unregister_fs")
+pub fn w14_io_unregister_fs(device_object: u64) {
+    if device_object == 0u64 { return }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let count = rd_u32(base + NCD_FS_COUNT)
+        let i = 0u32
+        while i < count {
+            if rd_u64(base + NCD_FS_DEVS + i.to_u64() * 8u64) == device_object {
+                let j = i
+                while j + 1u32 < count {
+                    let next = rd_u64(base + NCD_FS_DEVS + (j + 1u32).to_u64() * 8u64)
+                    wr_u64(base + NCD_FS_DEVS + j.to_u64() * 8u64, next)
+                    j = j + 1u32
+                }
+                let new_count = count - 1u32
+                wr_u32(base + NCD_FS_COUNT, new_count)
+                wr_u64(base + NCD_FS_DEVS + new_count.to_u64() * 8u64, 0u64)
+                let rc = rd_i32(device_object + DEV_OFF_REF_COUNT)
+                if rc > 0i32 {
+                    wr_i32(device_object + DEV_OFF_REF_COUNT, rc - 1i32)
+                }
+                return
+            }
+            i = i + 1u32
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_build_ioctl_req")
+pub fn w14_io_build_ioctl_req(
+    io_control_code: u32,
+    device_object: u64,
+    input_buffer: u64,
+    input_buffer_length: u32,
+    output_buffer: u64,
+    output_buffer_length: u32,
+    internal_device_io_control: u8,
+    event: u64,
+    io_status_block: u64
+) -> u64 {
+    if device_object == 0u64 { return 0u64 }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let slot = ncd_alloc_irp_slot(base)
+        let irp = slot
+        let sl = slot + IRP_SIZE_BYTES
+        let sys_buf = slot + NCD_IRP_SYSBUF_OFF
+        let stack_sz = rd_i8(device_object + DEV_OFF_STACK_SIZE)
+        if stack_sz <= 0i8 { stack_sz = 1i8 }
+        wr_i16(irp + IRP_OFF_TYPE, 6i16)
+        wr_u16(irp + IRP_OFF_SIZE, IRP_SIZE_BYTES.to_u16())
+        wr_i8(irp + IRP_OFF_STACK_COUNT, stack_sz)
+        wr_i8(irp + IRP_OFF_CURRENT_LOC, 1i8)
+        wr_u32(irp + IRP_OFF_IO_STATUS, W14_STATUS_PENDING)
+        wr_u64(irp + IRP_OFF_IO_STATUS + 8u64, 0u64)
+        wr_u64(irp + IRP_OFF_USER_IOSB, io_status_block)
+        wr_u64(irp + IRP_OFF_USER_EVENT, event)
+        wr_u64(irp + IRP_OFF_TAIL_CUR_SL, sl)
+        let major: u8 = if internal_device_io_control != 0u8 { 0x0Fu8 } else { 0x0Eu8 }
+        wr_u8(sl + SL_OFF_MAJOR_FN, major)
+        wr_u32(sl + SL_OFF_PARAM_0, output_buffer_length)
+        wr_u32(sl + SL_OFF_PARAM_1, input_buffer_length)
+        wr_u32(sl + SL_OFF_PARAM_2, io_control_code)
+        wr_u64(sl + SL_OFF_DEVICE_OBJ, device_object)
+        let method = io_control_code & 3u32
+        if method == 0u32 {
+            if input_buffer != 0u64 && input_buffer_length > 0u32 {
+                let len64 = input_buffer_length.to_u64()
+                let cp = if len64 <= NCD_IRP_SYSBUF_SIZE { len64 } else { NCD_IRP_SYSBUF_SIZE }
+                copy_bytes(sys_buf, input_buffer, cp)
+                wr_u64(irp + IRP_OFF_ASSOC_SYS_BUF, sys_buf)
+            } else if output_buffer_length > 0u32 {
+                let len64 = output_buffer_length.to_u64()
+                let zn = if len64 <= NCD_IRP_SYSBUF_SIZE { len64 } else { NCD_IRP_SYSBUF_SIZE }
+                zero_bytes(sys_buf, zn)
+                wr_u64(irp + IRP_OFF_ASSOC_SYS_BUF, sys_buf)
+            }
+            wr_u64(irp + IRP_OFF_USER_BUFFER, output_buffer)
+        } else if method == 3u32 {
+            wr_u64(sl + SL_OFF_PARAM_3, input_buffer)
+            wr_u64(irp + IRP_OFF_USER_BUFFER, output_buffer)
+        } else {
+            wr_u64(irp + IRP_OFF_ASSOC_SYS_BUF, input_buffer)
+            wr_u64(irp + IRP_OFF_USER_BUFFER, output_buffer)
+        }
+        irp
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_build_sync_fsd_req")
+pub fn w14_io_build_sync_fsd_req(
+    major_function: u32,
+    device_object: u64,
+    buffer: u64,
+    length: u32,
+    starting_offset: u64,
+    event: u64,
+    io_status_block: u64
+) -> u64 {
+    if device_object == 0u64 || major_function > 0x1Bu32 { return 0u64 }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let slot = ncd_alloc_irp_slot(base)
+        let irp = slot
+        let sl = slot + IRP_SIZE_BYTES
+        let stack_sz = rd_i8(device_object + DEV_OFF_STACK_SIZE)
+        if stack_sz <= 0i8 { stack_sz = 1i8 }
+        wr_i16(irp + IRP_OFF_TYPE, 6i16)
+        wr_u16(irp + IRP_OFF_SIZE, IRP_SIZE_BYTES.to_u16())
+        wr_i8(irp + IRP_OFF_STACK_COUNT, stack_sz)
+        wr_i8(irp + IRP_OFF_CURRENT_LOC, 1i8)
+        wr_u32(irp + IRP_OFF_IO_STATUS, W14_STATUS_PENDING)
+        wr_u64(irp + IRP_OFF_IO_STATUS + 8u64, 0u64)
+        wr_u64(irp + IRP_OFF_USER_IOSB, io_status_block)
+        wr_u64(irp + IRP_OFF_USER_EVENT, event)
+        wr_u64(irp + IRP_OFF_ASSOC_SYS_BUF, buffer)
+        wr_u64(irp + IRP_OFF_USER_BUFFER, buffer)
+        wr_u64(irp + IRP_OFF_TAIL_CUR_SL, sl)
+        wr_u8(sl + SL_OFF_MAJOR_FN, major_function.to_u8())
+        wr_u64(sl + SL_OFF_DEVICE_OBJ, device_object)
+        if major_function == 3u32 || major_function == 4u32 {
+            wr_u32(sl + SL_OFF_PARAM_0, length)
+            wr_u32(sl + SL_OFF_PARAM_1, 0u32)
+            let off = if starting_offset != 0u64 { rd_i64(starting_offset) } else { 0i64 }
+            wr_i64(sl + SL_OFF_PARAM_2, off)
+        }
+        irp
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_iof_call_driver")
+pub fn w14_iof_call_driver(device_object: u64, irp: u64) -> u32 {
+    if device_object == 0u64 || irp == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Call } {
+        let sl = rd_u64(irp + IRP_OFF_TAIL_CUR_SL)
+        if sl == 0u64 {
+            wr_u32(irp + IRP_OFF_IO_STATUS, W14_STATUS_INVALID_PARAMETER)
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        let major = rd_u8(sl + SL_OFF_MAJOR_FN)
+        if major > 0x1Bu8 {
+            wr_u32(irp + IRP_OFF_IO_STATUS, W14_STATUS_INVALID_DEVICE_REQUEST)
+            return W14_STATUS_INVALID_DEVICE_REQUEST
+        }
+        wr_u64(sl + SL_OFF_DEVICE_OBJ, device_object)
+        let drv = rd_u64(device_object + DEV_OFF_DRIVER_OBJ)
+        if drv == 0u64 {
+            wr_u32(irp + IRP_OFF_IO_STATUS, W14_STATUS_INVALID_DEVICE_REQUEST)
+            return W14_STATUS_INVALID_DEVICE_REQUEST
+        }
+        let fn_ptr = rd_u64(drv + DRV_OFF_MAJOR_FN + major.to_u64() * 8u64)
+        if fn_ptr == 0u64 {
+            wr_u32(irp + IRP_OFF_IO_STATUS, W14_STATUS_INVALID_DEVICE_REQUEST)
+            return W14_STATUS_INVALID_DEVICE_REQUEST
+        }
+        W14Call.c2(fn_ptr, device_object, irp).to_u32()
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_csq_cancel_routine")
+pub fn w14_csq_cancel_routine(device_object: u64, irp: u64) {
+    let _ = device_object
+    if irp == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let drv_ctx = rd_u64(irp + IRP_OFF_TAIL_DRV_CTX_3)
+        if drv_ctx == 0u64 { return }
+        let tag = rd_u32(drv_ctx)
+        let csq = 0u64
+        let ctx = 0u64
+        if tag == 2u32 {
+            ctx = drv_ctx
+            csq = rd_u64(ctx + 16u64)
+        } else if tag == 1u32 {
+            csq = drv_ctx
+        }
+        if csq == 0u64 { return }
+        let irql_ptr = W14Bss.core_w14_ptr() + NCD_IRQL_SCRATCH
+        let saved_scratch = rd_u8(irql_ptr)
+        wr_u8(irql_ptr, rd_u8(irp + IRP_OFF_CANCEL_IRQL))
+        let _ = W14Call.c2(rd_u64(csq + 0x20u64), csq, irql_ptr)
+        let new_irql = rd_u8(irql_ptr)
+        wr_u8(irql_ptr, saved_scratch)
+        let _ = W14Call.c2(rd_u64(csq + 0x10u64), csq, irp)
+        wr_u64(irp + IRP_OFF_TAIL_DRV_CTX_3, 0u64)
+        if ctx != 0u64 { wr_u64(ctx + 8u64, 0u64) }
+        let _ = W14Call.c2(rd_u64(csq + 0x28u64), csq, new_irql.to_u64())
+        let _ = W14Call.c2(rd_u64(csq + 0x30u64), csq, irp)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_csq_init")
+pub fn w14_io_csq_init(
+    csq: u64,
+    insert_fn: u64,
+    remove_fn: u64,
+    peek_fn: u64,
+    acq_lock_fn: u64,
+    rel_lock_fn: u64,
+    complete_fn: u64
+) -> u32 {
+    if csq == 0u64 || insert_fn == 0u64 || remove_fn == 0u64 || peek_fn == 0u64 ||
+       acq_lock_fn == 0u64 || rel_lock_fn == 0u64 || complete_fn == 0u64 {
+        return W14_STATUS_INVALID_PARAMETER
+    }
+    provide { std.Unsafe } {
+        wr_u32(csq, 1u32)
+        wr_u32(csq + 4u64, 0u32)
+        wr_u64(csq + 0x08u64, insert_fn)
+        wr_u64(csq + 0x10u64, remove_fn)
+        wr_u64(csq + 0x18u64, peek_fn)
+        wr_u64(csq + 0x20u64, acq_lock_fn)
+        wr_u64(csq + 0x28u64, rel_lock_fn)
+        wr_u64(csq + 0x30u64, complete_fn)
+        wr_u64(csq + 0x38u64, 0u64)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_csq_insert_irp")
+pub fn w14_io_csq_insert_irp(csq: u64, irp: u64, context: u64) {
+    if csq == 0u64 || irp == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        if rd_u32(csq) != 1u32 { return }
+        let irql_ptr = W14Bss.core_w14_ptr() + NCD_IRQL_SCRATCH
+        let saved_scratch = rd_u8(irql_ptr)
+        wr_u8(irql_ptr, 0u8)
+        let _ = W14Call.c2(rd_u64(csq + 0x20u64), csq, irql_ptr)
+        let irql = rd_u8(irql_ptr)
+        wr_u8(irql_ptr, saved_scratch)
+        if context != 0u64 {
+            wr_u32(context, 2u32)
+            wr_u32(context + 4u64, 0u32)
+            wr_u64(context + 8u64, irp)
+            wr_u64(context + 16u64, csq)
+            wr_u64(irp + IRP_OFF_TAIL_DRV_CTX_3, context)
+        } else {
+            wr_u64(irp + IRP_OFF_TAIL_DRV_CTX_3, csq)
+        }
+        let _ = W14Call.c2(rd_u64(csq + 0x08u64), csq, irp)
+        let cancel_slot = irp + IRP_OFF_CANCEL_ROUTINE
+        W14Atm.store_64(cancel_slot, W14Call.csq_cancel_addr())
+        if rd_u8(irp + IRP_OFF_CANCEL) != 0u8 {
+            if W14Atm.xchg_64(cancel_slot, 0u64) != 0u64 {
+                let _ = W14Call.c2(rd_u64(csq + 0x10u64), csq, irp)
+                wr_u64(irp + IRP_OFF_TAIL_DRV_CTX_3, 0u64)
+                if context != 0u64 { wr_u64(context + 8u64, 0u64) }
+                let _ = W14Call.c2(rd_u64(csq + 0x28u64), csq, irql.to_u64())
+                let _ = W14Call.c2(rd_u64(csq + 0x30u64), csq, irp)
+                return
+            }
+        }
+        let _ = W14Call.c2(rd_u64(csq + 0x28u64), csq, irql.to_u64())
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_csq_remove_next_irp")
+pub fn w14_io_csq_remove_next_irp(csq: u64, peek_context: u64) -> u64 {
+    if csq == 0u64 { return 0u64 }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        if rd_u32(csq) != 1u32 { return 0u64 }
+        let irql_ptr = W14Bss.core_w14_ptr() + NCD_IRQL_SCRATCH
+        let saved_scratch = rd_u8(irql_ptr)
+        wr_u8(irql_ptr, 0u8)
+        let _ = W14Call.c2(rd_u64(csq + 0x20u64), csq, irql_ptr)
+        let irql = rd_u8(irql_ptr)
+        wr_u8(irql_ptr, saved_scratch)
+        let prev = 0u64
+        loop {
+            let irp = W14Call.c3(rd_u64(csq + 0x18u64), csq, prev, peek_context)
+            if irp == 0u64 {
+                let _ = W14Call.c2(rd_u64(csq + 0x28u64), csq, irql.to_u64())
+                return 0u64
+            }
+            if W14Atm.xchg_64(irp + IRP_OFF_CANCEL_ROUTINE, 0u64) == 0u64 {
+                prev = irp
+                continue
+            }
+            let _ = W14Call.c2(rd_u64(csq + 0x10u64), csq, irp)
+            let drv_ctx = rd_u64(irp + IRP_OFF_TAIL_DRV_CTX_3)
+            if drv_ctx != 0u64 && drv_ctx != csq {
+                if rd_u32(drv_ctx) == 2u32 {
+                    wr_u64(drv_ctx + 8u64, 0u64)
+                }
+            }
+            wr_u64(irp + IRP_OFF_TAIL_DRV_CTX_3, 0u64)
+            let _ = W14Call.c2(rd_u64(csq + 0x28u64), csq, irql.to_u64())
+            return irp
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_remove_dev_queue")
+pub fn w14_ke_remove_dev_queue(queue: u64) -> u64 {
+    provide { std.Unsafe } { ncd_remove_dev_queue(queue) }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_remove_entry_dev_queue")
+pub fn w14_ke_remove_entry_dev_queue(queue: u64, entry: u64) -> u8 {
+    if queue == 0u64 || entry == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        if rd_u8(entry + 0x14u64) == 0u8 { return 0u8 }
+        let prev = rd_u64(entry + 8u64)
+        let next = rd_u64(entry)
+        if prev != 0u64 && next != 0u64 {
+            wr_u64(prev, next)
+            wr_u64(next + 8u64, prev)
+        }
+        wr_u64(entry, entry)
+        wr_u64(entry + 8u64, entry)
+        wr_u8(entry + 0x14u64, 0u8)
+        1u8
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_set_startio_attrs")
+pub fn w14_io_set_startio_attrs(device_object: u64, deferred_start_io: u8, non_cancelable: u8) {
+    if device_object == 0u64 { return }
+    provide { std.Unsafe, W14Bss } {
+        let attr = ncd_find_or_alloc_startio(W14Bss.core_w14_ptr(), device_object, true)
+        if attr == 0u64 { return }
+        wr_u8(attr + 8u64, if deferred_start_io != 0u8 { 1u8 } else { 0u8 })
+        wr_u8(attr + 9u64, if non_cancelable != 0u8 { 1u8 } else { 0u8 })
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_start_packet")
+pub fn w14_io_start_packet(device_object: u64, irp: u64, key: u64, cancel_fn: u64) {
+    if device_object == 0u64 || irp == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let q = device_object + DEV_OFF_DEVICE_QUEUE
+        let lock = q + 0x18u64
+        let old_irql = ncd_kf_raise_irql(base, 2u8)
+        spin_acquire_64(lock)
+        ncd_init_list_if_empty(q)
+        let attr = ncd_find_or_alloc_startio(base, device_object, false)
+        let non_cancel = attr != 0u64 && rd_u8(attr + 9u64) != 0u8
+        let cancel_slot = irp + IRP_OFF_CANCEL_ROUTINE
+        if !non_cancel && cancel_fn != 0u64 {
+            W14Atm.store_64(cancel_slot, cancel_fn)
+            if rd_u8(irp + IRP_OFF_CANCEL) != 0u8 {
+                if W14Atm.xchg_64(cancel_slot, 0u64) != 0u64 {
+                    wr_u8(irp + IRP_OFF_CANCEL_IRQL, old_irql)
+                    W14Atm.store_64(lock, 0u64)
+                    let _ = W14Call.c2(cancel_fn, device_object, irp)
+                    ncd_ke_lower_irql(base, old_irql)
+                    return
+                }
+            }
+        }
+        if rd_u8(q + 0x20u64) == 0u8 {
+            wr_u8(q + 0x20u64, 1u8)
+            wr_u64(device_object + DEV_OFF_CURRENT_IRP, irp)
+            W14Atm.store_64(lock, 0u64)
+            ncd_invoke_start_io(base, device_object, irp)
+            ncd_ke_lower_irql(base, old_irql)
+        } else {
+            ncd_insert_queue_entry_locked(q, irp + IRP_OFF_TAIL_DEV_Q_ENTRY, key)
+            W14Atm.store_64(lock, 0u64)
+            ncd_ke_lower_irql(base, old_irql)
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_start_next_packet")
+pub fn w14_io_start_next_packet(device_object: u64, cancelable: u8) {
+    if device_object == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let q = device_object + DEV_OFF_DEVICE_QUEUE
+        let lock = q + 0x18u64
+        let old_irql = ncd_kf_raise_irql(base, 2u8)
+        spin_acquire_64(lock)
+        wr_u64(device_object + DEV_OFF_CURRENT_IRP, 0u64)
+        let entry = ncd_remove_dev_queue(q)
+        if entry == 0u64 {
+            W14Atm.store_64(lock, 0u64)
+            ncd_ke_lower_irql(base, old_irql)
+            return
+        }
+        let next_irp = entry - IRP_OFF_TAIL_DEV_Q_ENTRY
+        if cancelable != 0u8 {
+            W14Atm.store_64(next_irp + IRP_OFF_CANCEL_ROUTINE, 0u64)
+        }
+        wr_u64(device_object + DEV_OFF_CURRENT_IRP, next_irp)
+        W14Atm.store_64(lock, 0u64)
+        ncd_invoke_start_io(base, device_object, next_irp)
+        ncd_ke_lower_irql(base, old_irql)
+    }
+}
+
+// =========================================================================
+// Section 2: Wave 1 (wdm_wave1_drivers.c — 20 pure exports + hooks)
+//   4 va_list exports (DbgPrint, DbgPrintEx, _vsnprintf, vsprintf) live in rt_varargs.c.
+//   __chkstk lives in blood/rt/hal_stubs.S:294.
+// =========================================================================
+
+// Hook setters & debug ring accessors (for rt_varargs.c and tests)
+@overflow(wrap) @export("nb_w14_w1_set_dbg_sink")
+pub fn w14_w1_set_dbg_sink(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W1_DBG_SINK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w1_set_bugcheck_hook")
+pub fn w14_w1_set_bugcheck_hook(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W1_BUGCHECK_HOOK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w1_set_bp_hook")
+pub fn w14_w1_set_bp_hook(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W1_BP_HOOK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w1_set_pool_free_hook")
+pub fn w14_w1_set_pool_free_hook(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W1_POOL_FREE_HOOK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w1_set_dev_lookup")
+pub fn w14_w1_set_dev_lookup(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W1_DEV_LOOKUP, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w1_set_uefi_get_var")
+pub fn w14_w1_set_uefi_get_var(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W1_UEFI_GET_VAR, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w1_set_previous_mode")
+pub fn w14_w1_set_previous_mode(mode: u8) { provide { W14Bss, W14Atm } { W14Atm.store_8(W14Bss.core_w14_ptr() + W1_PREV_MODE, mode) } }
+@overflow(wrap) @export("nb_w14_w1_set_tz_bias_minutes")
+pub fn w14_w1_set_tz_bias_minutes(minutes: i32) {
+    provide { W14Bss, W14Atm } {
+        let bias = minutes.to_i64() * 60i64 * TICKS_PER_SEC
+        W14Atm.store_64(W14Bss.core_w14_ptr() + W1_TZ_BIAS, bias.to_u64())
+    }
+}
+@overflow(wrap) @export("nb_w14_last_dbg_line")
+pub fn w14_last_dbg_line() -> u64 { provide { W14Bss } { W14Bss.core_w14_ptr() + W1_LAST_DBG } }
+@overflow(wrap) @export("nb_w14_last_dbg_len")
+pub fn w14_last_dbg_len() -> u64 { provide { std.Unsafe, W14Bss } { rd_u64(W14Bss.core_w14_ptr() + W1_LAST_DBG_LEN) } }
+
+/// Helper invoked by rt_varargs.c DbgPrint/DbgPrintEx to update the shared debug ring and invoke dbg_sink.
+@overflow(wrap)
+@export("nb_w14_w1_dbg_commit")
+pub fn w14_w1_dbg_commit(buf: u64, len: u64, component_id: u32, level: u32) -> u32 {
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let stored = if len < W1_DBG_RING_SIZE { len } else { W1_DBG_RING_SIZE - 1u64 }
+        if buf != 0u64 && stored > 0u64 {
+            copy_bytes(base + W1_LAST_DBG, buf, stored)
+        }
+        wr_u8(base + W1_LAST_DBG + stored, 0u8)
+        wr_u64(base + W1_LAST_DBG_LEN, stored)
+        let sink = rd_u64(base + W1_DBG_SINK)
+        if sink != 0u64 {
+            let _ = W14Call.c4(sink, component_id.to_u64(), level.to_u64(), base + W1_LAST_DBG, stored)
+        }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_dbg_break_point")
+pub fn w14_dbg_break_point() {
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let _ = W14Atm.add_64(base + W1_BP_HITS, 1u64)
+        let hook = rd_u64(base + W1_BP_HOOK)
+        if hook != 0u64 { let _ = W14Call.c0(hook) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ex_free_pool")
+pub fn w14_ex_free_pool(ptr: u64) {
+    if ptr == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let _ = W14Atm.add_64(base + W1_POOL_FREES, 1u64)
+        let hook = rd_u64(base + W1_POOL_FREE_HOOK)
+        if hook != 0u64 { let _ = W14Call.c1(hook, ptr) }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ex_get_fw_env_var")
+pub fn w14_ex_get_fw_env_var(name: u64, guid: u64, value: u64, value_length: u64, attributes: u64) -> u32 {
+    if name == 0u64 || guid == 0u64 || value_length == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        if rd_u64(name + 8u64) == 0u64 || rd_u16(name) == 0u16 {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        let hook = rd_u64(W14Bss.core_w14_ptr() + W1_UEFI_GET_VAR)
+        if hook != 0u64 {
+            return W14Call.c5(hook, name, guid, value, value_length, attributes).to_u32()
+        }
+        wr_u32(value_length, 0u32)
+        W14_STATUS_VARIABLE_NOT_FOUND
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ex_get_prev_mode")
+pub fn w14_ex_get_prev_mode() -> i8 {
+    provide { W14Bss, W14Atm } {
+        W14Atm.load_8(W14Bss.core_w14_ptr() + W1_PREV_MODE).to_i8()
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ex_sys_time_to_local")
+pub fn w14_ex_sys_time_to_local(system_time: u64, local_time: u64) {
+    if system_time == 0u64 || local_time == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        let bias = W14Atm.load_64(W14Bss.core_w14_ptr() + W1_TZ_BIAS).to_i64()
+        wr_i64(local_time, rd_i64(system_time) - bias)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_get_dev_obj_ptr")
+pub fn w14_io_get_dev_obj_ptr(obj_name: u64, desired_access: u32, file_obj: u64, dev_obj: u64) -> u32 {
+    if obj_name == 0u64 || file_obj == 0u64 || dev_obj == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        if rd_u64(obj_name + 8u64) == 0u64 || rd_u16(obj_name) == 0u16 {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        wr_u64(file_obj, 0u64)
+        wr_u64(dev_obj, 0u64)
+        let hook = rd_u64(W14Bss.core_w14_ptr() + W1_DEV_LOOKUP)
+        if hook != 0u64 {
+            return W14Call.c4(hook, obj_name, desired_access.to_u64(), file_obj, dev_obj).to_u32()
+        }
+        W14_STATUS_OBJECT_NAME_NOT_FOUND
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_register_drv_reinit")
+pub fn w14_io_register_drv_reinit(driver_object: u64, routine: u64, context: u64) {
+    if driver_object == 0u64 || routine == 0u64 { return }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let count = rd_u32(base + W1_REINIT_COUNT)
+        let i = 0u32
+        while i < count {
+            let e = base + W1_REINIT + i.to_u64() * 32u64
+            if rd_u64(e) == driver_object {
+                let prev = rd_u32(e + 24u64)
+                wr_u64(e + 8u64, routine)
+                wr_u64(e + 16u64, context)
+                wr_u32(e + 24u64, prev + 1u32)
+                return
+            }
+            i = i + 1u32
+        }
+        if count < W1_MAX_REINIT {
+            let e = base + W1_REINIT + count.to_u64() * 32u64
+            wr_u64(e, driver_object)
+            wr_u64(e + 8u64, routine)
+            wr_u64(e + 16u64, context)
+            wr_u32(e + 24u64, 1u32)
+            wr_u32(base + W1_REINIT_COUNT, count + 1u32)
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_io_wmi_reg_ctrl")
+pub fn w14_io_wmi_reg_ctrl(device_object: u64, action: u32) -> u32 {
+    if device_object == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    let base_action = action & 0x7FFFFFFFu32
+    if base_action < 1u32 || base_action > 5u32 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let found = 0u64
+        let free_slot = 0u64
+        let i = 0u32
+        while i < W1_MAX_WMI_REGS {
+            let e = base + W1_WMI_REGS + i.to_u64() * 16u64
+            let dev = rd_u64(e)
+            if dev == device_object {
+                found = e
+                break
+            }
+            if free_slot == 0u64 && dev == 0u64 { free_slot = e }
+            i = i + 1u32
+        }
+        if base_action == 2u32 {
+            if found != 0u64 {
+                wr_u64(found, 0u64)
+                wr_u32(found + 8u64, 0u32)
+            }
+            return W14_STATUS_SUCCESS
+        }
+        let slot = if found != 0u64 { found } else { free_slot }
+        if slot == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+        wr_u64(slot, device_object)
+        wr_u32(slot + 8u64, base_action)
+        wr_u32(slot + 12u64, rd_u32(slot + 12u64) + 1u32)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_bugcheck_ex")
+pub fn w14_ke_bugcheck_ex(code: u32, p1: u64, p2: u64, p3: u64, p4: u64) {
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        wr_u32(base + W1_BC_ACTIVE, 1u32)
+        wr_u32(base + W1_BC_CODE, code)
+        wr_u64(base + W1_BC_P1, p1)
+        wr_u64(base + W1_BC_P2, p2)
+        wr_u64(base + W1_BC_P3, p3)
+        wr_u64(base + W1_BC_P4, p4)
+        wr_u64(base + W1_BC_COUNT, rd_u64(base + W1_BC_COUNT) + 1u64)
+        let hook = rd_u64(base + W1_BUGCHECK_HOOK)
+        if hook != 0u64 {
+            let _ = W14Call.c5(hook, code.to_u64(), p1, p2, p3, p4)
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_ke_stall_exec_proc")
+pub fn w14_ke_stall_exec_proc(microseconds: u32) {
+    provide { W14Bss, W14Atm } {
+        let sink = W14Bss.core_w14_ptr() + W1_STALL_SINK
+        let iters = microseconds.to_u64() * 64u64
+        let acc = W14Atm.load_32(sink)
+        let i = 0u64
+        while i < iters {
+            acc = acc * 1664525u32 + 1013904223u32
+            i = i + 1u64
+        }
+        W14Atm.store_32(sink, acc)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_mm_map_io_space")
+pub fn w14_mm_map_io_space(physical_address: u64, number_of_bytes: u64, cache_type: u32) -> u64 {
+    if physical_address == 0u64 || number_of_bytes == 0u64 { return 0u64 }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W1_MAX_IO_MAPS {
+            let e = base + W1_IO_MAPS + i.to_u64() * 24u64
+            if rd_u32(e + 20u64) == 0u32 {
+                wr_u64(e, physical_address)
+                wr_u64(e + 8u64, number_of_bytes)
+                wr_u32(e + 16u64, cache_type)
+                wr_u32(e + 20u64, 1u32)
+                return physical_address
+            }
+            i = i + 1u32
+        }
+        physical_address
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_mm_map_io_space_ex")
+pub fn w14_mm_map_io_space_ex(physical_address: u64, number_of_bytes: u64, protect: u32) -> u64 {
+    if physical_address == 0u64 || number_of_bytes == 0u64 || protect == 0u32 { return 0u64 }
+    w14_mm_map_io_space(physical_address, number_of_bytes, protect)
+}
+
+@overflow(wrap)
+@export("nb_w14_mm_unmap_io_space")
+pub fn w14_mm_unmap_io_space(base_address: u64, number_of_bytes: u64) {
+    if base_address == 0u64 || number_of_bytes == 0u64 { return }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W1_MAX_IO_MAPS {
+            let e = base + W1_IO_MAPS + i.to_u64() * 24u64
+            if rd_u32(e + 20u64) != 0u32 && rd_u64(e) == base_address {
+                wr_u32(e + 20u64, 0u32)
+                wr_u64(e, 0u64)
+                wr_u64(e + 8u64, 0u64)
+                wr_u32(e + 16u64, 0u32)
+                return
+            }
+            i = i + 1u32
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_po_set_fixed_wake_src")
+pub fn w14_po_set_fixed_wake_src(wake_source_type: u32) {
+    provide { W14Bss, W14Atm } {
+        let _ = W14Atm.or_32(W14Bss.core_w14_ptr() + W1_FIXED_WAKE_SRCS, wake_source_type)
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_rtl_guid_from_string")
+pub fn w14_rtl_guid_from_string(guid_string: u64, guid_out: u64) -> u32 {
+    if guid_string == 0u64 || guid_out == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        let s = rd_u64(guid_string + 8u64)
+        if s == 0u64 || rd_u16(guid_string) != 76u16 {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        if rd_u16(s) != 123u16 || rd_u16(s + 18u64) != 45u16 || rd_u16(s + 28u64) != 45u16 ||
+           rd_u16(s + 38u64) != 45u16 || rd_u16(s + 48u64) != 45u16 || rd_u16(s + 74u64) != 125u16 {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        if !parse_hex_u8(s + 2u64, guid_out + 3u64) || !parse_hex_u8(s + 6u64, guid_out + 2u64) ||
+           !parse_hex_u8(s + 10u64, guid_out + 1u64) || !parse_hex_u8(s + 14u64, guid_out) {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        if !parse_hex_u8(s + 20u64, guid_out + 5u64) || !parse_hex_u8(s + 24u64, guid_out + 4u64) {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        if !parse_hex_u8(s + 30u64, guid_out + 7u64) || !parse_hex_u8(s + 34u64, guid_out + 6u64) {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        if !parse_hex_u8(s + 40u64, guid_out + 8u64) || !parse_hex_u8(s + 44u64, guid_out + 9u64) {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        let i = 0u64
+        while i < 6u64 {
+            if !parse_hex_u8(s + (25u64 + i * 2u64) * 2u64, guid_out + 10u64 + i) {
+                return W14_STATUS_INVALID_PARAMETER
+            }
+            i = i + 1u64
+        }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@export("nb_w14_rtl_is_ntddi_avail")
+pub fn w14_rtl_is_ntddi_avail(version: u32) -> u8 {
+    let os_ver = version & 0xFFFF0000u32
+    let target_os = TARGET_NTDDI & 0xFFFF0000u32
+    if os_ver < target_os { return 1u8 }
+    if os_ver == target_os && version <= TARGET_NTDDI { return 1u8 }
+    0u8
+}
+
+@overflow(wrap)
+@export("nb_w14_rtl_time_fields_to_time")
+pub fn w14_rtl_time_fields_to_time(tf: u64, time_100ns: u64) -> u8 {
+    if tf == 0u64 || time_100ns == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let year = rd_i16(tf).to_i64()
+        let month = rd_i16(tf + 2u64).to_i64()
+        let day = rd_i16(tf + 4u64).to_i64()
+        let hour = rd_i16(tf + 6u64).to_i64()
+        let minute = rd_i16(tf + 8u64).to_i64()
+        let second = rd_i16(tf + 10u64).to_i64()
+        let ms = rd_i16(tf + 12u64).to_i64()
+        if year < 1601i64 || year > 30827i64 { return 0u8 }
+        if month < 1i64 || month > 12i64 { return 0u8 }
+        let dim = days_in_month(year, month)
+        if day < 1i64 || day > dim { return 0u8 }
+        if hour < 0i64 || hour > 23i64 { return 0u8 }
+        if minute < 0i64 || minute > 59i64 { return 0u8 }
+        if second < 0i64 || second > 59i64 { return 0u8 }
+        if ms < 0i64 || ms > 999i64 { return 0u8 }
+        let days_1601 = days_from_civil(year, month, day) + EPOCH_1601_TO_1970_DAYS
+        if days_1601 < 0i64 { return 0u8 }
+        let sod_ms = ((hour * 60i64 + minute) * 60i64 + second) * 1000i64 + ms
+        wr_i64(time_100ns, days_1601 * TICKS_PER_DAY + sod_ms * TICKS_PER_MS)
+        1u8
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_rtl_time_to_time_fields")
+pub fn w14_rtl_time_to_time_fields(time_100ns: u64, tf: u64) {
+    if time_100ns == 0u64 || tf == 0u64 { return }
+    provide { std.Unsafe } {
+        let t = rd_i64(time_100ns)
+        if t < 0i64 { t = 0i64 }
+        let days_1601 = t / TICKS_PER_DAY
+        let rem_ticks = t % TICKS_PER_DAY
+        let rem_ms = rem_ticks / TICKS_PER_MS
+        let (y, m, d) = civil_from_days(days_1601 - EPOCH_1601_TO_1970_DAYS)
+        wr_i16(tf, y.to_i16())
+        wr_i16(tf + 2u64, m.to_i16())
+        wr_i16(tf + 4u64, d.to_i16())
+        wr_i16(tf + 12u64, (rem_ms % 1000i64).to_i16())
+        let rem_sec = rem_ms / 1000i64
+        wr_i16(tf + 10u64, (rem_sec % 60i64).to_i16())
+        let rem_min = rem_sec / 60i64
+        wr_i16(tf + 8u64, (rem_min % 60i64).to_i16())
+        wr_i16(tf + 6u64, (rem_min / 60i64).to_i16())
+        wr_i16(tf + 14u64, ((days_1601 + 1i64) % 7i64).to_i16())
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_c_specific_handler")
+pub fn w14_c_specific_handler(exc_rec: u64, establisher_frame: u64, context_record: u64, disp_ctx: u64) -> i32 {
+    if exc_rec == 0u64 || disp_ctx == 0u64 { return 1i32 }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let handler_data = rd_u64(disp_ctx + 0x38u64)
+        let image_base = rd_u64(disp_ctx + 0x08u64)
+        if handler_data == 0u64 || image_base == 0u64 { return 1i32 }
+        let ctrl_rva = (rd_u64(disp_ctx) - image_base).to_u32()
+        let target_rva = (rd_u64(disp_ctx + 0x20u64) - image_base).to_u32()
+        let exc_flags = rd_u32(exc_rec + 4u64)
+        let unwinding = (exc_flags & 0x26u32) != 0u32
+        let count = rd_u32(handler_data)
+        let i = 0u32
+        while i < count {
+            let sr = handler_data + 4u64 + i.to_u64() * 16u64
+            let begin_rva = rd_u32(sr)
+            let end_rva = rd_u32(sr + 4u64)
+            let handler_rva = rd_u32(sr + 8u64)
+            let jump_rva = rd_u32(sr + 12u64)
+            if ctrl_rva >= begin_rva && ctrl_rva < end_rva {
+                if unwinding {
+                    if jump_rva == 0u32 {
+                        let skip_target = (exc_flags & 0x20u32) != 0u32 &&
+                            target_rva >= begin_rva && target_rva < end_rva
+                        if !skip_target && handler_rva != 0u32 {
+                            let _ = W14Call.c2(image_base + handler_rva.to_u64(), 1u64, establisher_frame)
+                        }
+                    }
+                } else if jump_rva != 0u32 {
+                    let verdict = 1i32
+                    if handler_rva != 1u32 && handler_rva != 0u32 {
+                        let ep = base + W1_EP_SCRATCH
+                        wr_u64(ep, exc_rec)
+                        wr_u64(ep + 8u64, context_record)
+                        verdict = W14Call.c2(image_base + handler_rva.to_u64(), ep, establisher_frame).to_i32()
+                    }
+                    if verdict < 0i32 { return 0i32 }
+                    if verdict > 0i32 {
+                        wr_u64(disp_ctx + 0x20u64, image_base + jump_rva.to_u64())
+                        return 1i32
+                    }
+                }
+            }
+            i = i + 1u32
+        }
+        1i32
+    }
+}
+
+@overflow(wrap)
+@export("nb_w14_itoa_s")
+pub fn w14_itoa_s(value: i32, buf: u64, size_in_bytes: u64, radix: i32) -> i32 {
+    if buf == 0u64 || size_in_bytes == 0u64 { return W14_EINVAL }
+    provide { std.Unsafe } {
+        wr_u8(buf, 0u8)
+        if radix < 2i32 || radix > 36i32 { return W14_EINVAL }
+        let neg = radix == 10i32 && value < 0i32
+        let uval = if neg { (0i32 - (value + 1i32)).to_u32() + 1u32 } else { value.to_u32() }
+        let uradix = radix.to_u32()
+        // Measure digits first, then emit directly into buf in reverse (zero stack array needed).
+        let len = 0u64
+        if uval == 0u32 {
+            len = 1u64
+        } else {
+            let t = uval
+            while t != 0u32 {
+                t = t / uradix
+                len = len + 1u64
+            }
+        }
+        let prefix = if neg { 1u64 } else { 0u64 }
+        if prefix + len + 1u64 > size_in_bytes { return W14_ERANGE }
+        if neg { wr_u8(buf, 45u8) }
+        wr_u8(buf + prefix + len, 0u8)
+        if uval == 0u32 {
+            wr_u8(buf + prefix, 48u8)
+            return 0i32
+        }
+        let pos = prefix + len
+        while uval != 0u32 {
+            pos = pos - 1u64
+            let d = (uval % uradix).to_u8()
+            let ch: u8 = if d < 10u8 { 48u8 + d } else { 87u8 + d }
+            wr_u8(buf + pos, ch)
+            uval = uval / uradix
+        }
+        0i32
+    }
+}
+
+// =========================================================================
+// Section 3: Wave 2 (wdm_wave2_sync_ex.c — 83 exports, deduplicated)
+// =========================================================================
+
+@overflow(wrap) @export("nb_w14_w2_set_pool_hooks")
+pub fn w14_w2_set_pool_hooks(alloc_fn: u64, free_fn: u64) {
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        wr_u64(base + W2_POOL_ALLOC_HOOK, alloc_fn)
+        wr_u64(base + W2_POOL_FREE_HOOK, free_fn)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_w2_set_time_hooks")
+pub fn w14_w2_set_time_hooks(sys_time_fn: u64, int_time_fn: u64) {
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        wr_u64(base + W2_SYS_TIME_HOOK, sys_time_fn)
+        wr_u64(base + W2_INT_TIME_HOOK, int_time_fn)
+    }
+}
+
+@overflow(wrap)
+priv fn w2_cur_tid(base: u64) -> u64 needs { std.Unsafe } {
+    let tid = rd_u64(base + W2_CUR_TID)
+    if tid == 0u64 { 4u64 } else { tid }
+}
+
+@overflow(wrap)
+priv fn w2_pool_alloc(base: u64, bytes: u64, tag: u32) -> u64 needs { std.Unsafe, W14Atm, W14Call } {
+    let hook = rd_u64(base + W2_POOL_ALLOC_HOOK)
+    if hook != 0u64 { return W14Call.c2(hook, bytes, tag.to_u64()) }
+    let aligned = (bytes + 15u64) & (0u64 - 16u64)
+    let need = aligned + 16u64
+    let pos = W14Atm.add_64(base + W2_POOL_POS, need)
+    if pos > W2_POOL_CAP || need > W2_POOL_CAP - pos { return 0u64 }
+    let raw = base + W2_POOL_BASE + pos
+    wr_u64(raw, aligned)
+    wr_u32(raw + 8u64, tag)
+    wr_u32(raw + 12u64, W2_POOL_MAGIC)
+    zero_bytes(raw + 16u64, aligned)
+    raw + 16u64
+}
+
+@overflow(wrap)
+priv fn w2_pool_free(base: u64, ptr: u64, tag: u32) needs { std.Unsafe, W14Call } {
+    if ptr == 0u64 { return }
+    let hook = rd_u64(base + W2_POOL_FREE_HOOK)
+    if hook != 0u64 { let _ = W14Call.c2(hook, ptr, tag.to_u64()); return }
+    let lo = base + W2_POOL_BASE + 16u64
+    let hi = base + W2_POOL_BASE + W2_POOL_CAP
+    if ptr < lo || ptr >= hi { return }
+    let hdr = ptr - 16u64
+    if rd_u32(hdr + 12u64) == W2_POOL_MAGIC {
+        wr_u32(hdr + 12u64, W2_POOL_FREED)
+    }
+}
+
+@overflow(wrap)
+priv fn w2_init_mutant(base: u64, m: u64, initial_owner: u8) needs { std.Unsafe } {
+    if m == 0u64 { return }
+    zero_bytes(m, 56u64)
+    wr_u8(m, 2u8)
+    wr_u8(m + 2u64, 14u8)
+    list_init(m + 8u64)
+    list_init(m + 24u64)
+    if initial_owner != 0u8 {
+        wr_i32(m + 4u64, 0i32)
+        wr_u64(m + 40u64, w2_cur_tid(base))
+    } else {
+        wr_i32(m + 4u64, 1i32)
+    }
+}
+
+@overflow(wrap)
+priv fn w2_release_mutant(base: u64, m: u64, abandoned: u8) -> u32 needs { std.Unsafe, W14Atm } {
+    if m == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    let prev = W14Atm.load_32(m + 4u64).to_i32()
+    if abandoned != 0u8 {
+        wr_u8(m + 48u64, 1u8)
+        wr_u64(m + 40u64, 0u64)
+        W14Atm.store_32(m + 4u64, 1u32)
+        return prev.to_u32()
+    }
+    if prev <= 0i32 && rd_u64(m + 40u64) != w2_cur_tid(base) {
+        return W14_STATUS_MUTANT_NOT_OWNED
+    }
+    let next = prev + 1i32
+    if next > 0i32 { wr_u64(m + 40u64, 0u64) }
+    W14Atm.store_32(m + 4u64, next.to_u32())
+    prev.to_u32()
+}
+
+@overflow(wrap)
+priv fn w2_init_timer_ex(t: u64, timer_type: u32) needs { std.Unsafe } {
+    if t == 0u64 { return }
+    zero_bytes(t, 64u64)
+    wr_u8(t, if timer_type == 1u32 { 9u8 } else { 8u8 })
+    wr_u8(t + 2u64, 16u8)
+    list_init(t + 8u64)
+    list_init(t + 32u64)
+}
+
+@overflow(wrap)
+priv fn w2_set_timer_ex(t: u64, due_time: i64, period: i32, dpc: u64) -> u8 needs { std.Unsafe } {
+    if t == 0u64 { return 0u8 }
+    let was = rd_u8(t + 3u64)
+    wr_u64(t + 24u64, due_time.to_u64())
+    wr_u32(t + 56u64, if period > 0i32 { period.to_u32() } else { 0u32 })
+    wr_u64(t + 48u64, dpc)
+    wr_u8(t + 3u64, 1u8)
+    wr_i32(t + 4u64, 0i32)
+    was
+}
+
+@overflow(wrap)
+priv fn w2_init_dpc(dpc: u64, routine: u64, ctx: u64, dpc_type: u8) needs { std.Unsafe } {
+    if dpc == 0u64 { return }
+    zero_bytes(dpc, 64u64)
+    wr_u8(dpc, dpc_type)
+    wr_u8(dpc + 1u64, 1u8)
+    wr_u64(dpc + 24u64, routine)
+    wr_u64(dpc + 32u64, ctx)
+}
+
+@overflow(wrap)
+priv fn w2_init_lookaside(la: u64, af: u64, ff: u64, pool_type: u32, size: u64, tag: u32, depth: u16) -> u32 needs { std.Unsafe } {
+    if la == 0u64 || size == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    zero_bytes(la, 64u64)
+    wr_u32(la + 12u64, if depth == 0u16 { 16u32 } else { depth.to_u32() })
+    wr_u32(la + 32u64, pool_type)
+    wr_u32(la + 36u64, tag)
+    wr_u64(la + 40u64, size)
+    wr_u64(la + 48u64, af)
+    wr_u64(la + 56u64, ff)
+    W14_STATUS_SUCCESS
+}
+
+@overflow(wrap)
+priv fn w2_query_int_time(base: u64) -> u64 needs { std.Unsafe, W14Atm, W14Call } {
+    let hook = rd_u64(base + W2_INT_TIME_HOOK)
+    if hook != 0u64 { return W14Call.c0(hook) }
+    W14Atm.add_64(base + W2_TICK_OFF, 10000u64) + 1u64
+}
+
+// Ke* exports
+@overflow(wrap) @export("nb_w14_ke_clear_event")
+pub fn w14_ke_clear_event(ev: u64) { if ev != 0u64 { provide { W14Atm } { W14Atm.store_32(ev + 4u64, 0u32) } } }
+
+@overflow(wrap) @export("nb_w14_ke_init_mutant")
+pub fn w14_ke_init_mutant(m: u64, initial_owner: u8) { provide { std.Unsafe, W14Bss } { w2_init_mutant(W14Bss.core_w14_ptr(), m, initial_owner) } }
+
+@overflow(wrap) @export("nb_w14_ke_init_mutex")
+pub fn w14_ke_init_mutex(m: u64, level: u32) { let _ = level; provide { std.Unsafe, W14Bss } { w2_init_mutant(W14Bss.core_w14_ptr(), m, 0u8) } }
+
+// Shared by KeReadStateMutant, KeReadStateMutex, KeReadStateQueue, KeReadStateSemaphore
+@overflow(wrap) @export("nb_w14_ke_read_disp_state")
+pub fn w14_ke_read_disp_state(obj: u64) -> i32 {
+    if obj == 0u64 { return 0i32 }
+    provide { W14Atm } { W14Atm.load_32(obj + 4u64).to_i32() }
+}
+
+@overflow(wrap) @export("nb_w14_ke_release_mutant")
+pub fn w14_ke_release_mutant(m: u64, inc: i8, abandoned: u8, wait: u8) -> u32 {
+    let _ = inc
+    let _ = wait
+    provide { std.Unsafe, W14Bss, W14Atm } { w2_release_mutant(W14Bss.core_w14_ptr(), m, abandoned) }
+}
+
+@overflow(wrap) @export("nb_w14_ke_release_mutex")
+pub fn w14_ke_release_mutex(m: u64, wait: u8) -> u32 {
+    let _ = wait
+    provide { std.Unsafe, W14Bss, W14Atm } { w2_release_mutant(W14Bss.core_w14_ptr(), m, 0u8) }
+}
+
+@overflow(wrap) @export("nb_w14_ke_init_semaphore")
+pub fn w14_ke_init_semaphore(s: u64, count: i32, limit: i32) {
+    if s == 0u64 { return }
+    provide { std.Unsafe } {
+        zero_bytes(s, 32u64)
+        wr_u8(s, 5u8)
+        wr_u8(s + 2u64, 8u8)
+        wr_i32(s + 4u64, count)
+        wr_i32(s + 24u64, limit)
+        list_init(s + 8u64)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_release_semaphore")
+pub fn w14_ke_release_semaphore(s: u64, inc: i8, adj: i32, wait: u8) -> i32 {
+    let _ = inc
+    let _ = wait
+    if s == 0u64 || adj <= 0i32 { return 0i32 }
+    provide { std.Unsafe, W14Atm } {
+        let prev = W14Atm.load_32(s + 4u64).to_i32()
+        let limit = rd_i32(s + 24u64)
+        if prev > limit - adj { return prev }
+        W14Atm.store_32(s + 4u64, (prev + adj).to_u32())
+        prev
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_init_timer_ex")
+pub fn w14_ke_init_timer_ex(t: u64, timer_type: u32) { provide { std.Unsafe } { w2_init_timer_ex(t, timer_type) } }
+@overflow(wrap) @export("nb_w14_ke_init_timer")
+pub fn w14_ke_init_timer(t: u64) { provide { std.Unsafe } { w2_init_timer_ex(t, 0u32) } }
+@overflow(wrap) @export("nb_w14_ke_init_timer2")
+pub fn w14_ke_init_timer2(t: u64, cb: u64, ctx: u64, attrs: u32) {
+    let _ = cb
+    let _ = ctx
+    provide { std.Unsafe } { w2_init_timer_ex(t, if (attrs & 1u32) != 0u32 { 1u32 } else { 0u32 }) }
+}
+
+@overflow(wrap) @export("nb_w14_ke_set_timer_ex")
+pub fn w14_ke_set_timer_ex(t: u64, due_time: i64, period: i32, dpc: u64) -> u8 {
+    provide { std.Unsafe } { w2_set_timer_ex(t, due_time, period, dpc) }
+}
+@overflow(wrap) @export("nb_w14_ke_set_timer")
+pub fn w14_ke_set_timer(t: u64, due_time: i64, dpc: u64) -> u8 {
+    provide { std.Unsafe } { w2_set_timer_ex(t, due_time, 0i32, dpc) }
+}
+@overflow(wrap) @export("nb_w14_ke_set_coalescable_timer")
+pub fn w14_ke_set_coalescable_timer(t: u64, due_time: i64, period: u32, delay: u32, dpc: u64) -> u8 {
+    let _ = delay
+    provide { std.Unsafe } { w2_set_timer_ex(t, due_time, period.to_i32(), dpc) }
+}
+
+// Shared by KeCancelTimer and KeCancelTimer2
+@overflow(wrap) @export("nb_w14_ke_cancel_timer")
+pub fn w14_ke_cancel_timer(t: u64) -> u8 {
+    if t == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let was = rd_u8(t + 3u64)
+        wr_u8(t + 3u64, 0u8)
+        wr_u32(t + 56u64, 0u32)
+        was
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_read_state_timer")
+pub fn w14_ke_read_state_timer(t: u64) -> u8 {
+    if t == 0u64 { return 0u8 }
+    provide { W14Atm } { if W14Atm.load_32(t + 4u64) != 0u32 { 1u8 } else { 0u8 } }
+}
+
+@overflow(wrap) @export("nb_w14_ke_init_dpc")
+pub fn w14_ke_init_dpc(dpc: u64, routine: u64, ctx: u64) { provide { std.Unsafe } { w2_init_dpc(dpc, routine, ctx, 19u8) } }
+@overflow(wrap) @export("nb_w14_ke_init_threaded_dpc")
+pub fn w14_ke_init_threaded_dpc(dpc: u64, routine: u64, ctx: u64) { provide { std.Unsafe } { w2_init_dpc(dpc, routine, ctx, 24u8) } }
+@overflow(wrap) @export("nb_w14_ke_set_importance_dpc")
+pub fn w14_ke_set_importance_dpc(dpc: u64, importance: u32) { if dpc != 0u64 { provide { std.Unsafe } { wr_u8(dpc + 1u64, importance.to_u8()) } } }
+@overflow(wrap) @export("nb_w14_ke_set_target_proc_dpc")
+pub fn w14_ke_set_target_proc_dpc(dpc: u64, number: u8) { if dpc != 0u64 { provide { std.Unsafe } { wr_u16(dpc + 2u64, number.to_u16()) } } }
+
+@overflow(wrap) @export("nb_w14_ke_insert_queue_dpc")
+pub fn w14_ke_insert_queue_dpc(dpc: u64, arg1: u64, arg2: u64) -> u8 {
+    if dpc == 0u64 { return 0u8 }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        if W14Atm.xchg_64(dpc + 56u64, 1u64) != 0u64 { return 0u8 }
+        wr_u64(dpc + 40u64, arg1)
+        wr_u64(dpc + 48u64, arg2)
+        let _ = W14Atm.add_64(W14Bss.core_w14_ptr() + W2_DPC_QUEUED, 1u64)
+        1u8
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_remove_queue_dpc")
+pub fn w14_ke_remove_queue_dpc(dpc: u64) -> u8 {
+    if dpc == 0u64 { return 0u8 }
+    provide { W14Atm } { if W14Atm.xchg_64(dpc + 56u64, 0u64) != 0u64 { 1u8 } else { 0u8 } }
+}
+
+@overflow(wrap) @export("nb_w14_ke_init_queue")
+pub fn w14_ke_init_queue(q: u64, count: u32) {
+    if q == 0u64 { return }
+    provide { std.Unsafe } {
+        zero_bytes(q, 64u64)
+        wr_u8(q, 4u8)
+        wr_u8(q + 2u64, 16u8)
+        wr_u32(q + 44u64, if count == 0u32 { 1u32 } else { count })
+        list_init(q + 8u64)
+        list_init(q + 24u64)
+        list_init(q + 48u64)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_insert_queue")
+pub fn w14_ke_insert_queue(q: u64, entry: u64) -> i32 {
+    if q == 0u64 || entry == 0u64 { return 0i32 }
+    provide { std.Unsafe } {
+        let prev = rd_i32(q + 4u64)
+        list_insert_tail(q + 24u64, entry)
+        wr_i32(q + 4u64, prev + 1i32)
+        prev
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_insert_head_queue")
+pub fn w14_ke_insert_head_queue(q: u64, entry: u64) -> i32 {
+    if q == 0u64 || entry == 0u64 { return 0i32 }
+    provide { std.Unsafe } {
+        let prev = rd_i32(q + 4u64)
+        list_insert_head(q + 24u64, entry)
+        wr_i32(q + 4u64, prev + 1i32)
+        prev
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_remove_queue")
+pub fn w14_ke_remove_queue(q: u64, wait_mode: i8, timeout: u64) -> u64 {
+    let _ = wait_mode
+    let _ = timeout
+    if q == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let e = list_remove_head(q + 24u64)
+        if e != 0u64 {
+            let st = rd_i32(q + 4u64)
+            if st > 0i32 { wr_i32(q + 4u64, st - 1i32) }
+        }
+        e
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_rundown_queue")
+pub fn w14_ke_rundown_queue(q: u64) -> u64 {
+    if q == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let head = q + 24u64
+        if list_empty(head) { return 0u64 }
+        let first = rd_u64(head)
+        let last = rd_u64(head + 8u64)
+        wr_u64(last, first)
+        wr_u64(first + 8u64, last)
+        list_init(head)
+        wr_i32(q + 4u64, 0i32)
+        first
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_init_dev_queue")
+pub fn w14_ke_init_dev_queue(dq: u64) {
+    if dq == 0u64 { return }
+    provide { std.Unsafe } {
+        zero_bytes(dq, 40u64)
+        wr_u16(dq, 20u16)
+        wr_u16(dq + 2u64, 40u16)
+        list_init(dq + 8u64)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_insert_dev_queue")
+pub fn w14_ke_insert_dev_queue(dq: u64, entry: u64) -> u8 {
+    if dq == 0u64 || entry == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        if rd_u8(dq + 32u64) == 0u8 {
+            wr_u8(dq + 32u64, 1u8)
+            wr_u8(entry + 20u64, 0u8)
+            return 0u8
+        }
+        list_insert_tail(dq + 8u64, entry)
+        wr_u8(entry + 20u64, 1u8)
+        1u8
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_insert_by_key_dev_q")
+pub fn w14_ke_insert_by_key_dev_q(dq: u64, entry: u64, sort_key: u32) -> u8 {
+    if dq == 0u64 || entry == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        wr_u32(entry + 16u64, sort_key)
+        if rd_u8(dq + 32u64) == 0u8 {
+            wr_u8(dq + 32u64, 1u8)
+            wr_u8(entry + 20u64, 0u8)
+            return 0u8
+        }
+        let head = dq + 8u64
+        let cur = rd_u64(head)
+        while cur != head {
+            if sort_key < rd_u32(cur + 16u64) { break }
+            cur = rd_u64(cur)
+        }
+        let prev = rd_u64(cur + 8u64)
+        wr_u64(entry, cur)
+        wr_u64(entry + 8u64, prev)
+        wr_u64(prev, entry)
+        wr_u64(cur + 8u64, entry)
+        wr_u8(entry + 20u64, 1u8)
+        1u8
+    }
+}
+
+// Shared by KeQueryInterruptTimePrecise and KeQueryUnbiasedInterruptTimePrecise
+@overflow(wrap) @export("nb_w14_ke_query_int_time_precise")
+pub fn w14_ke_query_int_time_precise(qpc: u64) -> u64 {
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let t = w2_query_int_time(W14Bss.core_w14_ptr())
+        if qpc != 0u64 { wr_u64(qpc, t) }
+        t
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_query_unb_int_time")
+pub fn w14_ke_query_unb_int_time() -> u64 {
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        w2_query_int_time(W14Bss.core_w14_ptr())
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_query_sys_time_precise")
+pub fn w14_ke_query_sys_time_precise(out: u64) {
+    if out == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let hook = rd_u64(base + W2_SYS_TIME_HOOK)
+        let t = if hook != 0u64 {
+            W14Call.c0(hook)
+        } else {
+            134116992000000000u64 + W14Atm.add_64(base + W2_TICK_OFF, 10000u64) + 1u64
+        }
+        wr_u64(out, t)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_bugcheck")
+pub fn w14_ke_bugcheck(code: u32) {
+    provide { std.Unsafe, W14Bss } {
+        wr_u32(W14Bss.core_w14_ptr() + W2_BUGCHECK_CODE, code)
+    }
+    assert false
+}
+
+// Ex* exports (Wave 2)
+// Shared by ExInitializeResourceLite and ExDeleteResourceLite
+@overflow(wrap) @export("nb_w14_ex_zero_res")
+pub fn w14_ex_zero_res(res: u64) -> u32 {
+    if res == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        zero_bytes(res, 32u64)
+        W14_STATUS_SUCCESS
+    }
+}
+
+// Shared by ExAcquireResourceExclusiveLite and ExTryToAcquireResourceExclusiveLite
+@overflow(wrap) @export("nb_w14_ex_acq_res_excl")
+pub fn w14_ex_acq_res_excl(res: u64, wait: u8) -> u8 {
+    let _ = wait
+    if res == 0u64 { return 0u8 }
+    provide { std.Unsafe, W14Bss } {
+        let tid = w2_cur_tid(W14Bss.core_w14_ptr())
+        let active = rd_i32(res + 8u64)
+        if active < 0i32 && rd_u64(res + 16u64) == tid {
+            wr_i32(res + 8u64, active - 1i32)
+            return 1u8
+        }
+        if active == 0i32 {
+            wr_i32(res + 8u64, -1i32)
+            wr_u64(res + 16u64, tid)
+            wr_i32(res + 12u64, 1i32)
+            return 1u8
+        }
+        0u8
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_acq_res_shared")
+pub fn w14_ex_acq_res_shared(res: u64, wait: u8) -> u8 {
+    let _ = wait
+    if res == 0u64 { return 0u8 }
+    provide { std.Unsafe, W14Bss } {
+        let tid = w2_cur_tid(W14Bss.core_w14_ptr())
+        let active = rd_i32(res + 8u64)
+        if active >= 0i32 {
+            wr_i32(res + 8u64, active + 1i32)
+            wr_i32(res + 12u64, rd_i32(res + 12u64) + 1i32)
+            return 1u8
+        }
+        if rd_u64(res + 16u64) == tid {
+            wr_i32(res + 8u64, active - 1i32)
+            return 1u8
+        }
+        0u8
+    }
+}
+
+// Shared by ExReleaseResourceLite, ExReleaseResourceForThreadLite, ExReleaseResourceAndLeaveCriticalRegion
+@overflow(wrap) @export("nb_w14_ex_rel_res")
+pub fn w14_ex_rel_res(res: u64) {
+    if res == 0u64 { return }
+    provide { std.Unsafe } {
+        let active = rd_i32(res + 8u64)
+        if active < 0i32 {
+            let next = active + 1i32
+            wr_i32(res + 8u64, next)
+            if next == 0i32 {
+                wr_u64(res + 16u64, 0u64)
+                wr_i32(res + 12u64, 0i32)
+            }
+        } else if active > 0i32 {
+            wr_i32(res + 8u64, active - 1i32)
+            let oc = rd_i32(res + 12u64)
+            if oc > 0i32 { wr_i32(res + 12u64, oc - 1i32) }
+        }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_is_res_acq_excl")
+pub fn w14_ex_is_res_acq_excl(res: u64) -> u8 {
+    if res == 0u64 { return 0u8 }
+    provide { std.Unsafe, W14Bss } {
+        if rd_i32(res + 8u64) < 0i32 && rd_u64(res + 16u64) == w2_cur_tid(W14Bss.core_w14_ptr()) { 1u8 } else { 0u8 }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_is_res_acq_shared")
+pub fn w14_ex_is_res_acq_shared(res: u64) -> u32 {
+    if res == 0u64 { return 0u32 }
+    provide { std.Unsafe, W14Bss } {
+        let active = rd_i32(res + 8u64)
+        if active > 0i32 { return active.to_u32() }
+        if active < 0i32 && rd_u64(res + 16u64) == w2_cur_tid(W14Bss.core_w14_ptr()) {
+            return (0i32 - active).to_u32()
+        }
+        0u32
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_init_lookaside_ex")
+pub fn w14_ex_init_lookaside_ex(la: u64, af: u64, ff: u64, pool_type: u32, flags: u32, size: u64, tag: u32, depth: u16) -> u32 {
+    let _ = flags
+    provide { std.Unsafe } { w2_init_lookaside(la, af, ff, pool_type, size, tag, depth) }
+}
+@overflow(wrap) @export("nb_w14_ex_init_np_lookaside")
+pub fn w14_ex_init_np_lookaside(la: u64, af: u64, ff: u64, flags: u32, size: u64, tag: u32, depth: u16) {
+    let _ = flags
+    provide { std.Unsafe } { let _ = w2_init_lookaside(la, af, ff, 0u32, size, tag, depth) }
+}
+@overflow(wrap) @export("nb_w14_ex_init_p_lookaside")
+pub fn w14_ex_init_p_lookaside(la: u64, af: u64, ff: u64, flags: u32, size: u64, tag: u32, depth: u16) {
+    let _ = flags
+    provide { std.Unsafe } { let _ = w2_init_lookaside(la, af, ff, 1u32, size, tag, depth) }
+}
+
+// Shared by ExDelete{,NPaged,Paged}LookasideList{Ex,}
+@overflow(wrap) @export("nb_w14_ex_del_lookaside")
+pub fn w14_ex_del_lookaside(la: u64) {
+    if la == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let ff = rd_u64(la + 56u64)
+        let tag = rd_u32(la + 36u64)
+        let cur = rd_u64(la)
+        while cur != 0u64 {
+            let next = rd_u64(cur)
+            if ff != 0u64 { let _ = W14Call.c1(ff, cur) } else { w2_pool_free(base, cur, tag) }
+            cur = next
+        }
+        wr_u64(la, 0u64)
+        wr_u32(la + 8u64, 0u32)
+    }
+}
+
+// Shared by ExAllocateFrom{,NPaged,Paged}LookasideList{Ex,}
+@overflow(wrap) @export("nb_w14_ex_alloc_lookaside")
+pub fn w14_ex_alloc_lookaside(la: u64) -> u64 {
+    if la == 0u64 { return 0u64 }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        wr_u32(la + 16u64, rd_u32(la + 16u64) + 1u32)
+        let head = rd_u64(la)
+        if head != 0u64 {
+            wr_u64(la, rd_u64(head))
+            let depth = rd_u32(la + 8u64)
+            if depth > 0u32 { wr_u32(la + 8u64, depth - 1u32) }
+            return head
+        }
+        wr_u32(la + 20u64, rd_u32(la + 20u64) + 1u32)
+        let af = rd_u64(la + 48u64)
+        let size = rd_u64(la + 40u64)
+        let tag = rd_u32(la + 36u64)
+        if af != 0u64 { return W14Call.c3(af, rd_u32(la + 32u64).to_u64(), size, tag.to_u64()) }
+        w2_pool_alloc(W14Bss.core_w14_ptr(), if size < 8u64 { 8u64 } else { size }, tag)
+    }
+}
+
+// Shared by ExFreeTo{,NPaged,Paged}LookasideList{Ex,}
+@overflow(wrap) @export("nb_w14_ex_free_lookaside")
+pub fn w14_ex_free_lookaside(la: u64, entry: u64) {
+    if la == 0u64 || entry == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        wr_u32(la + 24u64, rd_u32(la + 24u64) + 1u32)
+        let depth = rd_u32(la + 8u64)
+        if depth < rd_u32(la + 12u64) {
+            wr_u64(entry, rd_u64(la))
+            wr_u64(la, entry)
+            wr_u32(la + 8u64, depth + 1u32)
+            return
+        }
+        wr_u32(la + 28u64, rd_u32(la + 28u64) + 1u32)
+        let ff = rd_u64(la + 56u64)
+        if ff != 0u64 { let _ = W14Call.c1(ff, entry) } else { w2_pool_free(W14Bss.core_w14_ptr(), entry, rd_u32(la + 36u64)) }
+    }
+}
+
+// Shared by ExAcquirePushLockSharedEx
+@overflow(wrap) @export("nb_w14_ex_acq_push_shared")
+pub fn w14_ex_acq_push_shared(pl: u64, flags: u32) {
+    let _ = flags
+    if pl != 0u64 { provide { W14Atm } { rw_acquire_shared_64(pl) } }
+}
+@overflow(wrap) @export("nb_w14_ex_rel_push_shared")
+pub fn w14_ex_rel_push_shared(pl: u64, flags: u32) {
+    let _ = flags
+    if pl != 0u64 { provide { W14Atm } { let _ = W14Atm.sub_64(pl, 2u64) } }
+}
+@overflow(wrap) @export("nb_w14_ex_conv_push_excl_to_sh")
+pub fn w14_ex_conv_push_excl_to_sh(pl: u64) { if pl != 0u64 { provide { W14Atm } { W14Atm.store_64(pl, 2u64) } } }
+
+@overflow(wrap) @export("nb_w14_ex_acq_fast_mutex_unsafe")
+pub fn w14_ex_acq_fast_mutex_unsafe(fm: u64) {
+    if fm == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        while W14Atm.xchg_32(fm, 0u32) == 0u32 {}
+        wr_u64(fm + 8u64, w2_cur_tid(W14Bss.core_w14_ptr()))
+    }
+}
+@overflow(wrap) @export("nb_w14_ex_rel_fast_mutex_unsafe")
+pub fn w14_ex_rel_fast_mutex_unsafe(fm: u64) {
+    if fm == 0u64 { return }
+    provide { std.Unsafe, W14Atm } {
+        wr_u64(fm + 8u64, 0u64)
+        W14Atm.store_32(fm, 1u32)
+    }
+}
+@overflow(wrap) @export("nb_w14_ex_try_acq_fast_mutex")
+pub fn w14_ex_try_acq_fast_mutex(fm: u64) -> u8 {
+    if fm == 0u64 { return 0u8 }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        if W14Atm.cas_32(fm, 1u32, 0u32) == 1u32 {
+            wr_u64(fm + 8u64, w2_cur_tid(W14Bss.core_w14_ptr()))
+            return 1u8
+        }
+        0u8
+    }
+}
+
+// Shared by ExAcquireSpinLockExclusive and ExAcquireSpinLockExclusiveAtDpcLevel
+@overflow(wrap) @export("nb_w14_ex_acq_spin_excl")
+pub fn w14_ex_acq_spin_excl(sl: u64) -> u8 {
+    if sl != 0u64 { provide { W14Atm } { spin_acquire_32(sl) } }
+    0u8
+}
+// Shared by ExReleaseSpinLockExclusive and ExReleaseSpinLockExclusiveFromDpcLevel
+@overflow(wrap) @export("nb_w14_ex_rel_spin_excl")
+pub fn w14_ex_rel_spin_excl(sl: u64) { if sl != 0u64 { provide { W14Atm } { W14Atm.store_32(sl, 0u32) } } }
+// Shared by ExAcquireSpinLockShared and ExAcquireSpinLockSharedAtDpcLevel
+@overflow(wrap) @export("nb_w14_ex_acq_spin_shared")
+pub fn w14_ex_acq_spin_shared(sl: u64) -> u8 {
+    if sl != 0u64 { provide { W14Atm } { rw_acquire_shared_32(sl) } }
+    0u8
+}
+// Shared by ExReleaseSpinLockShared and ExReleaseSpinLockSharedFromDpcLevel
+@overflow(wrap) @export("nb_w14_ex_rel_spin_shared")
+pub fn w14_ex_rel_spin_shared(sl: u64) { if sl != 0u64 { provide { W14Atm } { let _ = W14Atm.sub_32(sl, 2u32) } } }
+
+@overflow(wrap) @export("nb_w14_ex_free_pool2")
+pub fn w14_ex_free_pool2(ptr: u64, tag: u32, params: u64, param_count: u32) {
+    let _ = params
+    let _ = param_count
+    provide { std.Unsafe, W14Bss, W14Call } { w2_pool_free(W14Bss.core_w14_ptr(), ptr, tag) }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_ansi_to_unicode")
+pub fn w14_rtl_ansi_to_unicode(dst: u64, src: u64, alloc_dst: u8) -> u32 {
+    if dst == 0u64 || src == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let chars = rd_u16(src)
+        let need = (chars + 1u16) * 2u16
+        let out_buf = rd_u64(dst + 8u64)
+        let out_max = rd_u16(dst + 2u64)
+        if alloc_dst != 0u8 {
+            out_buf = w2_pool_alloc(W14Bss.core_w14_ptr(), need.to_u64(), 0x72747355u32)
+            if out_buf == 0u64 { return W14_STATUS_NO_MEMORY }
+            out_max = need
+            wr_u64(dst + 8u64, out_buf)
+            wr_u16(dst + 2u64, out_max)
+        } else if out_buf == 0u64 || out_max < chars * 2u16 {
+            return W14_STATUS_BUFFER_OVERFLOW
+        }
+        let src_buf = rd_u64(src + 8u64)
+        let i = 0u64
+        while i < chars.to_u64() {
+            let ch = if src_buf != 0u64 { rd_u8(src_buf + i).to_u16() } else { 0u16 }
+            wr_u16(out_buf + i * 2u64, ch)
+            i = i + 1u64
+        }
+        let byte_len = chars * 2u16
+        wr_u16(dst, byte_len)
+        if byte_len + 2u16 <= out_max { wr_u16(out_buf + chars.to_u64() * 2u64, 0u16) }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_unicode_to_ansi")
+pub fn w14_rtl_unicode_to_ansi(dst: u64, src: u64, alloc_dst: u8) -> u32 {
+    if dst == 0u64 || src == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let chars = rd_u16(src) >> 1
+        let need = chars + 1u16
+        let out_buf = rd_u64(dst + 8u64)
+        let out_max = rd_u16(dst + 2u64)
+        if alloc_dst != 0u8 {
+            out_buf = w2_pool_alloc(W14Bss.core_w14_ptr(), need.to_u64(), 0x72747341u32)
+            if out_buf == 0u64 { return W14_STATUS_NO_MEMORY }
+            out_max = need
+            wr_u64(dst + 8u64, out_buf)
+            wr_u16(dst + 2u64, out_max)
+        } else if out_buf == 0u64 || out_max < chars {
+            return W14_STATUS_BUFFER_OVERFLOW
+        }
+        let src_buf = rd_u64(src + 8u64)
+        let i = 0u64
+        while i < chars.to_u64() {
+            let u = if src_buf != 0u64 { rd_u16(src_buf + i * 2u64) } else { 0u16 }
+            wr_u8(out_buf + i, if u <= 0x7Fu16 { u.to_u8() } else { 63u8 })
+            i = i + 1u64
+        }
+        wr_u16(dst, chars)
+        if chars + 1u16 <= out_max { wr_u8(out_buf + chars.to_u64(), 0u8) }
+        W14_STATUS_SUCCESS
+    }
+}
+
+// =========================================================================
+// Section 4: Wave 3 (wdm_wave3_io_mm.c — 24 pure exports + hooks)
+//   _vsnwprintf (va_list) lives in rt_varargs.c.
+//   NOTE: Preserves exact wdm_wave3_io_mm.c MDL offsets (0x18=start_va,
+//   0x20=mapped_sys_va); differs from WDK/wave4 (0x18=mapped_sys_va, 0x20=start_va).
+// =========================================================================
+
+@overflow(wrap) @export("nb_w14_w3_set_etw_sink")
+pub fn w14_w3_set_etw_sink(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W3_ETW_SINK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w3_set_assert_hook")
+pub fn w14_w3_set_assert_hook(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W3_ASSERT_HOOK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w3_set_purecall_hook")
+pub fn w14_w3_set_purecall_hook(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W3_PURECALL_HOOK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w3_set_dpc_flush_hook")
+pub fn w14_w3_set_dpc_flush_hook(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W3_DPC_FLUSH_HOOK, fn_ptr) } }
+@overflow(wrap) @export("nb_w14_w3_set_obj_deref_hook")
+pub fn w14_w3_set_obj_deref_hook(fn_ptr: u64) { provide { std.Unsafe, W14Bss } { wr_u64(W14Bss.core_w14_ptr() + W3_OBJ_DEREF_HOOK, fn_ptr) } }
+
+@overflow(wrap)
+priv fn w3_find_etw(base: u64, handle: u64) -> u64 needs { std.Unsafe } {
+    if handle == 0u64 { return 0u64 }
+    let i = 0u32
+    while i < W3_ETW_MAX {
+        let e = base + W3_ETW_BASE + i.to_u64() * 64u64
+        if rd_u8(e + 56u64) != 0u8 && rd_u64(e) == handle { return e }
+        i = i + 1u32
+    }
+    0u64
+}
+
+@overflow(wrap)
+priv fn w3_find_reg(base: u64, path: u64, name: u64) -> u64 needs { std.Unsafe } {
+    let i = 0u32
+    while i < W3_REG_MAX {
+        let e = base + W3_REG_BASE + i.to_u64() * W3_REG_STRIDE
+        if rd_u8(e + 648u64) != 0u8 && wstr_eq_ci(e, path) && wstr_eq_ci(e + 256u64, name) {
+            return e
+        }
+        i = i + 1u32
+    }
+    0u64
+}
+
+@overflow(wrap) @export("nb_w14_etw_activity_id_ctrl")
+pub fn w14_etw_activity_id_ctrl(control_code: u32, activity_id: u64) -> u32 {
+    if activity_id == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        let base = W14Bss.core_w14_ptr()
+        let cur = base + W3_ACTIVITY_ID
+        if control_code == 1u32 {
+            copy_bytes(activity_id, cur, 16u64)
+            return W14_STATUS_SUCCESS
+        }
+        if control_code == 2u32 {
+            copy_bytes(cur, activity_id, 16u64)
+            return W14_STATUS_SUCCESS
+        }
+        if control_code == 3u32 {
+            w3_gen_guid(base, activity_id)
+            return W14_STATUS_SUCCESS
+        }
+        if control_code == 4u32 {
+            let p0 = rd_u64(cur)
+            let p1 = rd_u64(cur + 8u64)
+            copy_bytes(cur, activity_id, 16u64)
+            wr_u64(activity_id, p0)
+            wr_u64(activity_id + 8u64, p1)
+            return W14_STATUS_SUCCESS
+        }
+        if control_code == 5u32 {
+            let p0 = rd_u64(cur)
+            let p1 = rd_u64(cur + 8u64)
+            w3_gen_guid(base, cur)
+            wr_u64(activity_id, p0)
+            wr_u64(activity_id + 8u64, p1)
+            return W14_STATUS_SUCCESS
+        }
+        W14_STATUS_INVALID_PARAMETER
+    }
+}
+
+@overflow(wrap) @export("nb_w14_etw_register")
+pub fn w14_etw_register(provider_id: u64, enable_cb: u64, cb_ctx: u64, reg_handle: u64) -> u32 {
+    if provider_id == 0u64 || reg_handle == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W3_ETW_MAX {
+            let p = base + W3_ETW_BASE + i.to_u64() * 64u64
+            if rd_u8(p + 56u64) == 0u8 {
+                copy_bytes(p + 8u64, provider_id, 16u64)
+                wr_u64(p + 24u64, enable_cb)
+                wr_u64(p + 32u64, cb_ctx)
+                wr_u32(p + 40u64, 0u32)
+                wr_u32(p + 44u64, 0u32)
+                wr_u64(p + 48u64, 0u64)
+                let h = W3_ETW_HANDLE_BASE + W14Atm.add_64(base + W3_ETW_SEQ, 1u64)
+                wr_u64(p, h)
+                wr_u8(p + 56u64, 1u8)
+                wr_u64(reg_handle, h)
+                return W14_STATUS_SUCCESS
+            }
+            i = i + 1u32
+        }
+        wr_u64(reg_handle, 0u64)
+        W14_STATUS_NO_MEMORY
+    }
+}
+
+@overflow(wrap) @export("nb_w14_etw_set_info")
+pub fn w14_etw_set_info(reg_handle: u64, info_class: u32, info_ptr: u64, info_len: u32) -> u32 {
+    provide { std.Unsafe, W14Bss } {
+        let p = w3_find_etw(W14Bss.core_w14_ptr(), reg_handle)
+        if p == 0u64 { return W14_STATUS_INVALID_HANDLE }
+        if info_len > 0u32 && info_ptr == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+        wr_u32(p + 40u64, info_class)
+        wr_u32(p + 44u64, info_len)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_etw_unregister")
+pub fn w14_etw_unregister(reg_handle: u64) -> u32 {
+    provide { std.Unsafe, W14Bss } {
+        let p = w3_find_etw(W14Bss.core_w14_ptr(), reg_handle)
+        if p == 0u64 { return W14_STATUS_INVALID_HANDLE }
+        wr_u8(p + 56u64, 0u8)
+        wr_u64(p, 0u64)
+        wr_u64(p + 24u64, 0u64)
+        wr_u64(p + 32u64, 0u64)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap)
+priv fn w3_etw_write_common(base: u64, reg_handle: u64, desc: u64, act_id: u64, rel_act_id: u64, count: u32, data: u64) -> u32 needs { std.Unsafe, W14Call } {
+    let p = w3_find_etw(base, reg_handle)
+    if p == 0u64 { return W14_STATUS_INVALID_HANDLE }
+    if desc == 0u64 || (count > 0u32 && data == 0u64) { return W14_STATUS_INVALID_PARAMETER }
+    wr_u64(p + 48u64, rd_u64(p + 48u64) + 1u64)
+    let sink = rd_u64(base + W3_ETW_SINK)
+    if sink != 0u64 {
+        let _ = W14Call.c6(sink, reg_handle, desc, act_id, rel_act_id, count.to_u64(), data)
+    }
+    W14_STATUS_SUCCESS
+}
+
+@overflow(wrap) @export("nb_w14_etw_write")
+pub fn w14_etw_write(reg_handle: u64, desc: u64, act_id: u64, count: u32, data: u64) -> u32 {
+    provide { std.Unsafe, W14Bss, W14Call } {
+        w3_etw_write_common(W14Bss.core_w14_ptr(), reg_handle, desc, act_id, 0u64, count, data)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_etw_write_transfer")
+pub fn w14_etw_write_transfer(reg_handle: u64, desc: u64, act_id: u64, rel_act_id: u64, count: u32, data: u64) -> u32 {
+    provide { std.Unsafe, W14Bss, W14Call } {
+        w3_etw_write_common(W14Bss.core_w14_ptr(), reg_handle, desc, act_id, rel_act_id, count, data)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_alloc_err_log")
+pub fn w14_io_alloc_err_log(io_object: u64, entry_size: u8) -> u64 {
+    if io_object == 0u64 || entry_size == 0u8 || entry_size > W3_ERR_LOG_MAX_SIZE { return 0u64 }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W3_ERR_LOG_MAX {
+            let s = base + W3_ERR_LOG_BASE + i.to_u64() * W3_ERR_LOG_STRIDE
+            if rd_u8(s + 9u64) == 0u8 {
+                let pkt = s + 16u64
+                zero_bytes(pkt, entry_size.to_u64())
+                wr_u64(s, io_object)
+                wr_u8(s + 8u64, entry_size)
+                wr_u8(s + 10u64, 0u8)
+                wr_u8(s + 9u64, 1u8)
+                return pkt
+            }
+            i = i + 1u32
+        }
+        0u64
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_attach_dev_stack")
+pub fn w14_io_attach_dev_stack(source_device: u64, target_device: u64) -> u64 {
+    if source_device == 0u64 || target_device == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let cur = target_device
+        let depth = 0u32
+        while depth < 64u32 {
+            let next = rd_u64(cur + DEV_OFF_ATTACHED_DEV)
+            if next == 0u64 { break }
+            cur = next
+            depth = depth + 1u32
+        }
+        wr_u64(cur + DEV_OFF_ATTACHED_DEV, source_device)
+        let target_stack = rd_i8(cur + DEV_OFF_STACK_SIZE)
+        wr_i8(source_device + DEV_OFF_STACK_SIZE, target_stack + 1i8)
+        cur
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_create_symlink")
+pub fn w14_io_create_symlink(link_name: u64, device_name: u64) -> u32 {
+    if link_name == 0u64 || device_name == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss } {
+        let lbuf = rd_u64(link_name + 8u64)
+        let llen = (rd_u16(link_name) >> 1).to_u64()
+        let dbuf = rd_u64(device_name + 8u64)
+        let dlen = (rd_u16(device_name) >> 1).to_u64()
+        if lbuf == 0u64 || llen == 0u64 || dbuf == 0u64 || dlen == 0u64 {
+            return W14_STATUS_INVALID_PARAMETER
+        }
+        let cmp_len = if llen < (W3_SYMLINK_MAX_CHARS - 1u64) { llen } else { W3_SYMLINK_MAX_CHARS - 1u64 }
+        let base = W14Bss.core_w14_ptr()
+        let free_slot = 0u64
+        let i = 0u32
+        while i < W3_SYMLINK_MAX {
+            let s = base + W3_SYMLINK_BASE + i.to_u64() * W3_SYMLINK_STRIDE
+            if rd_u8(s + 512u64) != 0u8 {
+                if wstr_eq_ci_ptr_len(s, lbuf, cmp_len) {
+                    return W14_STATUS_OBJECT_NAME_COLLISION
+                }
+            } else if free_slot == 0u64 {
+                free_slot = s
+            }
+            i = i + 1u32
+        }
+        if free_slot == 0u64 { return W14_STATUS_INSUFFICIENT_RESOURCES }
+        copy_wstr(free_slot, W3_SYMLINK_MAX_CHARS, lbuf, llen)
+        copy_wstr(free_slot + 256u64, W3_SYMLINK_MAX_CHARS, dbuf, dlen)
+        wr_u8(free_slot + 512u64, 1u8)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_write_err_log")
+pub fn w14_io_write_err_log(el_entry: u64) {
+    if el_entry == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W3_ERR_LOG_MAX {
+            let s = base + W3_ERR_LOG_BASE + i.to_u64() * W3_ERR_LOG_STRIDE
+            if rd_u8(s + 9u64) != 0u8 && (s + 16u64) == el_entry {
+                wr_u8(s + 10u64, 1u8)
+                wr_u8(s + 9u64, 0u8)
+                let _ = W14Atm.add_64(base + W3_ERR_LOG_COUNT, 1u64)
+                return
+            }
+            i = i + 1u32
+        }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_flush_queued_dpcs")
+pub fn w14_ke_flush_queued_dpcs() {
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let _ = W14Atm.add_64(base + W3_DPC_FLUSHES, 1u64)
+        let hook = rd_u64(base + W3_DPC_FLUSH_HOOK)
+        if hook != 0u64 { let _ = W14Call.c0(hook) }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_mm_map_locked_pages")
+pub fn w14_mm_map_locked_pages(mdl: u64, access_mode: i8, cache_type: u32, req_va: u64, bugcheck: u32, prio: u32) -> u64 {
+    let _ = access_mode
+    let _ = cache_type
+    let _ = req_va
+    let _ = bugcheck
+    let _ = prio
+    if mdl == 0u64 { return 0u64 }
+    provide { std.Unsafe } {
+        let flags = rd_u16(mdl + 0x0Au64)
+        let mapped = rd_u64(mdl + 0x20u64)
+        if (flags & MDL_MAPPED_TO_SYSTEM_VA) != 0u16 && mapped != 0u64 { return mapped }
+        let start_va = rd_u64(mdl + 0x18u64)
+        if start_va == 0u64 { return 0u64 }
+        let va = start_va + rd_u32(mdl + 0x2Cu64).to_u64()
+        wr_u64(mdl + 0x20u64, va)
+        wr_u16(mdl + 0x0Au64, flags | MDL_MAPPED_TO_SYSTEM_VA)
+        va
+    }
+}
+
+@overflow(wrap) @export("nb_w14_obf_deref_object")
+pub fn w14_obf_deref_object(object: u64) -> i64 {
+    if object == 0u64 { return 0i64 }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let _ = W14Atm.add_64(base + W3_DEREFS, 1u64)
+        let hook = rd_u64(base + W3_OBJ_DEREF_HOOK)
+        if hook != 0u64 { return W14Call.c1(hook, object).to_i64() }
+        0i64
+    }
+}
+
+@overflow(wrap) @export("nb_w14_po_reg_power_cb")
+pub fn w14_po_reg_power_cb(device_object: u64, setting_guid: u64, callback: u64, context: u64, handle: u64) -> u32 {
+    let _ = device_object
+    if setting_guid == 0u64 || callback == 0u64 || handle == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W3_POWER_CB_MAX {
+            let e = base + W3_POWER_CB_BASE + i.to_u64() * W3_POWER_CB_STRIDE
+            if rd_u8(e + 32u64) == 0u8 {
+                copy_bytes(e, setting_guid, 16u64)
+                wr_u64(e + 16u64, callback)
+                wr_u64(e + 24u64, context)
+                wr_u8(e + 32u64, 1u8)
+                wr_u64(handle, e)
+                return W14_STATUS_SUCCESS
+            }
+            i = i + 1u32
+        }
+        wr_u64(handle, 0u64)
+        W14_STATUS_INSUFFICIENT_RESOURCES
+    }
+}
+
+@overflow(wrap) @export("nb_w14_po_unreg_power_cb")
+pub fn w14_po_unreg_power_cb(handle: u64) -> u32 {
+    if handle == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W3_POWER_CB_MAX {
+            let e = base + W3_POWER_CB_BASE + i.to_u64() * W3_POWER_CB_STRIDE
+            if e == handle && rd_u8(e + 32u64) != 0u8 {
+                wr_u8(e + 32u64, 0u8)
+                wr_u64(e + 16u64, 0u64)
+                wr_u64(e + 24u64, 0u64)
+                return W14_STATUS_SUCCESS
+            }
+            i = i + 1u32
+        }
+        W14_STATUS_INVALID_HANDLE
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_assert")
+pub fn w14_rtl_assert(failed_assertion: u64, file_name: u64, line_number: u32, message: u64) {
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let _ = W14Atm.add_64(base + W3_ASSERTS, 1u64)
+        let hook = rd_u64(base + W3_ASSERT_HOOK)
+        if hook != 0u64 {
+            let _ = W14Call.c4(hook, failed_assertion, file_name, line_number.to_u64(), message)
+        }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_check_reg_key")
+pub fn w14_rtl_check_reg_key(relative_to: u32, path: u64) -> u32 {
+    let _ = relative_to
+    if path == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss } {
+        if rd_u16(path) == 0u16 { return W14_STATUS_INVALID_PARAMETER }
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < W3_REG_MAX {
+            let e = base + W3_REG_BASE + i.to_u64() * W3_REG_STRIDE
+            if rd_u8(e + 648u64) != 0u8 && wstr_eq_ci(e, path) { return W14_STATUS_SUCCESS }
+            i = i + 1u32
+        }
+        W14_STATUS_OBJECT_NAME_NOT_FOUND
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_delete_reg_val")
+pub fn w14_rtl_delete_reg_val(relative_to: u32, path: u64, value_name: u64) -> u32 {
+    let _ = relative_to
+    if path == 0u64 || value_name == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss } {
+        let e = w3_find_reg(W14Bss.core_w14_ptr(), path, value_name)
+        if e == 0u64 { return W14_STATUS_OBJECT_NAME_NOT_FOUND }
+        wr_u8(e + 648u64, 0u8)
+        wr_u32(e + 388u64, 0u32)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@export("nb_w14_rtl_find_lsb")
+pub fn w14_rtl_find_lsb(set: u64) -> i8 {
+    if set == 0u64 { return -1i8 }
+    let v = set
+    let pos: i8 = 0i8
+    if (v & 0xFFFFFFFFu64) == 0u64 { pos = pos + 32i8; v = v >> 32 }
+    if (v & 0xFFFFu64) == 0u64 { pos = pos + 16i8; v = v >> 16 }
+    if (v & 0xFFu64) == 0u64 { pos = pos + 8i8; v = v >> 8 }
+    if (v & 0xFu64) == 0u64 { pos = pos + 4i8; v = v >> 4 }
+    if (v & 0x3u64) == 0u64 { pos = pos + 2i8; v = v >> 2 }
+    if (v & 0x1u64) == 0u64 { pos = pos + 1i8 }
+    pos
+}
+
+@export("nb_w14_rtl_find_msb")
+pub fn w14_rtl_find_msb(set: u64) -> i8 {
+    if set == 0u64 { return -1i8 }
+    let v = set
+    let pos: i8 = 0i8
+    if (v & 0xFFFFFFFF00000000u64) != 0u64 { pos = pos + 32i8; v = v >> 32 }
+    if (v & 0xFFFF0000u64) != 0u64 { pos = pos + 16i8; v = v >> 16 }
+    if (v & 0xFF00u64) != 0u64 { pos = pos + 8i8; v = v >> 8 }
+    if (v & 0xF0u64) != 0u64 { pos = pos + 4i8; v = v >> 4 }
+    if (v & 0xCu64) != 0u64 { pos = pos + 2i8; v = v >> 2 }
+    if (v & 0x2u64) != 0u64 { pos = pos + 1i8 }
+    pos
+}
+
+@overflow(wrap) @export("nb_w14_rtl_query_reg_vals")
+pub fn w14_rtl_query_reg_vals(relative_to: u32, path: u64, query_table: u64, context: u64, env: u64) -> u32 {
+    let _ = relative_to
+    let _ = env
+    if path == 0u64 || query_table == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u32
+        while i < 64u32 {
+            let row = query_table + i.to_u64() * 56u64
+            let qfn = rd_u64(row)
+            let flags = rd_u32(row + 8u64)
+            let rname = rd_u64(row + 16u64)
+            if qfn == 0u64 && flags == 0u32 && rname == 0u64 { break }
+            let entry_ctx = rd_u64(row + 24u64)
+            let def_type = rd_u32(row + 32u64)
+            let def_data = rd_u64(row + 40u64)
+            let def_len = rd_u32(row + 48u64)
+            let e = if rname != 0u64 { w3_find_reg(base, path, rname) } else { 0u64 }
+            if e != 0u64 {
+                let vtype = rd_u32(e + 384u64)
+                let vlen = rd_u32(e + 388u64)
+                let vdata = e + 392u64
+                if (flags & 0x20u32) != 0u32 {
+                    if entry_ctx != 0u64 {
+                        if vtype == 4u32 && vlen >= 4u32 {
+                            copy_bytes(entry_ctx, vdata, 4u64)
+                        } else if vtype == 1u32 {
+                            let us_buf = rd_u64(entry_ctx + 8u64)
+                            let us_max = rd_u16(entry_ctx + 2u64).to_u32()
+                            if us_buf != 0u64 && us_max >= vlen {
+                                copy_bytes(us_buf, vdata, vlen.to_u64())
+                                wr_u16(entry_ctx, if vlen >= 2u32 { (vlen - 2u32).to_u16() } else { 0u16 })
+                            }
+                        } else if vlen > 0u32 {
+                            copy_bytes(entry_ctx, vdata, vlen.to_u64())
+                        }
+                    }
+                } else if qfn != 0u64 {
+                    let st = W14Call.c6(qfn, e + 256u64, vtype.to_u64(), vdata, vlen.to_u64(), context, entry_ctx).to_u32()
+                    if st.to_i32() < 0i32 { return st }
+                }
+            } else {
+                if (flags & 0x04u32) != 0u32 { return W14_STATUS_OBJECT_NAME_NOT_FOUND }
+                if (flags & 0x20u32) != 0u32 {
+                    if entry_ctx != 0u64 && def_data != 0u64 && def_len > 0u32 {
+                        copy_bytes(entry_ctx, def_data, def_len.to_u64())
+                    }
+                } else if qfn != 0u64 && def_data != 0u64 {
+                    let st = W14Call.c6(qfn, rname, def_type.to_u64(), def_data, def_len.to_u64(), context, entry_ctx).to_u32()
+                    if st.to_i32() < 0i32 { return st }
+                }
+            }
+            i = i + 1u32
+        }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_write_reg_val")
+pub fn w14_rtl_write_reg_val(relative_to: u32, path: u64, value_name: u64, value_type: u32, value_data: u64, value_len: u32) -> u32 {
+    let _ = relative_to
+    if path == 0u64 || value_name == 0u64 || (value_len > 0u32 && value_data == 0u64) {
+        return W14_STATUS_INVALID_PARAMETER
+    }
+    if value_len > W3_REG_MAX_DATA { return W14_STATUS_BUFFER_TOO_SMALL }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let e = w3_find_reg(base, path, value_name)
+        if e == 0u64 {
+            let i = 0u32
+            while i < W3_REG_MAX {
+                let slot = base + W3_REG_BASE + i.to_u64() * W3_REG_STRIDE
+                if rd_u8(slot + 648u64) == 0u8 { e = slot; break }
+                i = i + 1u32
+            }
+        }
+        if e == 0u64 { return W14_STATUS_INSUFFICIENT_RESOURCES }
+        copy_wstr(e, W3_REG_MAX_PATH, path, wcslen(path))
+        copy_wstr(e + 256u64, W3_REG_MAX_NAME, value_name, wcslen(value_name))
+        wr_u32(e + 384u64, value_type)
+        wr_u32(e + 388u64, value_len)
+        if value_len > 0u32 { copy_bytes(e + 392u64, value_data, value_len.to_u64()) }
+        wr_u8(e + 648u64, 1u8)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_purecall")
+pub fn w14_purecall() -> i32 {
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let base = W14Bss.core_w14_ptr()
+        let _ = W14Atm.add_64(base + W3_PURECALLS, 1u64)
+        let hook = rd_u64(base + W3_PURECALL_HOOK)
+        if hook != 0u64 { let _ = W14Call.c0(hook) }
+        0i32
+    }
+}
+
+// =========================================================================
+// Section 5: Wave 4 (wdm_wave4_io_ob_se.c — 60 exports, deduplicated)
+// =========================================================================
+
+@overflow(wrap) @export("nb_w14_w4_set_pool_hooks")
+pub fn w14_w4_set_pool_hooks(alloc_fn: u64, free_fn: u64) {
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        wr_u64(base + W4_ALLOC_HOOK, alloc_fn)
+        wr_u64(base + W4_FREE_HOOK, free_fn)
+    }
+}
+
+@overflow(wrap)
+priv fn w4_alloc(base: u64, bytes: u64, tag: u32) -> u64 needs { std.Unsafe, W14Atm, W14Call } {
+    let hook = rd_u64(base + W4_ALLOC_HOOK)
+    if hook != 0u64 { return W14Call.c2(hook, bytes, tag.to_u64()) }
+    let aligned = (bytes + 15u64) & (0u64 - 16u64)
+    let need = aligned + 16u64
+    let pos = W14Atm.add_64(base + W4_POOL_POS, need)
+    if pos > W4_POOL_CAP || need > W4_POOL_CAP - pos { return 0u64 }
+    let raw = base + W4_POOL_BASE + pos
+    wr_u64(raw, aligned)
+    wr_u32(raw + 8u64, tag)
+    wr_u32(raw + 12u64, W4_POOL_MAGIC)
+    zero_bytes(raw + 16u64, aligned)
+    raw + 16u64
+}
+
+@overflow(wrap)
+priv fn w4_free(base: u64, ptr: u64, tag: u32) needs { std.Unsafe, W14Call } {
+    if ptr == 0u64 { return }
+    let hook = rd_u64(base + W4_FREE_HOOK)
+    if hook != 0u64 { let _ = W14Call.c2(hook, ptr, tag.to_u64()); return }
+    let lo = base + W4_POOL_BASE + 16u64
+    let hi = base + W4_POOL_BASE + W4_POOL_CAP
+    if ptr >= lo && ptr < hi {
+        let hdr = ptr - 16u64
+        if rd_u32(hdr + 12u64) == W4_POOL_MAGIC {
+            wr_u32(hdr + 12u64, W4_POOL_FREED)
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn w4_sid_len(sid: u64) -> u32 needs { std.Unsafe } {
+    if sid == 0u64 { return 0u32 }
+    8u32 + rd_u8(sid + 1u64).to_u32() * 4u32
+}
+
+@overflow(wrap)
+priv fn w4_acl_len(acl: u64) -> u32 needs { std.Unsafe } {
+    if acl == 0u64 { return 0u32 }
+    rd_u16(acl + 2u64).to_u32()
+}
+
+// Rtl* Feature / WIL / Strings / SD / GUID
+@overflow(wrap) @export("nb_w14_rtl_query_feat_cfg")
+pub fn w14_rtl_query_feat_cfg(id: u32, kind: u32, stamp: u64, cfg: u64) -> u32 {
+    let _ = id
+    let _ = kind
+    let _ = cfg
+    if stamp != 0u64 {
+        provide { std.Unsafe, W14Bss, W14Atm } {
+            wr_u64(stamp, 1u64 + W14Atm.load_64(W14Bss.core_w14_ptr() + W4_FEAT_STAMP_OFF))
+        }
+    }
+    W14_STATUS_NOT_FOUND
+}
+
+@overflow(wrap) @export("nb_w14_rtl_query_feat_stamp")
+pub fn w14_rtl_query_feat_stamp() -> u64 {
+    provide { W14Bss, W14Atm } { 1u64 + W14Atm.load_64(W14Bss.core_w14_ptr() + W4_FEAT_STAMP_OFF) }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_reg_feat_notif")
+pub fn w14_rtl_reg_feat_notif(cb: u64, ctx: u64, stamp: u64, reg: u64) -> u32 {
+    let _ = cb
+    let _ = ctx
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        let base = W14Bss.core_w14_ptr()
+        if stamp != 0u64 { wr_u64(stamp, 1u64 + W14Atm.load_64(base + W4_FEAT_STAMP_OFF)) }
+        if reg != 0u64 { wr_u64(reg, 1u64 + W14Atm.add_64(base + W4_FEAT_NOTIF_OFF, 1u64)) }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_reg_feat_provider")
+pub fn w14_rtl_reg_feat_provider(provider: u64) -> u32 {
+    let _ = provider
+    provide { W14Bss, W14Atm } { let _ = W14Atm.add_64(W14Bss.core_w14_ptr() + W4_FEAT_PROV, 1u64) }
+    W14_STATUS_SUCCESS
+}
+
+@overflow(wrap) @export("nb_w14_rtl_record_feat_usage")
+pub fn w14_rtl_record_feat_usage(feature_id: u32, kind: u32, addend: u32, ctx: u64) -> u32 {
+    let _ = feature_id
+    let _ = kind
+    let _ = ctx
+    let inc = if addend != 0u32 { addend.to_u64() } else { 1u64 }
+    provide { W14Bss, W14Atm } { let _ = W14Atm.add_64(W14Bss.core_w14_ptr() + W4_FEAT_USAGE, inc) }
+    W14_STATUS_SUCCESS
+}
+
+@overflow(wrap) @export("nb_w14_rtl_notify_feat_usage")
+pub fn w14_rtl_notify_feat_usage(usage_report: u64) {
+    let _ = usage_report
+    provide { W14Bss, W14Atm } { let _ = W14Atm.add_64(W14Bss.core_w14_ptr() + W4_FEAT_USAGE, 1u64) }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_free_unicode_string")
+pub fn w14_rtl_free_unicode_string(s: u64) {
+    if s == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let buf = rd_u64(s + 8u64)
+        if buf != 0u64 { w4_free(W14Bss.core_w14_ptr(), buf, 0x72747355u32) }
+        wr_u16(s, 0u16)
+        wr_u16(s + 2u64, 0u16)
+        wr_u64(s + 8u64, 0u64)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_free_ansi_string")
+pub fn w14_rtl_free_ansi_string(s: u64) {
+    if s == 0u64 { return }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let buf = rd_u64(s + 8u64)
+        if buf != 0u64 { w4_free(W14Bss.core_w14_ptr(), buf, 0x72747341u32) }
+        wr_u16(s, 0u16)
+        wr_u16(s + 2u64, 0u16)
+        wr_u64(s + 8u64, 0u64)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_length_sd")
+pub fn w14_rtl_length_sd(sd: u64) -> u32 {
+    if sd == 0u64 { return 0u32 }
+    provide { std.Unsafe } {
+        let ctrl = rd_u16(sd + 2u64)
+        if (ctrl & 0x8000u16) != 0u16 {
+            let total = 20u32
+            let owner = rd_u32(sd + 4u64)
+            let group = rd_u32(sd + 8u64)
+            let sacl = rd_u32(sd + 12u64)
+            let dacl = rd_u32(sd + 16u64)
+            if owner != 0u32 { total = total + ((w4_sid_len(sd + owner.to_u64()) + 3u32) & (0u32 - 4u32)) }
+            if group != 0u32 { total = total + ((w4_sid_len(sd + group.to_u64()) + 3u32) & (0u32 - 4u32)) }
+            if sacl != 0u32 { total = total + ((w4_acl_len(sd + sacl.to_u64()) + 3u32) & (0u32 - 4u32)) }
+            if dacl != 0u32 { total = total + ((w4_acl_len(sd + dacl.to_u64()) + 3u32) & (0u32 - 4u32)) }
+            return total
+        }
+        let total = 40u32
+        let owner = rd_u64(sd + 8u64)
+        let group = rd_u64(sd + 16u64)
+        let sacl = rd_u64(sd + 24u64)
+        let dacl = rd_u64(sd + 32u64)
+        if owner != 0u64 { total = total + ((w4_sid_len(owner) + 3u32) & (0u32 - 4u32)) }
+        if group != 0u64 { total = total + ((w4_sid_len(group) + 3u32) & (0u32 - 4u32)) }
+        if sacl != 0u64 { total = total + ((w4_acl_len(sacl) + 3u32) & (0u32 - 4u32)) }
+        if dacl != 0u64 { total = total + ((w4_acl_len(dacl) + 3u32) & (0u32 - 4u32)) }
+        total
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_get_dacl_sd")
+pub fn w14_rtl_get_dacl_sd(sd: u64, present: u64, dacl: u64, defaulted: u64) -> u32 {
+    if sd == 0u64 || present == 0u64 || dacl == 0u64 || defaulted == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } {
+        if rd_u8(sd) != 1u8 { return W14_STATUS_INVALID_PARAMETER }
+        let ctrl = rd_u16(sd + 2u64)
+        if (ctrl & 0x0004u16) == 0u16 {
+            wr_u8(present, 0u8)
+            wr_u64(dacl, 0u64)
+            wr_u8(defaulted, 0u8)
+            return W14_STATUS_SUCCESS
+        }
+        wr_u8(present, 1u8)
+        wr_u8(defaulted, if (ctrl & 0x0008u16) != 0u16 { 1u8 } else { 0u8 })
+        if (ctrl & 0x8000u16) != 0u16 {
+            let off = rd_u32(sd + 16u64)
+            wr_u64(dacl, if off != 0u32 { sd + off.to_u64() } else { 0u64 })
+        } else {
+            wr_u64(dacl, rd_u64(sd + 32u64))
+        }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_rtl_string_from_guid")
+pub fn w14_rtl_string_from_guid(g: u64, out: u64) -> u32 {
+    if g == 0u64 || out == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let buf = w4_alloc(W14Bss.core_w14_ptr(), 78u64, 0x64697547u32)
+        if buf == 0u64 { return W14_STATUS_NO_MEMORY }
+        let d1 = rd_u32(g)
+        let d2 = rd_u16(g + 4u64)
+        let d3 = rd_u16(g + 6u64)
+        wr_u16(buf, 123u16)
+        write_hex_byte_u16(buf + 2u64, (d1 >> 24).to_u8())
+        write_hex_byte_u16(buf + 6u64, (d1 >> 16).to_u8())
+        write_hex_byte_u16(buf + 10u64, (d1 >> 8).to_u8())
+        write_hex_byte_u16(buf + 14u64, d1.to_u8())
+        wr_u16(buf + 18u64, 45u16)
+        write_hex_byte_u16(buf + 20u64, (d2 >> 8).to_u8())
+        write_hex_byte_u16(buf + 24u64, d2.to_u8())
+        wr_u16(buf + 28u64, 45u16)
+        write_hex_byte_u16(buf + 30u64, (d3 >> 8).to_u8())
+        write_hex_byte_u16(buf + 34u64, d3.to_u8())
+        wr_u16(buf + 38u64, 45u16)
+        write_hex_byte_u16(buf + 40u64, rd_u8(g + 8u64))
+        write_hex_byte_u16(buf + 44u64, rd_u8(g + 9u64))
+        wr_u16(buf + 48u64, 45u16)
+        let i = 2u64
+        while i < 8u64 {
+            write_hex_byte_u16(buf + 50u64 + (i - 2u64) * 4u64, rd_u8(g + 8u64 + i))
+            i = i + 1u64
+        }
+        wr_u16(buf + 74u64, 125u16)
+        wr_u16(buf + 76u64, 0u16)
+        wr_u16(out, 76u16)
+        wr_u16(out + 2u64, 78u16)
+        wr_u32(out + 4u64, 0u32)
+        wr_u64(out + 8u64, buf)
+        W14_STATUS_SUCCESS
+    }
+}
+
+// Ex* RundownProtection & Timers (Wave 4)
+@overflow(wrap) @export("nb_w14_ex_acq_rundown")
+pub fn w14_ex_acq_rundown(rp: u64) -> u8 {
+    if rp == 0u64 { return 0u8 }
+    provide { W14Atm } {
+        loop {
+            let cur = W14Atm.load_64(rp)
+            if (cur & 1u64) != 0u64 { return 0u8 }
+            if W14Atm.cas_64(rp, cur, cur + 2u64) == cur { return 1u8 }
+        }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_rel_rundown")
+pub fn w14_ex_rel_rundown(rp: u64) { if rp != 0u64 { provide { W14Atm } { let _ = W14Atm.sub_64(rp, 2u64) } } }
+
+@overflow(wrap) @export("nb_w14_ex_wait_rundown_rel")
+pub fn w14_ex_wait_rundown_rel(rp: u64) {
+    if rp == 0u64 { return }
+    provide { W14Atm } {
+        let cur = W14Atm.load_64(rp)
+        loop {
+            let old = W14Atm.cas_64(rp, cur, cur | 1u64)
+            if old == cur { break }
+            cur = old
+        }
+        while (W14Atm.load_64(rp) >> 1) != 0u64 {}
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_alloc_timer")
+pub fn w14_ex_alloc_timer(cb: u64, ctx: u64, attrs: u32) -> u64 {
+    let _ = attrs
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let t = w4_alloc(W14Bss.core_w14_ptr(), 40u64, 0x726D5445u32)
+        if t == 0u64 { return 0u64 }
+        wr_u64(t, cb)
+        wr_u64(t + 8u64, ctx)
+        t
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_set_timer")
+pub fn w14_ex_set_timer(t: u64, due_time: i64, period: i64, params: u64) -> u8 {
+    let _ = params
+    if t == 0u64 { return 0u8 }
+    provide { std.Unsafe } {
+        let was = if rd_u32(t + 32u64) != 0u32 { 1u8 } else { 0u8 }
+        wr_i64(t + 16u64, due_time)
+        wr_i64(t + 24u64, period)
+        wr_u32(t + 32u64, 1u32)
+        was
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ex_del_timer")
+pub fn w14_ex_del_timer(t: u64, cancel: u8, wait: u8, params: u64) -> u8 {
+    let _ = cancel
+    let _ = wait
+    let _ = params
+    if t == 0u64 { return 0u8 }
+    provide { std.Unsafe, W14Bss, W14Call } {
+        let was = if rd_u32(t + 32u64) != 0u32 { 1u8 } else { 0u8 }
+        w4_free(W14Bss.core_w14_ptr(), t, 0x726D5445u32)
+        was
+    }
+}
+
+// Ke* Queued SpinLock / PerfCounter / Delay / MultiWait (Wave 4)
+@overflow(wrap) @export("nb_w14_ke_acq_queued_spin")
+pub fn w14_ke_acq_queued_spin(lock: u64, h: u64) {
+    provide { std.Unsafe, W14Atm } {
+        if h != 0u64 {
+            wr_u64(h, 0u64)
+            wr_u64(h + 8u64, lock)
+            wr_u8(h + 16u64, 0u8)
+        }
+        if lock != 0u64 { spin_acquire_64(lock) }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_rel_queued_spin")
+pub fn w14_ke_rel_queued_spin(h: u64) {
+    if h == 0u64 { return }
+    provide { std.Unsafe, W14Atm } {
+        let lock = rd_u64(h + 8u64)
+        if lock != 0u64 {
+            W14Atm.store_64(lock, 0u64)
+            wr_u64(h + 8u64, 0u64)
+        }
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_query_perf_counter")
+pub fn w14_ke_query_perf_counter(freq: u64) -> i64 {
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        if freq != 0u64 { wr_i64(freq, 10000000i64) }
+        (1000000u64 + W14Atm.add_64(W14Bss.core_w14_ptr() + W4_PERF_OFF, 100u64)).to_i64()
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_delay_exec_thread")
+pub fn w14_ke_delay_exec_thread(wait_mode: i8, alertable: u8, interval: u64) -> u32 {
+    let _ = wait_mode
+    let _ = alertable
+    if interval == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Atm } {
+        let iv = rd_i64(interval)
+        let rel = if iv < 0i64 { (0i64 - iv).to_u64() } else { 0u64 }
+        let spins = if rel > 100000u64 { 100000u64 } else { rel }
+        while spins > 0u64 {
+            W14Atm.fence()
+            spins = spins - 1u64
+        }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ke_wait_multiple")
+pub fn w14_ke_wait_multiple(
+    count: u32,
+    objects: u64,
+    wait_type: u32,
+    reason: u32,
+    wait_mode: i8,
+    alertable: u8,
+    timeout: u64,
+    wait_blocks: u64
+) -> u32 {
+    let _ = reason
+    let _ = wait_mode
+    let _ = alertable
+    let _ = timeout
+    let _ = wait_blocks
+    if count == 0u32 || count > 64u32 || objects == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Atm } {
+        let signaled = 0u32
+        let i = 0u32
+        while i < count {
+            let hdr = rd_u64(objects + i.to_u64() * 8u64)
+            if hdr != 0u64 && W14Atm.load_32(hdr + 4u64).to_i32() > 0i32 {
+                if wait_type == 1u32 { return i }
+                signaled = signaled + 1u32
+            }
+            i = i + 1u32
+        }
+        if wait_type == 0u32 && signaled == count { return W14_STATUS_SUCCESS }
+        W14_STATUS_TIMEOUT
+    }
+}
+
+// Io* IRP / MDL / WorkItem / RemoveLock / Device + Po* (Wave 4)
+// NOTE: Preserves exact wdm_wave4_io_ob_se.c W4Irp offsets (size_base=88,
+//   io_status=40, cancel=76, cancel_routine=80); differs from core/WDK IRP.
+@overflow(wrap) @export("nb_w14_io_alloc_irp")
+pub fn w14_io_alloc_irp(stack_size: i8, charge_quota: u8) -> u64 {
+    let _ = charge_quota
+    if stack_size <= 0i8 { return 0u64 }
+    let sz = W4_IRP_SIZE_BASE + stack_size.to_u64() * 72u64
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let irp = w4_alloc(W14Bss.core_w14_ptr(), sz, 0x20707249u32)
+        if irp == 0u64 { return 0u64 }
+        wr_i16(irp, 6i16)
+        wr_u16(irp + 2u64, sz.to_u16())
+        irp
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_free_irp")
+pub fn w14_io_free_irp(irp: u64) { provide { std.Unsafe, W14Bss, W14Call } { w4_free(W14Bss.core_w14_ptr(), irp, 0x20707249u32) } }
+
+@overflow(wrap) @export("nb_w14_io_cancel_irp")
+pub fn w14_io_cancel_irp(irp: u64) -> u8 {
+    if irp == 0u64 { return 0u8 }
+    provide { std.Unsafe, W14Call } {
+        wr_u8(irp + W4_IRP_OFF_CANCEL, 1u8)
+        let cb = rd_u64(irp + W4_IRP_OFF_CANCEL_ROUTINE)
+        if cb != 0u64 {
+            wr_u64(irp + W4_IRP_OFF_CANCEL_ROUTINE, 0u64)
+            let _ = W14Call.c2(cb, 0u64, irp)
+        }
+        1u8
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_alloc_mdl")
+pub fn w14_io_alloc_mdl(va: u64, len: u32, secondary: u8, quota: u8, irp: u64) -> u64 {
+    let _ = quota
+    let off = (va & 0xFFFu64).to_u32()
+    let pages = if len == 0u32 { 1u64 } else { (off.to_u64() + len.to_u64() + 4095u64) >> 12 }
+    let sz = 48u64 + pages * 8u64
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let mdl = w4_alloc(W14Bss.core_w14_ptr(), sz, 0x206C644Du32)
+        if mdl == 0u64 { return 0u64 }
+        wr_i16(mdl + 8u64, sz.to_i16())
+        wr_u64(mdl + 32u64, va & (0u64 - 4096u64))
+        wr_u32(mdl + 40u64, len)
+        wr_u32(mdl + 44u64, off)
+        if irp != 0u64 {
+            let head = rd_u64(irp + IRP_OFF_MDL)
+            if secondary != 0u8 && head != 0u64 {
+                let tail = head
+                while rd_u64(tail) != 0u64 { tail = rd_u64(tail) }
+                wr_u64(tail, mdl)
+            } else {
+                wr_u64(irp + IRP_OFF_MDL, mdl)
+            }
+        }
+        mdl
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_free_mdl")
+pub fn w14_io_free_mdl(mdl: u64) { provide { std.Unsafe, W14Bss, W14Call } { w4_free(W14Bss.core_w14_ptr(), mdl, 0x206C644Du32) } }
+
+@overflow(wrap) @export("nb_w14_io_build_partial_mdl")
+pub fn w14_io_build_partial_mdl(src: u64, tgt: u64, va: u64, len: u32) {
+    if src == 0u64 || tgt == 0u64 { return }
+    provide { std.Unsafe } {
+        wr_u64(tgt + 32u64, va & (0u64 - 4096u64))
+        wr_u32(tgt + 44u64, (va & 0xFFFu64).to_u32())
+        wr_u32(tgt + 40u64, len)
+        let flags = rd_u16(tgt + 10u64) | MDL_PARTIAL
+        if (rd_u16(src + 10u64) & MDL_MAPPED_TO_SYSTEM_VA) != 0u16 {
+            wr_u64(tgt + 24u64, va)
+            flags = flags | MDL_MAPPED_TO_SYSTEM_VA
+        }
+        wr_u16(tgt + 10u64, flags)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_alloc_work_item")
+pub fn w14_io_alloc_work_item(dev_obj: u64) -> u64 {
+    provide { std.Unsafe, W14Bss, W14Atm, W14Call } {
+        let wi = w4_alloc(W14Bss.core_w14_ptr(), 32u64, 0x49576F49u32)
+        if wi == 0u64 { return 0u64 }
+        wr_u64(wi, dev_obj)
+        wr_u32(wi + 28u64, 1u32)
+        wi
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_free_work_item")
+pub fn w14_io_free_work_item(wi: u64) {
+    provide { std.Unsafe, W14Bss, W14Call } {
+        if wi != 0u64 { wr_u32(wi + 28u64, 0u32) }
+        w4_free(W14Bss.core_w14_ptr(), wi, 0x49576F49u32)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_queue_work_item")
+pub fn w14_io_queue_work_item(wi: u64, routine: u64, qtype: u32, ctx: u64) {
+    if wi == 0u64 || routine == 0u64 { return }
+    provide { std.Unsafe, W14Call } {
+        wr_u64(wi + 8u64, routine)
+        wr_u32(wi + 24u64, qtype)
+        wr_u64(wi + 16u64, ctx)
+        let _ = W14Call.c2(routine, rd_u64(wi), ctx)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_queue_work_item_ex")
+pub fn w14_io_queue_work_item_ex(wi: u64, routine: u64, qtype: u32, ctx: u64) {
+    if wi == 0u64 || routine == 0u64 { return }
+    provide { std.Unsafe, W14Call } {
+        wr_u64(wi + 8u64, routine)
+        wr_u32(wi + 24u64, qtype)
+        wr_u64(wi + 16u64, ctx)
+        let _ = W14Call.c3(routine, rd_u64(wi), ctx, wi)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_init_remove_lock_ex")
+pub fn w14_io_init_remove_lock_ex(rl: u64, tag: u32, max_min: u32, high_water: u32, sz: u32) {
+    let _ = tag
+    let _ = max_min
+    let _ = high_water
+    let _ = sz
+    if rl == 0u64 { return }
+    provide { std.Unsafe } {
+        wr_u8(rl, 0u8)
+        wr_i32(rl + 4u64, 1i32)
+        wr_u64(rl + 8u64, 0u64)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_acq_remove_lock_ex")
+pub fn w14_io_acq_remove_lock_ex(rl: u64, tag: u64, file: u64, line: u32, sz: u32) -> u32 {
+    let _ = tag
+    let _ = file
+    let _ = line
+    let _ = sz
+    if rl == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Atm } {
+        let c = W14Atm.add_32(rl + 4u64, 1u32).to_i32()
+        if rd_u8(rl) != 0u8 || c <= 0i32 {
+            let _ = W14Atm.sub_32(rl + 4u64, 1u32)
+            return W14_STATUS_DELETE_PENDING
+        }
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_rel_remove_lock_ex")
+pub fn w14_io_rel_remove_lock_ex(rl: u64, tag: u64, sz: u32) {
+    let _ = tag
+    let _ = sz
+    if rl != 0u64 { provide { W14Atm } { let _ = W14Atm.sub_32(rl + 4u64, 1u32) } }
+}
+
+@overflow(wrap) @export("nb_w14_io_rel_remove_lock_wait")
+pub fn w14_io_rel_remove_lock_wait(rl: u64, tag: u64, sz: u32) {
+    let _ = tag
+    let _ = sz
+    if rl == 0u64 { return }
+    provide { std.Unsafe, W14Atm } {
+        wr_u8(rl, 1u8)
+        let _ = W14Atm.sub_32(rl + 4u64, 1u32)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_detach_device")
+pub fn w14_io_detach_device(target: u64) { if target != 0u64 { provide { std.Unsafe } { wr_u64(target + DEV_OFF_ATTACHED_DEV, 0u64) } } }
+
+@overflow(wrap) @export("nb_w14_io_delete_symlink")
+pub fn w14_io_delete_symlink(name: u64) -> u32 {
+    if name == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        if rd_u64(name + 8u64) == 0u64 || rd_u16(name) == 0u16 { return W14_STATUS_INVALID_PARAMETER }
+        let _ = W14Atm.add_64(W14Bss.core_w14_ptr() + W4_DELETED_SYMLINKS, 1u64)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_get_attached_dev_ref")
+pub fn w14_io_get_attached_dev_ref(dev: u64) -> u64 {
+    if dev == 0u64 { return 0u64 }
+    provide { std.Unsafe, W14Atm } {
+        let cur = dev
+        loop {
+            let next = rd_u64(cur + DEV_OFF_ATTACHED_DEV)
+            if next == 0u64 { break }
+            cur = next
+        }
+        let _ = W14Atm.add_32(cur + DEV_OFF_REF_COUNT, 1u32)
+        cur
+    }
+}
+
+@overflow(wrap) @export("nb_w14_io_get_related_dev_obj")
+pub fn w14_io_get_related_dev_obj(file_obj: u64) -> u64 {
+    if file_obj == 0u64 { return 0u64 }
+    provide { std.Unsafe } { rd_u64(file_obj + 8u64) }
+}
+
+@overflow(wrap) @export("nb_w14_po_call_driver")
+pub fn w14_po_call_driver(dev: u64, irp: u64) -> u32 {
+    let _ = dev
+    if irp == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe } { rd_u32(irp + W4_IRP_OFF_IO_STATUS) }
+}
+
+@export("nb_w14_po_set_power_state")
+pub fn w14_po_set_power_state(dev: u64, state_type: u32, state: u32) -> u32 {
+    let _ = dev
+    let _ = state_type
+    state
+}
+
+// Mm* MDL ops (Wave 4 — exact WDK offsets: +0x18 mapped_system_va, +0x20 start_va)
+@overflow(wrap) @export("nb_w14_mm_build_mdl_np")
+pub fn w14_mm_build_mdl_np(mdl: u64) {
+    if mdl == 0u64 { return }
+    provide { std.Unsafe } {
+        let va = rd_u64(mdl + 32u64) + rd_u32(mdl + 44u64).to_u64()
+        wr_u64(mdl + 24u64, va)
+        wr_u16(mdl + 10u64, rd_u16(mdl + 10u64) | MDL_SOURCE_NONPAGED | MDL_MAPPED_TO_SYSTEM_VA)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_mm_probe_and_lock_pages")
+pub fn w14_mm_probe_and_lock_pages(mdl: u64, mode: i8, op: u32) {
+    let _ = mode
+    let _ = op
+    if mdl != 0u64 { provide { std.Unsafe } { wr_u16(mdl + 10u64, rd_u16(mdl + 10u64) | MDL_PAGES_LOCKED) } }
+}
+
+@overflow(wrap) @export("nb_w14_mm_unlock_pages")
+pub fn w14_mm_unlock_pages(mdl: u64) {
+    if mdl != 0u64 { provide { std.Unsafe } { wr_u16(mdl + 10u64, rd_u16(mdl + 10u64) & (MDL_PAGES_LOCKED ^ 0xFFFFu16)) } }
+}
+
+@overflow(wrap) @export("nb_w14_mm_unmap_locked_pages")
+pub fn w14_mm_unmap_locked_pages(base_va: u64, mdl: u64) {
+    let _ = base_va
+    if mdl == 0u64 { return }
+    provide { std.Unsafe } {
+        wr_u64(mdl + 24u64, 0u64)
+        wr_u16(mdl + 10u64, rd_u16(mdl + 10u64) & (MDL_MAPPED_TO_SYSTEM_VA ^ 0xFFFFu16))
+    }
+}
+
+// Ob* / Ps* / Se* (Wave 4)
+@overflow(wrap) @export("nb_w14_obf_ref_object")
+pub fn w14_obf_ref_object(obj: u64) -> i64 {
+    if obj == 0u64 { return 0i64 }
+    provide { W14Atm } { W14Atm.add_32(obj + 4u64, 1u32).to_i32().to_i64() + 1i64 }
+}
+
+@overflow(wrap) @export("nb_w14_ob_open_obj_by_ptr")
+pub fn w14_ob_open_obj_by_ptr(
+    obj: u64,
+    handle_attrs: u32,
+    passed_access_state: u64,
+    desired_access: u32,
+    obj_type: u64,
+    access_mode: i8,
+    handle: u64
+) -> u32 {
+    let _ = handle_attrs
+    let _ = passed_access_state
+    let _ = desired_access
+    let _ = obj_type
+    let _ = access_mode
+    if obj == 0u64 || handle == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        let base = W14Bss.core_w14_ptr()
+        let h = 0x4000u64 + W14Atm.add_64(base + W4_OB_HANDLE_OFF, 4u64)
+        let idx = (W14Atm.add_32(base + W4_OB_SLOT_SEQ, 1u32) & 63u32).to_u64()
+        let slot = base + W4_OB_HANDLES + idx * 16u64
+        wr_u64(slot, h)
+        wr_u64(slot + 8u64, obj)
+        wr_u64(handle, h)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ob_ref_obj_by_handle")
+pub fn w14_ob_ref_obj_by_handle(handle: u64, access: u32, obj_type: u64, mode: i8, obj: u64, info: u64) -> u32 {
+    let _ = access
+    let _ = obj_type
+    let _ = mode
+    let _ = info
+    if handle == 0u64 || obj == 0u64 { return W14_STATUS_INVALID_HANDLE }
+    provide { std.Unsafe, W14Bss } {
+        let base = W14Bss.core_w14_ptr()
+        let i = 0u64
+        while i < 64u64 {
+            let slot = base + W4_OB_HANDLES + i * 16u64
+            let h = rd_u64(slot)
+            let o = rd_u64(slot + 8u64)
+            if h == handle && o != 0u64 {
+                wr_u64(obj, o)
+                return W14_STATUS_SUCCESS
+            }
+            i = i + 1u64
+        }
+        wr_u64(obj, handle)
+        W14_STATUS_SUCCESS
+    }
+}
+
+@overflow(wrap) @export("nb_w14_ps_create_sys_thread")
+pub fn w14_ps_create_sys_thread(
+    handle: u64,
+    access: u32,
+    obj_attrs: u64,
+    proc_handle: u64,
+    client_id: u64,
+    start_routine: u64,
+    start_ctx: u64
+) -> u32 {
+    let _ = access
+    let _ = obj_attrs
+    let _ = proc_handle
+    let _ = client_id
+    let _ = start_ctx
+    if handle == 0u64 || start_routine == 0u64 { return W14_STATUS_INVALID_PARAMETER }
+    provide { std.Unsafe, W14Bss, W14Atm } {
+        wr_u64(handle, 16u64 + W14Atm.add_64(W14Bss.core_w14_ptr() + W4_THREAD_OFF, 4u64))
+        W14_STATUS_SUCCESS
+    }
+}
+
+@export("nb_w14_ps_term_sys_thread")
+pub fn w14_ps_term_sys_thread(exit_status: i32) -> i32 { exit_status }
+
+@overflow(wrap) @export("nb_w14_se_capture_subj_ctx")
+pub fn w14_se_capture_subj_ctx(ctx: u64) {
+    if ctx == 0u64 { return }
+    provide { std.Unsafe, W14Bss } {
+        zero_bytes(ctx, 32u64)
+        wr_u64(ctx + 16u64, W14Bss.core_w14_ptr() + W4_SYSTEM_PROCESS)
+    }
+}
+
+@overflow(wrap) @export("nb_w14_se_release_subj_ctx")
+pub fn w14_se_release_subj_ctx(ctx: u64) {
+    if ctx != 0u64 { provide { std.Unsafe } { zero_bytes(ctx, 32u64) } }
+}
+
+// =========================================================================
+// Section 6: Shared deduplicated cross-wave exports
+// =========================================================================
+
+// Shared by: ExAcquirePushLockExclusiveEx (w2), KeAcquireSpinLockAtDpcLevel (w3)
+@export("nb_w14_u64_spin_lock")
+pub fn w14_u64_spin_lock(lock: u64) {
+    if lock != 0u64 { provide { W14Atm } { spin_acquire_64(lock) } }
+}
+
+// Shared by: ExInitializePushLock (w2), ExReleasePushLockExclusiveEx (w2),
+//   KeReleaseSpinLockForDpc (w2), KeReleaseSpinLockFromDpcLevel (w2),
+//   ExInitializeRundownProtection (w4)
+@export("nb_w14_u64_store_zero")
+pub fn w14_u64_store_zero(ptr: u64) {
+    if ptr != 0u64 { provide { W14Atm } { W14Atm.store_64(ptr, 0u64) } }
+}
+
+// Shared by: IoGetCurrentProcess (w4), PsGetCurrentProcess (w4)
+@overflow(wrap) @export("nb_w14_get_current_process")
+pub fn w14_get_current_process() -> u64 {
+    provide { W14Bss } { W14Bss.core_w14_ptr() + W4_SYSTEM_PROCESS }
+}
+
+// Shared by: PoStartNextPowerIrp (w4), RtlArmFeatureUsageProviderFlushNotification (w4),
+//   RtlUnregisterFeatureConfigurationChangeNotification (w4), RtlUnregisterFeatureUsageProvider (w4)
+@export("nb_w14_noop")
+pub fn w14_noop() {}

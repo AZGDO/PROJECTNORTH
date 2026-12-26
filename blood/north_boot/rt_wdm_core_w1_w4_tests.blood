@@ -1,0 +1,465 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+namespace north_boot
+
+priv extern service W14TestMem {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn free(ptr: u64) = "free";
+}
+
+@overflow(wrap)
+priv fn w14t_wr_u8(a: u64, v: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(a)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn w14t_wr_u16(a: u64, v: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(a)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn w14t_wr_u32(a: u64, v: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(a)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn w14t_wr_u64(a: u64, v: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(a)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn w14t_wr_i16(a: u64, v: i16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i16> = std.ffi.MutPtr.from_raw(a)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn w14t_wr_i32(a: u64, v: i32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i32> = std.ffi.MutPtr.from_raw(a)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn w14t_wr_i64(a: u64, v: i64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<i64> = std.ffi.MutPtr.from_raw(a)
+    p.write(v)
+}
+
+@overflow(wrap)
+priv fn w14t_rd_u8(a: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(a)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn w14t_rd_u16(a: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(a)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn w14t_rd_u32(a: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(a)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn w14t_rd_u64(a: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(a)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn w14t_rd_i16(a: u64) -> i16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i16> = std.ffi.Ptr.from_raw(a)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn w14t_rd_i32(a: u64) -> i32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(a)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn w14t_rd_i64(a: u64) -> i64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<i64> = std.ffi.Ptr.from_raw(a)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn w14t_write_ascii_u16(dst: u64, bytes: [u8]) needs { std.Unsafe } {
+    let i = 0u64
+    while i < bytes.len() {
+        w14t_wr_u16(dst + i * 2u64, bytes[i].to_u16())
+        i = i + 1u64
+    }
+    w14t_wr_u16(dst + bytes.len() * 2u64, 0u16)
+}
+
+test "w14 core pool, IRQL, critical region, FS list, IRP build, queue and CSQ null checks" {
+    let p = w14_ex_alloc_pool_tag(0u32, 32u64, 0x54534554u32)
+    assert p != 0u64
+    provide { std.Unsafe } {
+        assert w14t_rd_u64(p - 16u64) == 32u64
+        assert w14t_rd_u32(p - 8u64) == 0x54534554u32
+        assert w14t_rd_u32(p - 4u64) == 0x4E434450u32
+    }
+    let old = w14_kf_raise_irql(2u8)
+    assert old == 0u8
+    assert w14_kf_raise_irql(1u8) == 2u8
+    w14_ke_lower_irql(0u8)
+    w14_ke_enter_crit_region()
+    w14_ke_leave_crit_region()
+    w14_ke_leave_crit_region()
+    assert w14_ke_wait_single(0u64, 0u32, 0i8, 0u8, 0u64) == 0xC000000Du32
+    assert w14_io_csq_init(0u64, 1u64, 1u64, 1u64, 1u64, 1u64, 1u64) == 0xC000000Du32
+    w14_csq_cancel_routine(0u64, 0u64)
+    assert w14_io_build_ioctl_req(0u32, 0u64, 0u64, 0u32, 0u64, 0u32, 0u8, 0u64, 0u64) == 0u64
+    assert w14_io_build_sync_fsd_req(0x1Cu32, 1u64, 0u64, 0u32, 0u64, 0u64, 0u64) == 0u64
+    assert w14_iof_call_driver(0u64, 0u64) == 0xC000000Du32
+    assert w14_ke_remove_dev_queue(0u64) == 0u64
+    assert w14_ke_remove_entry_dev_queue(0u64, 0u64) == 0u8
+
+    provide { W14TestMem } {
+        let dev = W14TestMem.calloc(1u64, 256u64)
+        let ev = W14TestMem.calloc(1u64, 32u64)
+        let in_buf = W14TestMem.calloc(1u64, 32u64)
+        let out_buf = W14TestMem.calloc(1u64, 32u64)
+        assert dev != 0u64 && ev != 0u64 && in_buf != 0u64 && out_buf != 0u64
+        provide { std.Unsafe } {
+            w14t_wr_u8(ev, 1u8)
+            w14t_wr_i32(ev + 4u64, 1i32)
+            assert w14_ke_wait_single(ev, 0u32, 0i8, 0u8, 0u64) == 0u32
+            assert w14t_rd_i32(ev + 4u64) == 0i32
+            assert w14_ke_wait_single(ev, 0u32, 0i8, 0u8, 0u64) == 0x00000102u32
+
+            w14_io_register_fs(dev)
+            w14_io_register_fs(dev)
+            assert w14t_rd_i32(dev + 4u64) == 1i32
+            w14_io_unregister_fs(dev)
+            assert w14t_rd_i32(dev + 4u64) == 0i32
+
+            w14t_wr_u32(in_buf, 0xCAFEBABEu32)
+            let irp = w14_io_build_ioctl_req(0x222000u32, dev, in_buf, 4u32, out_buf, 16u32, 0u8, ev, 0u64)
+            assert irp != 0u64
+            let sys_buf = w14t_rd_u64(irp + 0x18u64)
+            assert sys_buf != 0u64 && w14t_rd_u32(sys_buf) == 0xCAFEBABEu32
+            let sl = w14t_rd_u64(irp + 0xB8u64)
+            assert w14t_rd_u8(sl) == 0x0Eu8
+            assert w14t_rd_u32(sl + 0x18u64) == 0x222000u32
+            assert w14_iof_call_driver(dev, irp) == 0xC0000010u32
+
+            let fsd = w14_io_build_sync_fsd_req(3u32, dev, out_buf, 128u32, 0u64, ev, 0u64)
+            assert fsd != 0u64
+            let fsl = w14t_rd_u64(fsd + 0xB8u64)
+            assert w14t_rd_u8(fsl) == 3u8 && w14t_rd_u32(fsl + 8u64) == 128u32
+        }
+        W14TestMem.free(dev)
+        W14TestMem.free(ev)
+        W14TestMem.free(in_buf)
+        W14TestMem.free(out_buf)
+    }
+}
+
+test "w14 wave1 DDI, GUID, time conversion, WMI, IO maps, SEH null and _itoa_s" {
+    assert w14_rtl_is_ntddi_avail(0x0A000010u32) == 1u8
+    assert w14_rtl_is_ntddi_avail(0x0A000011u32) == 0u8
+    assert w14_rtl_is_ntddi_avail(0x06030000u32) == 1u8
+    assert w14_ex_get_fw_env_var(0u64, 0u64, 0u64, 0u64, 0u64) == 0xC000000Du32
+    assert w14_io_get_dev_obj_ptr(0u64, 0u32, 0u64, 0u64) == 0xC000000Du32
+    assert w14_io_wmi_reg_ctrl(0u64, 1u32) == 0xC000000Du32
+    assert w14_io_wmi_reg_ctrl(0x1000u64, 9u32) == 0xC000000Du32
+    assert w14_io_wmi_reg_ctrl(0x1000u64, 1u32) == 0u32
+    assert w14_io_wmi_reg_ctrl(0x1000u64, 2u32) == 0u32
+    assert w14_mm_map_io_space(0u64, 16u64, 0u32) == 0u64
+    assert w14_mm_map_io_space(0xFEE00000u64, 4096u64, 0u32) == 0xFEE00000u64
+    assert w14_mm_map_io_space_ex(0xFED00000u64, 4096u64, 0u32) == 0u64
+    w14_mm_unmap_io_space(0xFEE00000u64, 4096u64)
+    w14_po_set_fixed_wake_src(3u32)
+    w14_ke_stall_exec_proc(1u32)
+    w14_dbg_break_point()
+    w14_ex_free_pool(0x1234u64)
+    w14_w1_set_previous_mode(1u8)
+    assert w14_ex_get_prev_mode() == 1i8
+    w14_w1_set_previous_mode(0u8)
+    assert w14_c_specific_handler(0u64, 0u64, 0u64, 0u64) == 1i32
+
+    provide { W14TestMem } {
+        let buf = W14TestMem.calloc(1u64, 256u64)
+        let us = W14TestMem.calloc(1u64, 16u64)
+        let guid = W14TestMem.calloc(1u64, 16u64)
+        let tf = W14TestMem.calloc(1u64, 16u64)
+        let t_out = W14TestMem.calloc(1u64, 16u64)
+        provide { std.Unsafe } {
+            w14t_write_ascii_u16(buf, b"{12345678-1234-5678-9ABC-DEF012345678}")
+            w14t_wr_u16(us, 76u16)
+            w14t_wr_u16(us + 2u64, 78u16)
+            w14t_wr_u64(us + 8u64, buf)
+            assert w14_rtl_guid_from_string(us, guid) == 0u32
+            assert w14t_rd_u32(guid) == 0x12345678u32
+            assert w14t_rd_u16(guid + 4u64) == 0x1234u16
+            assert w14t_rd_u16(guid + 6u64) == 0x5678u16
+            assert w14t_rd_u8(guid + 8u64) == 0x9Au8
+            assert w14t_rd_u8(guid + 15u64) == 0x78u8
+
+            // Round-trip 2024-02-29 12:34:56.789 (leap year, Thursday = 4)
+            w14t_wr_i16(tf, 2024i16)
+            w14t_wr_i16(tf + 2u64, 2i16)
+            w14t_wr_i16(tf + 4u64, 29i16)
+            w14t_wr_i16(tf + 6u64, 12i16)
+            w14t_wr_i16(tf + 8u64, 34i16)
+            w14t_wr_i16(tf + 10u64, 56i16)
+            w14t_wr_i16(tf + 12u64, 789i16)
+            assert w14_rtl_time_fields_to_time(tf, t_out) == 1u8
+            let tf2 = buf + 128u64
+            w14_rtl_time_to_time_fields(t_out, tf2)
+            assert w14t_rd_i16(tf2) == 2024i16 && w14t_rd_i16(tf2 + 2u64) == 2i16 && w14t_rd_i16(tf2 + 4u64) == 29i16
+            assert w14t_rd_i16(tf2 + 6u64) == 12i16 && w14t_rd_i16(tf2 + 8u64) == 34i16 && w14t_rd_i16(tf2 + 10u64) == 56i16
+            assert w14t_rd_i16(tf2 + 12u64) == 789i16 && w14t_rd_i16(tf2 + 14u64) == 4i16
+
+            w14_w1_set_tz_bias_minutes(300i32)
+            w14_ex_sys_time_to_local(t_out, buf + 160u64)
+            assert w14t_rd_i64(buf + 160u64) == w14t_rd_i64(t_out) - 180000000000i64
+
+            // _itoa_s: INT32_MIN, hex, ERANGE, EINVAL
+            assert w14_itoa_s(-2147483648i32, buf, 16u64, 10i32) == 0i32
+            assert w14t_rd_u8(buf) == 45u8 && w14t_rd_u8(buf + 1u64) == 50u8 && w14t_rd_u8(buf + 10u64) == 56u8 && w14t_rd_u8(buf + 11u64) == 0u8
+            assert w14_itoa_s(255i32, buf, 4u64, 16i32) == 0i32
+            assert w14t_rd_u8(buf) == 102u8 && w14t_rd_u8(buf + 1u64) == 102u8 && w14t_rd_u8(buf + 2u64) == 0u8
+            assert w14_itoa_s(12345i32, buf, 3u64, 10i32) == 34i32
+            assert w14_itoa_s(0i32, buf, 4u64, 1i32) == 22i32
+        }
+        W14TestMem.free(buf)
+        W14TestMem.free(us)
+        W14TestMem.free(guid)
+        W14TestMem.free(tf)
+        W14TestMem.free(t_out)
+    }
+}
+
+test "w14 wave2 sync, DPC, queue, resource, lookaside, pushlock, spinlock and strings" {
+    provide { W14TestMem } {
+        let mem = W14TestMem.calloc(1u64, 1024u64)
+        provide { std.Unsafe } {
+            let m = mem
+            w14_ke_init_mutant(m, 1u8)
+            assert w14_ke_read_disp_state(m) == 0i32
+            assert w14_ke_release_mutant(m, 0i8, 0u8, 0u8) == 0u32
+            assert w14_ke_read_disp_state(m) == 1i32
+
+            let sem = mem + 64u64
+            w14_ke_init_semaphore(sem, 1i32, 3i32)
+            assert w14_ke_release_semaphore(sem, 0i8, 2i32, 0u8) == 1i32
+            assert w14_ke_read_disp_state(sem) == 3i32
+            assert w14_ke_release_semaphore(sem, 0i8, 1i32, 0u8) == 3i32
+
+            let tmr = mem + 128u64
+            w14_ke_init_timer_ex(tmr, 1u32)
+            assert w14_ke_set_timer_ex(tmr, 500i64, 10i32, 0u64) == 0u8
+            assert w14_ke_set_timer(tmr, 600i64, 0u64) == 1u8
+            assert w14_ke_cancel_timer(tmr) == 1u8
+            assert w14_ke_cancel_timer(tmr) == 0u8
+
+            let dpc = mem + 192u64
+            w14_ke_init_dpc(dpc, 0x1000u64, 0x2000u64)
+            w14_ke_set_importance_dpc(dpc, 2u32)
+            w14_ke_set_target_proc_dpc(dpc, 3u8)
+            assert w14_ke_insert_queue_dpc(dpc, 11u64, 22u64) == 1u8
+            assert w14_ke_insert_queue_dpc(dpc, 11u64, 22u64) == 0u8
+            assert w14_ke_remove_queue_dpc(dpc) == 1u8
+            assert w14_ke_remove_queue_dpc(dpc) == 0u8
+
+            let q = mem + 256u64
+            let e1 = mem + 320u64
+            let e2 = mem + 344u64
+            w14_ke_init_queue(q, 2u32)
+            assert w14_ke_insert_queue(q, e1) == 0i32
+            assert w14_ke_insert_head_queue(q, e2) == 1i32
+            assert w14_ke_remove_queue(q, 0i8, 0u64) == e2
+            assert w14_ke_rundown_queue(q) == e1
+            assert w14_ke_read_disp_state(q) == 0i32
+
+            let res = mem + 384u64
+            assert w14_ex_zero_res(res) == 0u32
+            assert w14_ex_acq_res_excl(res, 1u8) == 1u8
+            assert w14_ex_is_res_acq_excl(res) == 1u8
+            assert w14_ex_is_res_acq_shared(res) == 1u32
+            w14_ex_rel_res(res)
+            assert w14_ex_is_res_acq_excl(res) == 0u8
+            assert w14_ex_acq_res_shared(res, 1u8) == 1u8
+            assert w14_ex_is_res_acq_shared(res) == 1u32
+            w14_ex_rel_res(res)
+
+            let la = mem + 448u64
+            assert w14_ex_init_lookaside_ex(la, 0u64, 0u64, 0u32, 0u32, 32u64, 0x41424344u32, 4u16) == 0u32
+            let blk = w14_ex_alloc_lookaside(la)
+            assert blk != 0u64
+            w14_ex_free_lookaside(la, blk)
+            assert w14_ex_alloc_lookaside(la) == blk
+            w14_ex_free_lookaside(la, blk)
+            w14_ex_del_lookaside(la)
+
+            let pl = mem + 512u64
+            w14_u64_store_zero(pl)
+            w14_u64_spin_lock(pl)
+            w14_ex_conv_push_excl_to_sh(pl)
+            w14_ex_acq_push_shared(pl, 0u32)
+            w14_ex_rel_push_shared(pl, 0u32)
+            w14_ex_rel_push_shared(pl, 0u32)
+            assert w14t_rd_u64(pl) == 0u64
+
+            let fm = mem + 528u64
+            w14t_wr_i32(fm, 1i32)
+            assert w14_ex_try_acq_fast_mutex(fm) == 1u8
+            assert w14_ex_try_acq_fast_mutex(fm) == 0u8
+            w14_ex_rel_fast_mutex_unsafe(fm)
+
+            let sl = mem + 560u64
+            assert w14_ex_acq_spin_excl(sl) == 0u8
+            w14_ex_rel_spin_excl(sl)
+            assert w14_ex_acq_spin_shared(sl) == 0u8
+            w14_ex_rel_spin_shared(sl)
+
+            let t0 = w14_ke_query_unb_int_time()
+            let t1 = w14_ke_query_int_time_precise(mem + 568u64)
+            assert t1 > t0 && w14t_rd_u64(mem + 568u64) == t1
+
+            // Ansi <-> Unicode round-trip
+            let astr = mem + 600u64
+            let abuf = mem + 616u64
+            let ustr = mem + 640u64
+            let aout = mem + 656u64
+            w14t_wr_u8(abuf, 78u8)
+            w14t_wr_u8(abuf + 1u64, 84u8)
+            w14t_wr_u16(astr, 2u16)
+            w14t_wr_u16(astr + 2u64, 2u16)
+            w14t_wr_u64(astr + 8u64, abuf)
+            assert w14_rtl_ansi_to_unicode(ustr, astr, 1u8) == 0u32
+            assert w14t_rd_u16(ustr) == 4u16
+            assert w14_rtl_unicode_to_ansi(aout, ustr, 1u8) == 0u32
+            assert w14t_rd_u16(aout) == 2u16
+            let aob = w14t_rd_u64(aout + 8u64)
+            assert w14t_rd_u8(aob) == 78u8 && w14t_rd_u8(aob + 1u64) == 84u8
+        }
+        W14TestMem.free(mem)
+    }
+}
+
+test "w14 wave3 and wave4 ETW, registry, symlinks, bit scans, MDL, IRP, Ob, Ps, SD and GUID" {
+    assert w14_rtl_find_lsb(0u64) == -1i8
+    assert w14_rtl_find_msb(0u64) == -1i8
+    assert w14_rtl_find_lsb(0x8000000000000000u64) == 63i8
+    assert w14_rtl_find_msb(0x8000000000000000u64) == 63i8
+    assert w14_rtl_find_lsb(0x108u64) == 3i8
+    assert w14_rtl_find_msb(0x108u64) == 8i8
+    assert w14_po_set_power_state(0u64, 1u32, 4u32) == 4u32
+    assert w14_ps_term_sys_thread(-5i32) == -5i32
+    assert w14_get_current_process() != 0u64
+    w14_noop()
+
+    provide { W14TestMem } {
+        let mem = W14TestMem.calloc(1u64, 1024u64)
+        provide { std.Unsafe } {
+            // ETW register/write/set_info/unregister
+            let prov = mem
+            let h_out = mem + 16u64
+            let desc = mem + 32u64
+            assert w14_etw_register(prov, 0u64, 0u64, h_out) == 0u32
+            let h = w14t_rd_u64(h_out)
+            assert h != 0u64
+            assert w14_etw_set_info(h, 1u32, 0u64, 0u32) == 0u32
+            assert w14_etw_write(h, desc, 0u64, 0u32, 0u64) == 0u32
+            assert w14_etw_write_transfer(h, desc, 0u64, 0u64, 0u32, 0u64) == 0u32
+            assert w14_etw_unregister(h) == 0u32
+            assert w14_etw_unregister(h) == 0xC0000008u32
+
+            // Registry write/check/delete
+            let path = mem + 64u64
+            let vname = mem + 128u64
+            let vdata = mem + 192u64
+            w14t_write_ascii_u16(path, b"\\Registry\\K1")
+            w14t_write_ascii_u16(vname, b"Val")
+            w14t_wr_u32(vdata, 0x12345678u32)
+            assert w14_rtl_write_reg_val(0u32, path, vname, 4u32, vdata, 4u32) == 0u32
+            assert w14_rtl_check_reg_key(0u32, path) == 0u32
+            assert w14_rtl_delete_reg_val(0u32, path, vname) == 0u32
+            assert w14_rtl_check_reg_key(0u32, path) == 0xC0000034u32
+
+            // Wave 4 rundown, IRP, MDL, RemoveLock, Ob, Ps, SD, GUID
+            let rp = mem + 256u64
+            w14_u64_store_zero(rp)
+            assert w14_ex_acq_rundown(rp) == 1u8
+            w14_ex_rel_rundown(rp)
+            w14_ex_wait_rundown_rel(rp)
+            assert w14_ex_acq_rundown(rp) == 0u8
+
+            let irp = w14_io_alloc_irp(2i8, 0u8)
+            assert irp != 0u64 && w14t_rd_u16(irp + 2u64) == 232u16
+            let mdl = w14_io_alloc_mdl(0x1020u64, 8192u32, 0u8, 0u8, irp)
+            assert mdl != 0u64 && w14t_rd_u64(irp + 8u64) == mdl
+            w14_mm_build_mdl_np(mdl)
+            assert w14t_rd_u64(mdl + 24u64) == 0x1020u64
+            w14_mm_probe_and_lock_pages(mdl, 0i8, 0u32)
+            assert (w14t_rd_u16(mdl + 10u64) & 2u16) != 0u16
+            w14_mm_unlock_pages(mdl)
+            w14_mm_unmap_locked_pages(0u64, mdl)
+            assert w14t_rd_u64(mdl + 24u64) == 0u64
+            w14_io_free_mdl(mdl)
+            w14_io_free_irp(irp)
+
+            let rl = mem + 288u64
+            w14_io_init_remove_lock_ex(rl, 0u32, 0u32, 0u32, 16u32)
+            assert w14_io_acq_remove_lock_ex(rl, 0u64, 0u64, 0u32, 16u32) == 0u32
+            w14_io_rel_remove_lock_ex(rl, 0u64, 16u32)
+            w14_io_rel_remove_lock_wait(rl, 0u64, 16u32)
+            assert w14_io_acq_remove_lock_ex(rl, 0u64, 0u64, 0u32, 16u32) == 0xC0000056u32
+
+            let obj = mem + 320u64
+            let oh = mem + 336u64
+            let oout = mem + 344u64
+            assert w14_ob_open_obj_by_ptr(obj, 0u32, 0u64, 0u32, 0u64, 0i8, oh) == 0u32
+            assert w14_ob_ref_obj_by_handle(w14t_rd_u64(oh), 0u32, 0u64, 0i8, oout, 0u64) == 0u32
+            assert w14t_rd_u64(oout) == obj
+            assert w14_obf_ref_object(obj) == 1i64
+
+            let th = mem + 352u64
+            assert w14_ps_create_sys_thread(th, 0u32, 0u64, 0u64, 0u64, 0x1000u64, 0u64) == 0u32
+            assert w14t_rd_u64(th) >= 16u64
+
+            let guid = mem + 384u64
+            let gstr = mem + 400u64
+            w14t_wr_u32(guid, 0xAABBCCDDu32)
+            assert w14_rtl_string_from_guid(guid, gstr) == 0u32
+            assert w14t_rd_u16(gstr) == 76u16
+            let g2 = mem + 432u64
+            assert w14_rtl_guid_from_string(gstr, g2) == 0u32
+            assert w14t_rd_u32(g2) == 0xAABBCCDDu32
+            w14_rtl_free_unicode_string(gstr)
+            assert w14t_rd_u64(gstr + 8u64) == 0u64
+
+            let sd = mem + 464u64
+            let present = mem + 512u64
+            let dacl_out = mem + 520u64
+            let def_out = mem + 528u64
+            w14t_wr_u8(sd, 1u8)
+            w14t_wr_u16(sd + 2u64, 0x8004u16)
+            w14t_wr_u32(sd + 16u64, 20u32)
+            w14t_wr_u16(sd + 22u64, 16u16)
+            assert w14_rtl_length_sd(sd) == 36u32
+            assert w14_rtl_get_dacl_sd(sd, present, dacl_out, def_out) == 0u32
+            assert w14t_rd_u8(present) == 1u8 && w14t_rd_u64(dacl_out) == sd + 20u64
+
+            let stamp = mem + 544u64
+            let reg = mem + 552u64
+            assert w14_rtl_query_feat_cfg(1u32, 0u32, stamp, 0u64) == 0xC0000225u32
+            assert w14t_rd_u64(stamp) == 1u64
+            assert w14_rtl_reg_feat_notif(0u64, 0u64, stamp, reg) == 0u32
+            assert w14t_rd_u64(reg) == 1u64
+        }
+        W14TestMem.free(mem)
+    }
+}
