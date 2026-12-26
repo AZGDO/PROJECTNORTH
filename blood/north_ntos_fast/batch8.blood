@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-8 WDK leaf exports (zero global RVAs):
+//   - IoSizeofWorkItem, IoSizeofGenericIrpExtension
+//   - RtlInitializeGenericTable, RtlInitializeGenericTableAvl
+//   - FsRtlAcknowledgeEcp, FsRtlPrepareToReuseEcp, FsRtlIsEcpAcknowledged, FsRtlIsEcpFromUserMode
+//   - SeSetAccessStateGenericMapping
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts.)
+
+namespace north_ntos_fast
+
+pub const IO_WORKITEM_SIZE_X64: u32 = 88u32
+pub const IO_GENERIC_IRP_EXT_SIZE_X64: u32 = 4u32
+pub const ECP_HEADER_FLAGS_OFFSET: u64 = 24u64 // -0x18 before ECP context
+pub const ECP_FLAG_ACKNOWLEDGED: u32 = 0x08u32
+pub const ECP_FLAG_USER_MODE: u32 = 0x10u32
+
+@export("nb_fast_IoSizeofWorkItem")
+pub fn nb_fast_io_sizeof_work_item() -> u32 {
+    IO_WORKITEM_SIZE_X64
+}
+
+@export("nb_fast_IoSizeofGenericIrpExtension")
+pub fn nb_fast_io_sizeof_generic_irp_ext() -> u32 {
+    IO_GENERIC_IRP_EXT_SIZE_X64
+}
+
+@export("nb_fast_RtlInitializeGenericTable")
+@overflow(wrap)
+pub fn nb_fast_rtl_init_generic_table(tbl: u64, cmp_fn: u64, alloc_fn: u64, free_fn: u64, ctx: u64) needs { Hal } {
+    // RTL_GENERIC_TABLE x64: +0 TableRoot, +8 InsertOrderList, +0x18 OrderedPointer,
+    // +0x20 WhichOrderedElement, +0x24 NumberGenericTableElements,
+    // +0x28 CompareRoutine, +0x30 AllocateRoutine, +0x38 FreeRoutine, +0x40 TableContext.
+    let list = tbl + 8u64
+    Hal.raw_store_u64(tbl, 0u64)
+    Hal.raw_store_u64(list, list)
+    Hal.raw_store_u64(list + 8u64, list)
+    Hal.raw_store_u64(tbl + 0x18u64, list)
+    Hal.raw_store_u64(tbl + 0x20u64, 0u64)
+    Hal.raw_store_u64(tbl + 0x28u64, cmp_fn)
+    Hal.raw_store_u64(tbl + 0x30u64, alloc_fn)
+    Hal.raw_store_u64(tbl + 0x38u64, free_fn)
+    Hal.raw_store_u64(tbl + 0x40u64, ctx)
+}
+
+@export("nb_fast_RtlInitializeGenericTableAvl")
+@overflow(wrap)
+pub fn nb_fast_rtl_init_generic_table_avl(tbl: u64, cmp_fn: u64, alloc_fn: u64, free_fn: u64, ctx: u64) needs { Hal } {
+    // RTL_AVL_TABLE x64 = 0x68 bytes: +0 BalancedRoot (Parent=tbl),
+    // +0x48 CompareRoutine, +0x50 AllocateRoutine, +0x58 FreeRoutine, +0x60 TableContext.
+    let off: u64 = 0u64
+    while off < 0x68u64 {
+        Hal.raw_store_u64(tbl + off, 0u64)
+        off = off + 8u64
+    }
+    Hal.raw_store_u64(tbl, tbl)
+    Hal.raw_store_u64(tbl + 0x48u64, cmp_fn)
+    Hal.raw_store_u64(tbl + 0x50u64, alloc_fn)
+    Hal.raw_store_u64(tbl + 0x58u64, free_fn)
+    Hal.raw_store_u64(tbl + 0x60u64, ctx)
+}
+
+@export("nb_fast_FsRtlAcknowledgeEcp")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_acknowledge_ecp(ecp: u64) needs { Hal } {
+    let fp = ecp - ECP_HEADER_FLAGS_OFFSET
+    Hal.raw_store_u32(fp, Hal.raw_load_u32(fp) | ECP_FLAG_ACKNOWLEDGED)
+}
+
+@export("nb_fast_FsRtlPrepareToReuseEcp")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_prepare_to_reuse_ecp(ecp: u64) needs { Hal } {
+    let fp = ecp - ECP_HEADER_FLAGS_OFFSET
+    Hal.raw_store_u32(fp, Hal.raw_load_u32(fp) & (ECP_FLAG_ACKNOWLEDGED ^ 0xFFFF_FFFFu32))
+}
+
+@export("nb_fast_FsRtlIsEcpAcknowledged")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_is_ecp_acknowledged(ecp: u64) -> u8 needs { Hal } {
+    if (Hal.raw_load_u32(ecp - ECP_HEADER_FLAGS_OFFSET) & ECP_FLAG_ACKNOWLEDGED) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_FsRtlIsEcpFromUserMode")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_is_ecp_from_user_mode(ecp: u64) -> u8 needs { Hal } {
+    if (Hal.raw_load_u32(ecp - ECP_HEADER_FLAGS_OFFSET) & ECP_FLAG_USER_MODE) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_SeSetAccessStateGenericMapping")
+@overflow(wrap)
+pub fn nb_fast_se_set_access_state_generic_mapping(access_state: u64, gm: u64) needs { Hal } {
+    // ACCESS_STATE.AuxData at +0x48; AUX_ACCESS_DATA.GenericMapping at +0x08 (16 bytes).
+    let aux = Hal.raw_load_u64(access_state + 0x48u64)
+    Hal.raw_store_u64(aux + 8u64, Hal.raw_load_u64(gm))
+    Hal.raw_store_u64(aux + 16u64, Hal.raw_load_u64(gm + 8u64))
+}

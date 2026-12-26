@@ -688,6 +688,47 @@ class TestLinkerSize(unittest.TestCase):
         self.assertEqual(cnt, 1)
         self.assertIn("mov %cr8, $0", out_inl)
 
+    def test_inline_fear_alu_ops_compile(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_ne$dead01(i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_select$dead02(i64 noundef, i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_sext$dead03(i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_shl_w$dead04(i64 noundef, i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_mulhi_u$dead05(i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_add_carry$dead06(i64 noundef, i64 noundef, i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_sub_borrow$dead07(i64 noundef, i64 noundef, i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_ctz$dead08(i64 noundef, i64 noundef) #0\n"
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_clz$dead09(i64 noundef, i64 noundef) #0\n"
+            "define i64 @t(i64 %a, i64 %b) {\n"
+            "  %1 = call fastcc i64 @blood$fear_out_fear_out.fear_ne$dead01(i64 %a, i64 %b)\n"
+            "  %2 = call fastcc i64 @blood$fear_out_fear_out.fear_select$dead02(i64 %1, i64 %a, i64 %b)\n"
+            "  %3 = call fastcc i64 @blood$fear_out_fear_out.fear_sext$dead03(i64 %2, i64 32)\n"
+            "  %4 = call fastcc i64 @blood$fear_out_fear_out.fear_shl_w$dead04(i64 %3, i64 3, i64 32)\n"
+            "  %5 = call fastcc i64 @blood$fear_out_fear_out.fear_mulhi_u$dead05(i64 %4, i64 %b)\n"
+            "  %6 = call fastcc i64 @blood$fear_out_fear_out.fear_add_carry$dead06(i64 %5, i64 %b, i64 1, i64 64)\n"
+            "  %7 = call fastcc i64 @blood$fear_out_fear_out.fear_sub_borrow$dead07(i64 %5, i64 %b, i64 %6, i64 64)\n"
+            "  %8 = call fastcc i64 @blood$fear_out_fear_out.fear_ctz$dead08(i64 %7, i64 64)\n"
+            "  %9 = call fastcc i64 @blood$fear_out_fear_out.fear_clz$dead09(i64 %8, i64 64)\n"
+            "  ret i64 %9\n"
+            "}\n"
+        )
+        out, cnt = fpl._inline_native_hal_ops(ir)
+        self.assertEqual(cnt, 9)
+        self.assertIn("mul i128", out)
+        self.assertIn("declare i64 @llvm.cttz.i64", out)
+        self.assertIn("declare i64 @llvm.ctlz.i64", out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "t.ll"
+            obj_p = pathlib.Path(td) / "t.obj"
+            ll_p.write_text(out, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-march=x86-64", "-mno-avx", "-O2", "-c", str(ll_p), "-o", str(obj_p),
+            ])
+            self.assertTrue(obj_p.stat().st_size > 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
