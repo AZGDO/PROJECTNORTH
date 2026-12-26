@@ -116,6 +116,55 @@ def _link_or_copy(src: pathlib.Path, dst: pathlib.Path) -> None:
         shutil.copyfile(src, dst)
 
 
+def _dedup_cache_file(path: pathlib.Path, sha_hex: str, cache_dir: pathlib.Path) -> None:
+    """Deduplicate identical immutable `.ll` cache files across hash keys via hardlinks."""
+    if not path.is_file() or not sha_hex:
+        return
+    blob_dir = cache_dir / "ir_blobs" / sha_hex[:2]
+    blob_path = blob_dir / f"{sha_hex}.ll"
+    try:
+        if blob_path.is_file():
+            if path.stat().st_ino != blob_path.stat().st_ino:
+                _link_or_copy(blob_path, path)
+            return
+        blob_dir.mkdir(parents=True, exist_ok=True)
+        tmp = blob_dir / f".{sha_hex}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            os.link(path, tmp)
+        except OSError:
+            shutil.copyfile(path, tmp)
+        tmp.replace(blob_path)
+    except OSError:
+        # Best-effort space optimization; never fail a build over blob dedup.
+        return
+
+
+def _load_ir_cache_manifest(
+    manifest_path: pathlib.Path,
+    cache_dir: pathlib.Path,
+    expected_version: str,
+) -> tuple[list[pathlib.Path], dict[pathlib.Path, bytes], dict[str, object]] | None:
+    """Load and validate an IR post-pass manifest, returning `(paths, hashes, manifest)` or None."""
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        entries = manifest.get("kept_files", [])
+        if manifest.get("version") != expected_version or not entries:
+            return None
+        loaded_paths: list[pathlib.Path] = []
+        loaded_hashes: dict[pathlib.Path, bytes] = {}
+        for item in entries:
+            cp = cache_dir / item["name"]
+            if not cp.is_file() or cp.stat().st_size != item["size"]:
+                return None
+            loaded_paths.append(cp)
+            loaded_hashes[cp] = bytes.fromhex(item["sha256"])
+        return loaded_paths, loaded_hashes, manifest
+    except Exception:
+        return None
+
+
 def _publish_dir_atomic(tmp_dir: pathlib.Path, final_dir: pathlib.Path, sentinel_name: str) -> pathlib.Path:
     """Atomically publish tmp_dir -> final_dir, tolerating concurrent writers."""
     if (final_dir / sentinel_name).is_file():
@@ -851,31 +900,18 @@ def build_efi(
         flex_cache_mode = "cold"
 
         cache_loaded = False
-        if use_flex_ir_cache and manifest_path.is_file():
-            try:
-                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-                entries = manifest.get("kept_files", [])
-                if manifest.get("version") == IR_POSTPASS_VERSION and entries:
-                    valid = True
-                    loaded_paths: list[pathlib.Path] = []
-                    loaded_hashes: dict[pathlib.Path, bytes] = {}
-                    for item in entries:
-                        cp = flex_efi_cache / item["name"]
-                        if not cp.is_file() or cp.stat().st_size != item["size"]:
-                            valid = False
-                            break
-                        loaded_paths.append(cp)
-                        loaded_hashes[cp] = bytes.fromhex(item["sha256"])
-                    if valid:
-                        kept_flex_ir = loaded_paths
-                        kept_flex_hashes = loaded_hashes
-                        skipped_flex = int(manifest.get("skipped_flex", 0))
-                        dedup_total = int(manifest.get("dedup_total", 0))
-                        tl_flex = int(manifest.get("tl_flex", 0))
-                        flex_cache_mode = "ir_efi_hit"
-                        cache_loaded = True
-            except Exception:
-                cache_loaded = False
+        loaded = (
+            _load_ir_cache_manifest(manifest_path, flex_efi_cache, IR_POSTPASS_VERSION)
+            if use_flex_ir_cache
+            else None
+        )
+        if loaded is not None:
+            kept_flex_ir, kept_flex_hashes, manifest = loaded
+            skipped_flex = int(manifest.get("skipped_flex", 0))
+            dedup_total = int(manifest.get("dedup_total", 0))
+            tl_flex = int(manifest.get("tl_flex", 0))
+            flex_cache_mode = "ir_efi_hit"
+            cache_loaded = True
 
         if cache_loaded:
             print(
@@ -963,12 +999,12 @@ def build_efi(
                 dedup_total += n_drop
                 if status == "skip":
                     skipped_flex += 1
-                elif status == "entry":
-                    skipped_flex += 1
-                    assert out_name is not None
-                    manifest_entries.append({"name": out_name, "size": out_size, "sha256": sha_hex})
                 else:
+                    if status == "entry":
+                        skipped_flex += 1
                     assert out_name is not None
+                    if use_flex_ir_cache:
+                        _dedup_cache_file(efi_tmp / out_name, sha_hex, eff_cache_dir)
                     manifest_entries.append({"name": out_name, "size": out_size, "sha256": sha_hex})
 
             if use_flex_ir_cache:
@@ -1048,6 +1084,7 @@ def build_efi(
         "/subsystem:efi_application",
         "/entry:efi_entry",
         "/nodefaultlib",
+        "/merge:.xdata=.rdata",
         "/opt:ref",
         "/opt:icf",
         f"/out:{out_efi}",
@@ -1124,26 +1161,29 @@ def main() -> int:
     parser.add_argument("--build-dir", type=pathlib.Path, default=DEFAULT_BUILD_DIR)
     parser.add_argument("--cache-dir", type=pathlib.Path, default=DEFAULT_CACHE_DIR, help="Shared persistent object & flex-IR cache directory")
     parser.add_argument("--out", type=pathlib.Path, default=DEFAULT_BUILD_DIR / "BOOTX64.EFI")
-    parser.add_argument("--opt", default="2")
+    parser.add_argument("--opt", default=None, help="Clang -O level for blood/rt and north_boot (default: 2, or s with --size-opt)")
     parser.add_argument("--fast", action="store_true", help="Shorthand for --opt 0 rapid dev iteration")
+    parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z)")
     parser.add_argument("--include-std", action="store_true", help="Also compile shard_std_*.ll (dead-stripped by /opt:ref)")
     parser.add_argument("--flex-kernel-dir", type=pathlib.Path, default=None, help="Compile & link a flex --kernel Blood workspace into BOOTX64.EFI")
-    parser.add_argument("--flex-opt", default="1", help="Optimization level for flex IR shards (default 1; avoids LLVM -O2 quadratic pass on large state machines)")
+    parser.add_argument("--flex-opt", default=None, help="Optimization level for flex IR shards (default 1, or z with --size-opt)")
     parser.add_argument("--full-disasm", action="store_true", help="Also run full-binary llvm-objdump -d on the linked PE64 EFI (slow on 112 MB full-export images)")
     parser.add_argument("--workers", type=int, default=0, help="Parallel worker threads (0 = os.cpu_count())")
     parser.add_argument("--no-flex-ir-cache", action="store_true", help="Bypass cached ir_flex_raw/ir_flex_efi and re-run blood build fear_out.main")
     args = parser.parse_args()
 
+    eff_opt = "0" if args.fast else (args.opt if args.opt is not None else ("s" if args.size_opt else "2"))
+    eff_flex_opt = "0" if args.fast else (args.flex_opt if args.flex_opt is not None else ("z" if args.size_opt else "1"))
     build_efi(
         pkg_dir=args.pkg_dir,
         entry=args.entry,
         rt_dir=args.rt_dir,
         build_dir=args.build_dir,
         out_efi=args.out,
-        opt="0" if args.fast else args.opt,
+        opt=eff_opt,
         include_std_shards=args.include_std,
         flex_kernel_dir=args.flex_kernel_dir,
-        flex_opt="0" if args.fast else args.flex_opt,
+        flex_opt=eff_flex_opt,
         cache_dir=args.cache_dir,
         full_disasm=args.full_disasm,
         workers=args.workers,

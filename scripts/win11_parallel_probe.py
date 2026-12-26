@@ -42,7 +42,8 @@ def _build_symbolizer(
 
     pay_raw = payload_dll.read_bytes()
     pay_pe = flex_pe_link.parse_pe(pay_raw)
-    pay_exp_by_rva: list[tuple[int, str]] = sorted((r, n) for n, r in flex_pe_link.parse_pe_exports(pay_raw, pay_pe).items())
+    pay_exp_by_name = flex_pe_link.parse_pe_exports(pay_raw, pay_pe)
+    pay_exp_by_rva: list[tuple[int, str]] = sorted((r, n) for n, r in pay_exp_by_name.items())
     pay_exp_rvas = [r for r, _ in pay_exp_by_rva]
     pay_pdata = sorted(flex_pe_link.parse_pe_pdata(pay_raw, pay_pe))
     pay_pd_begins = [b for b, _, _ in pay_pdata]
@@ -52,23 +53,44 @@ def _build_symbolizer(
         kept_pay_secs.pop()
     first_pay_rva = kept_pay_secs[0].va if kept_pay_secs else 0x200000
 
-    out_pe_hdr = flex_pe_link.parse_pe(out_pe.read_bytes()[:0x4000])
+    out_pe_raw = out_pe.read_bytes()
+    out_pe_hdr = flex_pe_link.parse_pe(out_pe_raw[:0x4000])
     out_secs = out_pe_hdr["secs"]
-    btext_va = next((s.va for s in out_secs if s.name == ".btext"), 0)
+    btext_sec = next((s for s in out_secs if s.name == ".btext"), None)
+    btext_va = btext_sec.va if btext_sec is not None else 0
+    btext_end = (btext_sec.va + max(btext_sec.vsize, btext_sec.rsize)) if btext_sec is not None else 0
     bthnk_sec = next((s for s in out_secs if s.name == ".bthnk"), None)
+    bmeta_sec = next((s for s in out_secs if s.name == ".bmeta"), None)
     orig_end_rva = flex_pe_link.align_up(max(s.va + max(s.vsize, s.rsize) for s in nt_pe["secs"]), nt_pe["sec_align"])
     pay_start_rva = flex_pe_link.align_up(orig_end_rva, 0x200000)
     delta_rva = pay_start_rva - first_pay_rva
     ltcg_list = [e for e in selected_entries if e.size >= 5] if ltcg_preserve_regs else []
     rax_set = ltcg_preserve_rax_rvas or set()
+    compact_bthnk = bmeta_sec is not None and bmeta_sec.vsize >= flex_pe_link.BMETA_COMPACT_SIZE
+    bthnk_compact_hdr = (
+        flex_pe_link.BTHNK_COMPACT_COMMON_NO_RAX_SIZE + flex_pe_link.BTHNK_COMPACT_COMMON_PRAX_SIZE
+    )
     bthnk_offsets: list[int] = []
     bthnk_entries: list[tuple[int, flex_pe_link.ManifestEntry, bool]] = []
-    cur_off = 0
-    for idx, e in enumerate(ltcg_list):
-        is_prax = bool(e.preserve_rax) or (e.rva in rax_set)
-        bthnk_offsets.append(cur_off)
-        bthnk_entries.append((idx, e, is_prax))
-        cur_off += 88 if is_prax else 86
+    bthnk_compact_targets: dict[int, list[flex_pe_link.ManifestEntry]] = {}
+    if compact_bthnk:
+        for e in ltcg_list:
+            sym = e.native_sym if e.native_sym in pay_exp_by_name else e.export_sym
+            if sym in pay_exp_by_name:
+                bthnk_compact_targets.setdefault(pay_exp_by_name[sym] + delta_rva, []).append(e)
+    else:
+        seen_keys: set[tuple[str, bool]] = set()
+        cur_off = 0
+        for idx, e in enumerate(ltcg_list):
+            is_prax = bool(e.preserve_rax) or (e.rva in rax_set)
+            sym = e.native_sym if e.native_sym in pay_exp_by_name else e.export_sym
+            key = (pay_exp_by_name.get(sym, sym), is_prax)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            bthnk_offsets.append(cur_off)
+            bthnk_entries.append((idx, e, is_prax))
+            cur_off += 88 if is_prax else 86
 
     def _lookup_sorted(rvas: list[int], items: list[tuple[int, str]], target: int) -> tuple[int, str] | None:
         i = bisect.bisect_right(rvas, target) - 1
@@ -87,6 +109,23 @@ def _build_symbolizer(
             return None
         if bthnk_sec is not None and bthnk_sec.va <= rva < bthnk_sec.va + bthnk_sec.vsize:
             off = rva - bthnk_sec.va
+            if compact_bthnk:
+                if off < flex_pe_link.BTHNK_COMPACT_COMMON_NO_RAX_SIZE:
+                    return f".bthnk!common_no_rax+0x{off:x}"
+                if off < bthnk_compact_hdr:
+                    return f".bthnk!common_prax+0x{off - flex_pe_link.BTHNK_COMPACT_COMMON_NO_RAX_SIZE:x}"
+                sidx = (off - bthnk_compact_hdr) // flex_pe_link.BTHNK_COMPACT_STUB_SIZE
+                rem = (off - bthnk_compact_hdr) % flex_pe_link.BTHNK_COMPACT_STUB_SIZE
+                stub_foff = bthnk_sec.rptr + bthnk_compact_hdr + sidx * flex_pe_link.BTHNK_COMPACT_STUB_SIZE
+                if stub_foff + 5 <= len(out_pe_raw) and out_pe_raw[stub_foff] == 0x68:
+                    delta32 = int.from_bytes(out_pe_raw[stub_foff + 1 : stub_foff + 5], "little", signed=True)
+                    tgt_rva = bthnk_sec.va + delta32
+                    hits = bthnk_compact_targets.get(tgt_rva, [])
+                    if hits:
+                        e = hits[0]
+                        return f".bthnk[{sidx}]+0x{rem:x}->{e.native_sym or e.export_sym or e.name}(0x{e.rva:x})"
+                    return f".bthnk[{sidx}]+0x{rem:x}->rva_0x{tgt_rva:x}"
+                return f".bthnk+0x{off:x}"
             i = bisect.bisect_right(bthnk_offsets, off) - 1
             if 0 <= i < len(bthnk_entries):
                 idx, e, is_prax = bthnk_entries[i]
@@ -94,7 +133,7 @@ def _build_symbolizer(
                 tag = ",prax" if is_prax else ""
                 return f".bthnk[{idx}{tag}]+0x{rem:x}->{e.native_sym or e.export_sym or e.name}(0x{e.rva:x})"
             return f".bthnk+0x{off:x}"
-        if btext_va and rva >= btext_va and rva < (bthnk_sec.va if bthnk_sec else out_pe_hdr["size_img"]):
+        if btext_va and btext_va <= rva < btext_end:
             old_rva = rva - delta_rva
             pd = _lookup_pdata(pay_pd_begins, pay_pdata, old_rva)
             ex = _lookup_sorted(pay_exp_rvas, pay_exp_by_rva, old_rva)
