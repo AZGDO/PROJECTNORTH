@@ -469,6 +469,16 @@ void hal_flex_lidt(uint64_t addr) {
     __asm__ volatile("lidt (%0)" : : "r"(addr) : "memory");
 }
 
+FLEX_EXPORT void flex_native_sgdt(uint64_t addr) {
+    if (addr < 0x1000ULL) return;
+    __asm__ volatile("sgdt (%0)" : : "r"(addr) : "memory");
+}
+
+FLEX_EXPORT void flex_native_sidt(uint64_t addr) {
+    if (addr < 0x1000ULL) return;
+    __asm__ volatile("sidt (%0)" : : "r"(addr) : "memory");
+}
+
 void hal_asm_ltr(uint16_t sel) {
     __asm__ volatile("ltr %0" : : "r"(sel) : "memory");
 }
