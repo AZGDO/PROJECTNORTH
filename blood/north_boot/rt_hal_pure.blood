@@ -1,0 +1,3670 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood port of blood/rt/hal_x64.c (198/198 exported C symbols).
+// Zero `static mut`, zero inline assembly, zero heap allocation.
+// All mutable state is carved from hal_bss_hal_ptr() (2 MiB, 4096-aligned, zero-init)
+// and hal_bss_ring3_kstack_ptr() (2 MiB, 4096-aligned, 0 B on disk), with optional
+// NORTH_WITH_FLEX arenas via hal_bss_flex_*_ptr() (0 => standalone 4 KiB fallback).
+// Privileged instructions, atomics, indirect calls, and symbol addresses delegate to
+// hal_stubs.S leaves (`hal_asm_*`, `hal_atm_*`, `hal_call0..7`).
+//
+// Slab offset map inside hal_bss_hal_ptr() (0x200000 bytes = 2 MiB):
+//   0x000000..0x000200  Scalars & control flags (all 8-byte aligned slots)
+//   0x000200..0x000250  g_last_exception (HalExceptionInfo, 72 B)
+//   0x000250..0x0002B0  g_exec_fiber_ctx (HalKernelContext, 88 B)
+//   0x0002B0..0x000310  g_exec_caller_ctx (HalKernelContext, 88 B)
+//   0x000310..0x000370  g_ctx_main (HalKernelContext, 88 B)
+//   0x000370..0x0003D0  g_ctx_worker (HalKernelContext, 88 B)
+//   0x0003D0..0x000408  g_exec_req (HalExecReq, 56 B)
+//   0x000408..0x000430  g_exec_reply (HalExecReply, 40 B)
+//   0x000430..0x000458  g_batch_nums (HalRing3BatchNums, 40 B)
+//   0x000800..0x000840  g_gdt[7] (56 B, aligned 16)
+//   0x000840..0x0008C0  g_tss (104 B, aligned 16)
+//   0x0008C0..0x000CC0  g_exec_scratch[1024] (aligned 16)
+//   0x000CC0..0x000EC0  g_phys_spans[32] (16 B each: base, end)
+//   0x000EC0..0x0010C0  g_p0_dp_va[64] (8 B each)
+//   0x0010C0..0x0011C0  g_p0_msr_keys[64] (4 B each)
+//   0x001200..0x001400  g_p0_msr_vals[64] (8 B each)
+//   0x001400..0x001A00  g_flex_windows[48] (32 B each: virt, real, fsz, msz)
+//   0x001A00..0x002A00  g_flex_c16b_slots[64] (64 B stride: old_lo, old_hi)
+//   0x002A00..0x003A00  g_idt[256] (16 B gate, aligned 16)
+//   0x003A00..0x004A00  g_ap_idt[256] (16 B gate, aligned 16)
+//   0x004A00..0x006A00  g_kpcr[8][1024] (aligned 64)
+//   0x006A00..0x00AA00  g_boot_ethread[8][2048] (aligned 64)
+//   0x00AA00..0x00B200  g_boot_eprocess[2048] (aligned 64)
+//   0x00B200..0x00B240  tmp gdtr/idtr/cpuid/rdrand/c16b scratch (64 B)
+//   0x00B400..0x00F400  g_ctx_stack[16384] (aligned 16)
+//   0x010000..0x018000  g_boot_mmap_buf[32768] (aligned 16)
+//   0x018000..0x028000  g_cr3_fallback_pts[16][4096] (aligned 4096)
+//   0x028000..0x029000  g_flex_data_buf_fallback[4096] (standalone)
+//   0x029000..0x02A000  g_flex_rw_arena_fallback[4096] (standalone)
+//   0x02A000..0x06A000  g_ap_stacks[4][65536] (aligned 4096)
+//   0x06A000..0x0AA000  g_pt_pool[262144] (aligned 4096)
+//   0x0AA000..0x1AA000  g_kernel_bss[1048576] (aligned 4096)
+//   0x1AA000..0x1EA000  g_p0_dp_pages_fallback[64][4096] (256 KiB; 88 KiB headroom to 0x200000)
+
+namespace north_boot
+
+// ---------- External leaves provided by blood/rt/hal_stubs.S ----------
+
+priv extern service HalBss {
+    fn hal_ptr() -> u64 = "hal_bss_hal_ptr";
+    fn ring3_kstack_ptr() -> u64 = "hal_bss_ring3_kstack_ptr";
+    fn flex_data_ptr() -> u64 = "hal_bss_flex_data_ptr";
+    fn flex_data_size() -> u64 = "hal_bss_flex_data_size";
+    fn flex_rw_ptr() -> u64 = "hal_bss_flex_rw_ptr";
+    fn flex_rw_size() -> u64 = "hal_bss_flex_rw_size";
+    fn flex_kstack_ptr() -> u64 = "hal_bss_flex_kstack_ptr";
+    fn flex_p0_dp_ptr() -> u64 = "hal_bss_flex_p0_dp_ptr";
+}
+
+priv extern service HalAtm {
+    fn fence() = "hal_atm_fence";
+    fn load_8(addr: u64) -> u8 = "hal_atm_load_8";
+    fn load_16(addr: u64) -> u16 = "hal_atm_load_16";
+    fn load_32(addr: u64) -> u32 = "hal_atm_load_32";
+    fn load_64(addr: u64) -> u64 = "hal_atm_load_64";
+    fn store_8(addr: u64, val: u8) = "hal_atm_store_8";
+    fn store_16(addr: u64, val: u16) = "hal_atm_store_16";
+    fn store_32(addr: u64, val: u32) = "hal_atm_store_32";
+    fn store_64(addr: u64, val: u64) = "hal_atm_store_64";
+    fn xchg_8(addr: u64, val: u8) -> u8 = "hal_atm_xchg_8";
+    fn xchg_16(addr: u64, val: u16) -> u16 = "hal_atm_xchg_16";
+    fn xchg_32(addr: u64, val: u32) -> u32 = "hal_atm_xchg_32";
+    fn xchg_64(addr: u64, val: u64) -> u64 = "hal_atm_xchg_64";
+    fn cas_8(addr: u64, expected: u8, desired: u8) -> u8 = "hal_atm_cas_8";
+    fn cas_16(addr: u64, expected: u16, desired: u16) -> u16 = "hal_atm_cas_16";
+    fn cas_32(addr: u64, expected: u32, desired: u32) -> u32 = "hal_atm_cas_32";
+    fn cas_64(addr: u64, expected: u64, desired: u64) -> u64 = "hal_atm_cas_64";
+    fn add_32(addr: u64, val: u32) -> u32 = "hal_atm_add_32";
+    fn add_64(addr: u64, val: u64) -> u64 = "hal_atm_add_64";
+    fn sub_32(addr: u64, val: u32) -> u32 = "hal_atm_sub_32";
+    fn sub_64(addr: u64, val: u64) -> u64 = "hal_atm_sub_64";
+    fn and_32(addr: u64, val: u32) -> u32 = "hal_atm_and_32";
+    fn and_64(addr: u64, val: u64) -> u64 = "hal_atm_and_64";
+    fn or_32(addr: u64, val: u32) -> u32 = "hal_atm_or_32";
+    fn or_64(addr: u64, val: u64) -> u64 = "hal_atm_or_64";
+    fn xor_32(addr: u64, val: u32) -> u32 = "hal_atm_xor_32";
+    fn xor_64(addr: u64, val: u64) -> u64 = "hal_atm_xor_64";
+}
+
+priv extern service HalAsm {
+    // Existing hal_stubs.S leaves
+    fn trigger_int3() = "hal_asm_trigger_int3";
+    fn trigger_div0() = "hal_asm_trigger_div0";
+    fn lgdt(gdtr: u64) = "hal_asm_lgdt";
+    fn lgdt_sel(gdtr: u64, code_sel: u16, data_sel: u16) = "hal_asm_lgdt_sel";
+    fn lidt(idtr: u64) = "hal_asm_lidt";
+    fn ltr(sel: u16) = "hal_asm_ltr";
+    fn sgdt(out_addr: u64) = "hal_asm_sgdt";
+    fn sidt(out_addr: u64) = "hal_asm_sidt";
+    fn context_switch(old_ctx: u64, new_ctx: u64) = "hal_asm_context_switch";
+    fn enter_ring3_proof(params: u64) -> u64 = "hal_asm_enter_ring3_proof";
+    fn return_from_ring3(status: u64) = "hal_asm_return_from_ring3";
+    fn call_on_stack(stack_top: u64, fn_ptr: u64) -> u64 = "hal_asm_call_on_stack";
+    // Missing hal_asm_* leaves flagged for hal_stubs.S
+    fn inb(port: u16) -> u8 = "hal_asm_inb";
+    fn outb(port: u16, val: u8) = "hal_asm_outb";
+    fn inw(port: u16) -> u16 = "hal_asm_inw";
+    fn outw(port: u16, val: u16) = "hal_asm_outw";
+    fn inl(port: u16) -> u32 = "hal_asm_inl";
+    fn outl(port: u16, val: u32) = "hal_asm_outl";
+    fn cpuid(leaf: u32, subleaf: u32, out16: u64) = "hal_asm_cpuid";
+    fn cpuid_reg(leaf: u32, subleaf: u32, reg: u32) -> u32 = "hal_asm_cpuid_reg";
+    fn rdmsr(msr: u32) -> u64 = "hal_asm_rdmsr";
+    fn wrmsr(msr: u32, val: u64) = "hal_asm_wrmsr";
+    fn read_cr0() -> u64 = "hal_asm_read_cr0";
+    fn read_cr2() -> u64 = "hal_asm_read_cr2";
+    fn read_cr3() -> u64 = "hal_asm_read_cr3";
+    fn read_cr4() -> u64 = "hal_asm_read_cr4";
+    fn read_cr8() -> u64 = "hal_asm_read_cr8";
+    fn write_cr0(val: u64) = "hal_asm_write_cr0";
+    fn write_cr3(val: u64) = "hal_asm_write_cr3";
+    fn write_cr4(val: u64) = "hal_asm_write_cr4";
+    fn write_cr8(val: u64) = "hal_asm_write_cr8";
+    fn invlpg(addr: u64) = "hal_asm_invlpg";
+    fn lgdt_raw(addr: u64) = "hal_asm_lgdt_raw";
+    fn cli() = "hal_asm_cli";
+    fn sti() = "hal_asm_sti";
+    fn hlt() = "hal_asm_hlt";
+    fn sti_hlt() = "hal_asm_sti_hlt";
+    fn pause() = "hal_asm_pause";
+    fn swapgs() = "hal_asm_swapgs";
+    fn rdtsc() -> u64 = "hal_asm_rdtsc";
+    fn read_cs() -> u16 = "hal_asm_read_cs";
+    fn read_ds() -> u16 = "hal_asm_read_ds";
+    fn read_ss() -> u16 = "hal_asm_read_ss";
+    fn read_rflags() -> u64 = "hal_asm_read_rflags";
+    fn cmpxchg16b(addr: u64, exp_lo: u64, exp_hi: u64, des_lo: u64, des_hi: u64, out_old16: u64) -> u64 = "hal_asm_cmpxchg16b";
+    fn xgetbv(idx: u32) -> u64 = "hal_asm_xgetbv";
+    fn rdrand(out_u64: u64) -> u64 = "hal_asm_rdrand";
+    fn sym_addr(id: u32) -> u64 = "hal_asm_sym_addr";
+}
+
+priv extern service HalCall {
+    fn call1(fn_ptr: u64, a0: u64) -> u64 = "hal_call1";
+    fn call2(fn_ptr: u64, a0: u64, a1: u64) -> u64 = "hal_call2";
+    fn call3(fn_ptr: u64, a0: u64, a1: u64, a2: u64) -> u64 = "hal_call3";
+    fn call4(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 = "hal_call4";
+    fn call5(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 = "hal_call5";
+    fn call7(fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 = "hal_call7";
+}
+
+priv extern service HalMem {
+    fn memcpy(dst: u64, src: u64, n: u64) -> u64 = "memcpy";
+    fn memmove(dst: u64, src: u64, n: u64) -> u64 = "memmove";
+    fn memset(dst: u64, c: i32, n: u64) -> u64 = "memset";
+}
+
+// ---------- Symbol IDs for hal_asm_sym_addr(id) ----------
+// ISR & assembly symbols (0..15)
+const HSYM_ISR_DEFAULT: u32       = 0u32
+const HSYM_ISR_VEC0: u32          = 1u32
+const HSYM_ISR_VEC3: u32          = 2u32
+const HSYM_ISR_VEC6: u32          = 3u32
+const HSYM_ISR_VEC8: u32          = 4u32
+const HSYM_ISR_VEC13: u32         = 5u32
+const HSYM_ISR_VEC14: u32         = 6u32
+const HSYM_ISR_VEC32: u32         = 7u32
+const HSYM_ISR_VEC255: u32        = 8u32
+const HSYM_ISR_AP_NOOP: u32       = 9u32
+const HSYM_ISR_IPI_ACK: u32       = 10u32
+const HSYM_ISR_TLB_SHOOTDOWN: u32 = 11u32
+const HSYM_ISR_AP_WORK: u32       = 12u32
+const HSYM_DIV0_FAULT_IP: u32     = 13u32
+const HSYM_DIV0_RESUME_IP: u32    = 14u32
+const HSYM_SYSCALL_ENTRY: u32     = 15u32
+// Shared SMP globals referenced directly by hal_stubs.S ISRs (16..22)
+const HSYM_SMP_IPI_ACK_COUNT: u32 = 16u32
+const HSYM_SMP_TLB_ACK_COUNT: u32 = 17u32
+const HSYM_SMP_SHOOTDOWN_VA: u32  = 18u32
+const HSYM_SMP_AP_WORK_ARG: u32   = 19u32
+const HSYM_SMP_AP_WORK_OUT: u32   = 20u32
+const HSYM_SMP_AP_WORK_DONE: u32  = 21u32
+const HSYM_SMP_LAPIC_BASE_VA: u32 = 22u32
+// Blood callbacks & entrypoints (23..42)
+const HSYM_CTX_WORKER_ENTRY: u32  = 23u32
+const HSYM_EXEC_FIBER_MAIN: u32   = 24u32
+const HSYM_CONT1_PROOFS: u32      = 25u32
+const HSYM_PF_PROOF_HANDLER: u32  = 26u32
+const HSYM_R3_PROOF_SYSCALL: u32  = 27u32
+const HSYM_R3_BATCH_SYSCALL: u32  = 28u32
+const HSYM_R3_KUSD_SYSCALL: u32   = 29u32
+const HSYM_AP_ENTRY64: u32        = 30u32
+const HSYM_P0_RDMSR: u32          = 31u32
+const HSYM_P0_WRMSR: u32          = 32u32
+const HSYM_P0_READ_CR: u32        = 33u32
+const HSYM_P0_WRITE_CR: u32       = 34u32
+const HSYM_P0_CPUID_REG: u32      = 35u32
+const HSYM_P0_CLI: u32            = 36u32
+const HSYM_P0_STI: u32            = 37u32
+const HSYM_P0_PORT_IN: u32        = 38u32
+const HSYM_P0_PORT_OUT: u32       = 39u32
+const HSYM_P0_LGDT: u32           = 40u32
+const HSYM_P0_LIDT: u32           = 41u32
+const HSYM_P0_INVLPG: u32         = 42u32
+const HSYM_P0_SWAPGS: u32         = 43u32
+
+// ---------- Slab Offset Constants (hal_bss_hal_ptr() = 2 MiB) ----------
+
+const HAL_COM1_PORT: u16 = 0x3F8u16
+const HAL_NORTH_MAX_CPUS: u32 = 8u32
+const HAL_KPCR_SIZE: u64 = 1024u64
+const HAL_ETHREAD_SIZE: u64 = 2048u64
+const HAL_EPROCESS_SIZE: u64 = 2048u64
+const HAL_RING3_KSTACK_SIZE: u64 = 2097152u64
+const HAL_KERNEL_BSS_SIZE: u64 = 1048576u64
+const HAL_PT_POOL_SIZE: u64 = 262144u64
+const HAL_CTX_STACK_SIZE: u64 = 16384u64
+const HAL_EXEC_SCRATCH_SIZE: u64 = 1024u64
+const HAL_BOOT_MMAP_CAP: u64 = 32768u64
+const HAL_PHYS_MAX_SPANS: u32 = 32u32
+const HAL_CR3_FALLBACK_PTS: u32 = 16u32
+const HAL_AP_STACK_SIZE: u64 = 65536u64
+const HAL_FLEX_MAX_WINDOWS: u32 = 48u32
+const HAL_FLEX_MAX_CPU_SLOTS: u32 = 64u32
+const HAL_FLEX_P0_MAX_MSRS: u32 = 64u32
+const HAL_FLEX_P0_DP_MAX: u32 = 64u32
+const HAL_FLEX_KSTACK_SLOTS: u32 = 32u32
+const HAL_FLEX_KSTACK_STRIDE: u64 = 65536u64
+const HAL_FLEX_KSTACK_HEADROOM: u64 = 128u64
+
+const HAL_SMP_TRAMPOLINE_ADDR: u64 = 0x8000u64
+const HAL_SMP_PARAMS_ADDR: u64     = 0x8200u64
+const HAL_SMP_GDT_ADDR: u64        = 0x8300u64
+const HAL_SMP_GDTR_ADDR: u64       = 0x8320u64
+
+// Scalars (0x000..0x200)
+const OFF_INT3_COUNT: u64        = 0x000u64
+const OFF_TIMER_TICKS: u64       = 0x008u64
+const OFF_PF_COUNT: u64          = 0x010u64
+const OFF_LAST_PF_CR2: u64       = 0x018u64
+const OFF_LAST_PF_ERROR: u64     = 0x020u64
+const OFF_LAST_PF_RIP: u64       = 0x028u64
+const OFF_DIV0_CTRL: u64         = 0x030u64
+const OFF_APIC_TIMER_VEC: u64    = 0x038u64
+const OFF_SYSCALL_HANDLER: u64   = 0x040u64
+const OFF_PF_HANDLER: u64        = 0x048u64
+const OFF_PF_PROOF_PT: u64       = 0x050u64
+const OFF_PF_PROOF_DEM_FR: u64   = 0x058u64
+const OFF_PF_PROOF_WP_FR: u64    = 0x060u64
+const OFF_PF_PROOF_DEM_RIP: u64  = 0x068u64
+const OFF_PF_PROOF_DEM_SEEN: u64 = 0x070u64
+const OFF_PF_PROOF_WP_SEEN: u64  = 0x078u64
+const OFF_PF_PROOF_WP_ERR: u64   = 0x080u64
+const OFF_R3_EXEC_FN: u64        = 0x088u64
+const OFF_R3_SYSCALL_CNT: u64    = 0x090u64
+const OFF_R3_FIRST_STATUS: u64   = 0x098u64
+const OFF_EXEC_INST_CNT: u64     = 0x0A0u64
+const OFF_EXEC_DISP_CNT: u64     = 0x0A8u64
+const OFF_EXEC_FIBER_READY: u64  = 0x0B0u64
+const OFF_BATCH_EVENT_H: u64     = 0x0B8u64
+const OFF_BATCH_LUID1: u64       = 0x0C0u64
+const OFF_BATCH_MASK: u64        = 0x0C8u64
+const OFF_CTX_SWITCH_SEEN: u64   = 0x0D0u64
+const OFF_KUSD_EXP_BUILD: u64    = 0x0D8u64
+const OFF_KUSD_EXP_MAJOR: u64    = 0x0DCu64
+const OFF_KUSD_EXP_QPC_HZ: u64   = 0x0E0u64
+const OFF_BOOT_MMAP_SIZE: u64    = 0x0E8u64
+const OFF_BOOT_MMAP_DESC: u64    = 0x0F0u64
+const OFF_PHYS_SPAN_CNT: u64     = 0x0F8u64
+const OFF_PHYS_INITED: u64       = 0x0FCu64
+const OFF_CR3_FB_USED: u64       = 0x100u64
+const OFF_SMP_ONLINE_CNT: u64    = 0x108u64
+const OFF_AP_APIC_ID: u64        = 0x110u64
+const OFF_AP_FLEX_FN: u64        = 0x118u64
+const OFF_AP_FLEX_EPOCH: u64     = 0x120u64
+const OFF_AP_FLEX_DONE: u64      = 0x128u64
+const OFF_SMP_BSP_CR0: u64       = 0x130u64
+const OFF_SMP_BSP_CR4: u64       = 0x138u64
+const OFF_P0_SANDBOX: u64        = 0x140u64
+const OFF_P0_DP_CNT: u64         = 0x148u64
+const OFF_P0_MSR_CNT: u64        = 0x14Cu64
+const OFF_P0_SAVED_RFLAGS: u64   = 0x150u64
+const OFF_P0_SAVED_GS: u64       = 0x158u64
+const OFF_P0_SAVED_FS: u64       = 0x160u64
+const OFF_P0_SAVED_CR8: u64      = 0x168u64
+const OFF_P0_CR0: u64            = 0x170u64
+const OFF_P0_CR2: u64            = 0x178u64
+const OFF_P0_CR3: u64            = 0x180u64
+const OFF_P0_CR4: u64            = 0x188u64
+const OFF_P0_CR8: u64            = 0x190u64
+const OFF_P0_GS: u64             = 0x198u64
+const OFF_P0_FS: u64             = 0x1A0u64
+const OFF_P0_GDTR_BASE: u64      = 0x1A8u64
+const OFF_P0_IDTR_BASE: u64      = 0x1B0u64
+const OFF_P0_MSR_WRITES: u64     = 0x1B8u64
+const OFF_P0_CR_WRITES: u64      = 0x1C0u64
+const OFF_P0_PM_TIMER: u64       = 0x1C8u64
+const OFF_FLEX_WIN_CNT: u64      = 0x1CCu64
+const OFF_FLEX_LAST_HINT: u64    = 0x1D0u64
+const OFF_FLEX_KSTACK_MASK: u64  = 0x1D4u64
+const OFF_FLEX_RW_USED: u64      = 0x1D8u64
+const OFF_FLEX_BSS_ZERO: u64     = 0x1E0u64
+const OFF_FLEX_TRAP_CNT: u64     = 0x1E8u64
+const OFF_FLEX_LAST_TRAP: u64    = 0x1F0u64
+const OFF_INIT_FLAGS: u64        = 0x1F8u64 // bit0=smp_online_set, bit1=first_status_set, bit3=ap_id_set
+
+// Embedded structs
+const OFF_LAST_EXC: u64          = 0x200u64 // 72 B
+const OFF_EXEC_FIBER_CTX: u64    = 0x250u64 // 88 B
+const OFF_EXEC_CALLER_CTX: u64   = 0x2B0u64 // 88 B
+const OFF_CTX_MAIN: u64          = 0x310u64 // 88 B
+const OFF_CTX_WORKER: u64        = 0x370u64 // 88 B
+const OFF_EXEC_REQ: u64          = 0x3D0u64 // 56 B
+const OFF_EXEC_REPLY: u64        = 0x408u64 // 40 B
+const OFF_BATCH_NUMS: u64        = 0x430u64 // 40 B
+
+// Arrays & arenas
+const OFF_GDT: u64               = 0x000800u64 // 7 * 8 = 56 B
+const OFF_TSS: u64               = 0x000840u64 // 104 B
+const OFF_EXEC_SCRATCH: u64      = 0x0008C0u64 // 1024 B
+const OFF_PHYS_SPANS: u64        = 0x000CC0u64 // 32 * 16 = 512 B
+const OFF_P0_DP_VA: u64          = 0x000EC0u64 // 64 * 8 = 512 B
+const OFF_P0_MSR_KEYS: u64       = 0x0010C0u64 // 64 * 4 = 256 B
+const OFF_P0_MSR_VALS: u64       = 0x001200u64 // 64 * 8 = 512 B
+const OFF_FLEX_WINDOWS: u64      = 0x001400u64 // 48 * 32 = 1536 B
+const OFF_FLEX_C16B_SLOTS: u64   = 0x001A00u64 // 64 * 64 = 4096 B
+const OFF_IDT: u64               = 0x002A00u64 // 256 * 16 = 4096 B
+const OFF_AP_IDT: u64            = 0x003A00u64 // 256 * 16 = 4096 B
+const OFF_KPCR: u64              = 0x004A00u64 // 8 * 1024 = 8192 B
+const OFF_ETHREAD: u64           = 0x006A00u64 // 8 * 2048 = 16384 B
+const OFF_EPROCESS: u64          = 0x00AA00u64 // 2048 B
+const OFF_SCRATCH_TMP: u64       = 0x00B200u64 // 64 B (desc_tbl, cpuid, rdrand, c16b_old, r3_params)
+const OFF_CTX_STACK: u64         = 0x00B400u64 // 16384 B
+const OFF_BOOT_MMAP_BUF: u64     = 0x010000u64 // 32768 B
+const OFF_CR3_FB_PTS: u64        = 0x018000u64 // 16 * 4096 = 65536 B
+const OFF_FLEX_DATA_FB: u64      = 0x028000u64 // 4096 B
+const OFF_FLEX_RW_FB: u64        = 0x029000u64 // 4096 B
+const OFF_AP_STACKS: u64         = 0x02A000u64 // 4 * 65536 = 262144 B
+const OFF_PT_POOL: u64           = 0x06A000u64 // 262144 B
+const OFF_KERNEL_BSS: u64        = 0x0AA000u64 // 1048576 B
+const OFF_P0_DP_PAGES_FB: u64    = 0x1AA000u64 // 64 * 4096 = 262144 B
+
+// ---------- Low-level memory helpers ----------
+
+@overflow(wrap)
+priv fn hb() -> u64 needs { HalBss } { HalBss.hal_ptr() }
+
+@overflow(wrap)
+priv fn rd8(addr: u64) -> u8 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u8> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd16(addr: u64) -> u16 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u16> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd32(addr: u64) -> u32 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn rd64(addr: u64) -> u64 needs { std.Unsafe } {
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(addr)
+    p.read()
+}
+
+@overflow(wrap)
+priv fn wr8(addr: u64, val: u8) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr16(addr: u64, val: u16) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr32(addr: u64, val: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn wr64(addr: u64, val: u64) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(addr)
+    p.write(val)
+}
+
+@overflow(wrap)
+priv fn h_rd32(off: u64) -> u32 needs { HalBss, std.Unsafe } { rd32(hb() + off) }
+
+@overflow(wrap)
+priv fn h_rd64(off: u64) -> u64 needs { HalBss, std.Unsafe } { rd64(hb() + off) }
+
+@overflow(wrap)
+priv fn h_wr32(off: u64, v: u32) needs { HalBss, std.Unsafe } { wr32(hb() + off, v) }
+
+@overflow(wrap)
+priv fn h_wr64(off: u64, v: u64) needs { HalBss, std.Unsafe } { wr64(hb() + off, v) }
+
+@overflow(wrap)
+priv fn is_canonical_va(va: u64) -> bool {
+    let hi = va >> 47u32
+    hi == 0u64 || hi == 0x1FFFFu64
+}
+
+@overflow(wrap)
+priv fn hex_nibble(n: u8) -> u8 {
+    if n < 10u8 { 48u8 + n } else { 87u8 + n }
+}
+
+@overflow(wrap)
+priv fn idt_write_gate(table_base: u64, vec: u8, handler: u64, sel: u16, attr: u8) needs { std.Unsafe } {
+    let g = table_base + vec.to_u64() * 16u64
+    wr16(g + 0u64, (handler & 0xFFFFu64).to_u16())
+    wr16(g + 2u64, sel)
+    wr8(g + 4u64, 0u8)
+    wr8(g + 5u64, attr)
+    wr16(g + 6u64, ((handler >> 16u32) & 0xFFFFu64).to_u16())
+    wr32(g + 8u64, ((handler >> 32u32) & 0xFFFFFFFFu64).to_u32())
+    wr32(g + 12u64, 0u32)
+}
+
+@overflow(wrap)
+priv fn ctz32(x: u32) -> u32 {
+    if x == 0u32 { return 32u32 }
+    let v = x
+    let n: u32 = 0u32
+    if (v & 0x0000FFFFu32) == 0u32 { n = n + 16u32; v = v >> 16u32 }
+    if (v & 0x000000FFu32) == 0u32 { n = n + 8u32;  v = v >> 8u32 }
+    if (v & 0x0000000Fu32) == 0u32 { n = n + 4u32;  v = v >> 4u32 }
+    if (v & 0x00000003u32) == 0u32 { n = n + 2u32;  v = v >> 2u32 }
+    if (v & 0x00000001u32) == 0u32 { n = n + 1u32 }
+    n
+}
+
+@overflow(wrap)
+priv fn flex_data_ptr_internal() -> u64 needs { HalBss } {
+    let p = HalBss.flex_data_ptr()
+    if p != 0u64 { p } else { hb() + OFF_FLEX_DATA_FB }
+}
+
+@overflow(wrap)
+priv fn flex_data_size_internal() -> u64 needs { HalBss } {
+    let p = HalBss.flex_data_ptr()
+    if p != 0u64 { HalBss.flex_data_size() } else { 4096u64 }
+}
+
+@overflow(wrap)
+priv fn flex_rw_ptr_internal() -> u64 needs { HalBss } {
+    let p = HalBss.flex_rw_ptr()
+    if p != 0u64 { p } else { hb() + OFF_FLEX_RW_FB }
+}
+
+@overflow(wrap)
+priv fn flex_rw_size_internal() -> u64 needs { HalBss } {
+    let p = HalBss.flex_rw_ptr()
+    if p != 0u64 { HalBss.flex_rw_size() } else { 4096u64 }
+}
+
+@overflow(wrap)
+priv fn flex_p0_dp_pages_base() -> u64 needs { HalBss } {
+    let p = HalBss.flex_p0_dp_ptr()
+    if p != 0u64 { p } else { hb() + OFF_P0_DP_PAGES_FB }
+}
+
+@overflow(wrap)
+priv fn ring3_kstack_top_internal() -> u64 needs { HalBss } {
+    let base = HalBss.ring3_kstack_ptr()
+    if base == 0u64 { return 0u64 }
+    (base + HAL_RING3_KSTACK_SIZE) & 0xFFFFFFFFFFFFFFF0u64
+}
+
+@overflow(wrap)
+priv fn smp_lapic_base_va() -> u64 needs { HalAsm, std.Unsafe } {
+    let addr = HalAsm.sym_addr(HSYM_SMP_LAPIC_BASE_VA)
+    if addr == 0u64 { return 0xFEE00000u64 }
+    let v = rd64(addr)
+    if v == 0u64 { 0xFEE00000u64 } else { v }
+}
+
+@overflow(wrap)
+priv fn smp_online_get() -> u64 needs { HalBss, std.Unsafe } {
+    let flags = h_rd64(OFF_INIT_FLAGS)
+    if (flags & 1u64) == 0u64 { return 1u64 }
+    h_rd64(OFF_SMP_ONLINE_CNT)
+}
+
+@overflow(wrap)
+priv fn smp_online_set(v: u64) needs { HalBss, std.Unsafe } {
+    h_wr64(OFF_SMP_ONLINE_CNT, v)
+    h_wr64(OFF_INIT_FLAGS, h_rd64(OFF_INIT_FLAGS) | 1u64)
+}
+
+// ---------- Port I/O (6 exports) ----------
+
+@export("hal_inb")
+pub fn hal_inb_exp(port: u16) -> u8 { provide { HalAsm } { HalAsm.inb(port) } }
+
+@export("hal_outb")
+pub fn hal_outb_exp(port: u16, val: u8) { provide { HalAsm } { HalAsm.outb(port, val) } }
+
+@export("hal_inw")
+pub fn hal_inw_exp(port: u16) -> u16 { provide { HalAsm } { HalAsm.inw(port) } }
+
+@export("hal_outw")
+pub fn hal_outw_exp(port: u16, val: u16) { provide { HalAsm } { HalAsm.outw(port, val) } }
+
+@export("hal_inl")
+pub fn hal_inl_exp(port: u16) -> u32 { provide { HalAsm } { HalAsm.inl(port) } }
+
+@export("hal_outl")
+pub fn hal_outl_exp(port: u16, val: u32) { provide { HalAsm } { HalAsm.outl(port, val) } }
+
+// ---------- Volatile MMIO (8 exports) ----------
+
+@export("hal_mmio_read8")
+@overflow(wrap)
+pub fn hal_mmio_read8_exp(addr: u64) -> u8 { provide { HalAtm } { HalAtm.load_8(addr) } }
+
+@export("hal_mmio_read16")
+@overflow(wrap)
+pub fn hal_mmio_read16_exp(addr: u64) -> u16 { provide { HalAtm } { HalAtm.load_16(addr) } }
+
+@export("hal_mmio_read32")
+@overflow(wrap)
+pub fn hal_mmio_read32_exp(addr: u64) -> u32 { provide { HalAtm } { HalAtm.load_32(addr) } }
+
+@export("hal_mmio_read64")
+@overflow(wrap)
+pub fn hal_mmio_read64_exp(addr: u64) -> u64 { provide { HalAtm } { HalAtm.load_64(addr) } }
+
+@export("hal_mmio_write8")
+@overflow(wrap)
+pub fn hal_mmio_write8_exp(addr: u64, val: u8) { provide { HalAtm } { HalAtm.store_8(addr, val) } }
+
+@export("hal_mmio_write16")
+@overflow(wrap)
+pub fn hal_mmio_write16_exp(addr: u64, val: u16) { provide { HalAtm } { HalAtm.store_16(addr, val) } }
+
+@export("hal_mmio_write32")
+@overflow(wrap)
+pub fn hal_mmio_write32_exp(addr: u64, val: u32) { provide { HalAtm } { HalAtm.store_32(addr, val) } }
+
+@export("hal_mmio_write64")
+@overflow(wrap)
+pub fn hal_mmio_write64_exp(addr: u64, val: u64) { provide { HalAtm } { HalAtm.store_64(addr, val) } }
+
+// ---------- CPUID & Phase-0 Hardware-Register Sandbox ----------
+
+@overflow(wrap)
+priv fn cpuid_into(leaf: u32, subleaf: u32, out16: u64) needs { HalAsm } {
+    HalAsm.cpuid(leaf, subleaf, out16)
+}
+
+@export("hal_cpuid")
+@overflow(wrap)
+pub fn hal_cpuid_exp(leaf: u32, subleaf: u32, out_ptr: u64) {
+    provide { HalAsm, HalBss, std.Unsafe } {
+        let target = if out_ptr != 0u64 { out_ptr } else { hb() + OFF_SCRATCH_TMP }
+        cpuid_into(leaf, subleaf, target)
+    }
+}
+
+@overflow(wrap)
+priv fn p0_rdmsr(msr: u32) -> u64 needs { HalAsm, HalBss, std.Unsafe } {
+    if msr == 0xC0000101u32 { return HalAsm.rdmsr(0xC0000101u32) }
+    if msr == 0xC0000100u32 { return h_rd64(OFF_P0_FS) }
+    let base = hb()
+    let cnt = rd32(base + OFF_P0_MSR_CNT)
+    let i: u32 = 0u32
+    while i < cnt {
+        if rd32(base + OFF_P0_MSR_KEYS + i.to_u64() * 4u64) == msr {
+            return rd64(base + OFF_P0_MSR_VALS + i.to_u64() * 8u64)
+        }
+        i = i + 1u32
+    }
+    if msr == 0xC0000080u32 { return HalAsm.rdmsr(0xC0000080u32) }
+    if msr == 0x0000001Bu32 { return HalAsm.rdmsr(0x0000001Bu32) }
+    if msr == 0x00000277u32 { return HalAsm.rdmsr(0x00000277u32) }
+    if msr == 0x000000FEu32 { return 0x0508u64 }
+    if msr == 0x0000010Au32 { return 0x001Fu64 }
+    if msr == 0x000001A0u32 { return 0x00850089u64 }
+    if msr == 0x000002FFu32 { return 0x0C06u64 }
+    if msr == 0x00000803u32 { return 0x00050014u64 }
+    if msr == 0x0000080Fu32 { return 0x01FFu64 }
+    if msr >= 0x00000832u32 && msr <= 0x00000837u32 { return 0x00010000u64 }
+    0u64
+}
+
+@overflow(wrap)
+priv fn p0_wrmsr(msr: u32, val: u64) needs { HalAsm, HalBss, std.Unsafe } {
+    let base = hb()
+    wr64(base + OFF_P0_MSR_WRITES, rd64(base + OFF_P0_MSR_WRITES) + 1u64)
+    if msr == 0xC0000101u32 {
+        wr64(base + OFF_P0_GS, val)
+        if is_canonical_va(val) { HalAsm.wrmsr(0xC0000101u32, val) }
+        return
+    }
+    if msr == 0xC0000100u32 {
+        wr64(base + OFF_P0_FS, val)
+        return
+    }
+    let cnt = rd32(base + OFF_P0_MSR_CNT)
+    let i: u32 = 0u32
+    while i < cnt {
+        if rd32(base + OFF_P0_MSR_KEYS + i.to_u64() * 4u64) == msr {
+            wr64(base + OFF_P0_MSR_VALS + i.to_u64() * 8u64, val)
+            return
+        }
+        i = i + 1u32
+    }
+    if cnt < HAL_FLEX_P0_MAX_MSRS {
+        wr32(base + OFF_P0_MSR_KEYS + cnt.to_u64() * 4u64, msr)
+        wr64(base + OFF_P0_MSR_VALS + cnt.to_u64() * 8u64, val)
+        wr32(base + OFF_P0_MSR_CNT, cnt + 1u32)
+    }
+}
+
+@export("hal_flex_phase0_sandbox_enter")
+@overflow(wrap)
+pub fn hal_flex_phase0_sandbox_enter_exp(kpcr_va: u64, kgdt_va: u64, kidt_va: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let rflags = HalAsm.read_rflags()
+        HalAsm.cli()
+        let base = hb()
+        wr64(base + OFF_P0_SAVED_RFLAGS, rflags)
+        wr64(base + OFF_P0_SAVED_GS, HalAsm.rdmsr(0xC0000101u32))
+        wr64(base + OFF_P0_SAVED_FS, HalAsm.rdmsr(0xC0000100u32))
+        wr64(base + OFF_P0_SAVED_CR8, HalAsm.read_cr8())
+        wr64(base + OFF_P0_CR0, HalAsm.read_cr0())
+        wr64(base + OFF_P0_CR2, 0u64)
+        wr64(base + OFF_P0_CR3, HalAsm.read_cr3())
+        wr64(base + OFF_P0_CR4, HalAsm.read_cr4())
+        wr64(base + OFF_P0_CR8, 0u64)
+        wr64(base + OFF_P0_GS, kpcr_va)
+        wr64(base + OFF_P0_FS, 0u64)
+        wr64(base + OFF_P0_GDTR_BASE, kgdt_va)
+        wr64(base + OFF_P0_IDTR_BASE, kidt_va)
+        wr32(base + OFF_P0_MSR_CNT, 0u32)
+        wr64(base + OFF_P0_MSR_WRITES, 0u64)
+        wr64(base + OFF_P0_CR_WRITES, 0u64)
+        wr32(base + OFF_P0_DP_CNT, 0u32)
+        wr32(base + OFF_P0_PM_TIMER, 0x1000u32)
+        if is_canonical_va(kpcr_va) {
+            HalAsm.wrmsr(0xC0000101u32, kpcr_va)
+        }
+        HalAtm.store_64(base + OFF_P0_SANDBOX, 1u64)
+        HalAtm.fence()
+    }
+}
+
+@export("hal_flex_phase0_sandbox_leave")
+@overflow(wrap)
+pub fn hal_flex_phase0_sandbox_leave_exp() {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        HalAtm.fence()
+        let base = hb()
+        HalAtm.store_64(base + OFF_P0_SANDBOX, 0u64)
+        HalAsm.wrmsr(0xC0000101u32, rd64(base + OFF_P0_SAVED_GS))
+        HalAsm.wrmsr(0xC0000100u32, rd64(base + OFF_P0_SAVED_FS))
+        HalAsm.write_cr8(rd64(base + OFF_P0_SAVED_CR8))
+        if (rd64(base + OFF_P0_SAVED_RFLAGS) & (1u64 << 9u32)) != 0u64 {
+            HalAsm.sti()
+        }
+    }
+}
+
+@export("hal_flex_phase0_get_msr")
+@overflow(wrap)
+pub fn hal_flex_phase0_get_msr_exp(msr: u32, was_written_out: u64) -> u64 {
+    provide { HalBss, std.Unsafe } {
+        let base = hb()
+        let cnt = rd32(base + OFF_P0_MSR_CNT)
+        let i: u32 = 0u32
+        while i < cnt {
+            if rd32(base + OFF_P0_MSR_KEYS + i.to_u64() * 4u64) == msr {
+                if was_written_out != 0u64 { wr32(was_written_out, 1u32) }
+                return rd64(base + OFF_P0_MSR_VALS + i.to_u64() * 8u64)
+            }
+            i = i + 1u32
+        }
+        if was_written_out != 0u64 { wr32(was_written_out, 0u32) }
+        0u64
+    }
+}
+
+@export("hal_flex_phase0_get_msr_writes")
+@overflow(wrap)
+pub fn hal_flex_phase0_get_msr_writes_exp() -> u64 {
+    provide { HalBss, std.Unsafe } { h_rd64(OFF_P0_MSR_WRITES) }
+}
+
+@export("hal_flex_phase0_get_cr_writes")
+@overflow(wrap)
+pub fn hal_flex_phase0_get_cr_writes_exp() -> u64 {
+    provide { HalBss, std.Unsafe } { h_rd64(OFF_P0_CR_WRITES) }
+}
+
+// ---------- MSR, CR, TLB, Descriptor, Flag & Segment Helpers ----------
+
+@overflow(wrap)
+priv fn rdmsr_internal(msr: u32) -> u64 needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 {
+        return p0_rdmsr(msr)
+    }
+    HalAsm.rdmsr(msr)
+}
+
+@overflow(wrap)
+priv fn wrmsr_internal(msr: u32, val: u64) needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 {
+        p0_wrmsr(msr, val)
+        return
+    }
+    HalAsm.wrmsr(msr, val)
+}
+
+@overflow(wrap)
+priv fn read_cr0_internal() -> u64 needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 { return rd64(base + OFF_P0_CR0) }
+    HalAsm.read_cr0()
+}
+
+@overflow(wrap)
+priv fn read_cr3_internal() -> u64 needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 { return rd64(base + OFF_P0_CR3) }
+    HalAsm.read_cr3()
+}
+
+@overflow(wrap)
+priv fn read_cr4_internal() -> u64 needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 { return rd64(base + OFF_P0_CR4) }
+    HalAsm.read_cr4()
+}
+
+@overflow(wrap)
+priv fn write_cr0_internal(val: u64) needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 {
+        wr64(base + OFF_P0_CR0, val)
+        wr64(base + OFF_P0_CR_WRITES, rd64(base + OFF_P0_CR_WRITES) + 1u64)
+        return
+    }
+    HalAsm.write_cr0(val)
+}
+
+@overflow(wrap)
+priv fn write_cr3_internal(val: u64) needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 {
+        wr64(base + OFF_P0_CR3, val)
+        wr64(base + OFF_P0_CR_WRITES, rd64(base + OFF_P0_CR_WRITES) + 1u64)
+        return
+    }
+    HalAsm.write_cr3(val)
+}
+
+@overflow(wrap)
+priv fn write_cr4_internal(val: u64) needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 {
+        wr64(base + OFF_P0_CR4, val)
+        wr64(base + OFF_P0_CR_WRITES, rd64(base + OFF_P0_CR_WRITES) + 1u64)
+        return
+    }
+    HalAsm.write_cr4(val)
+}
+
+@overflow(wrap)
+priv fn read_cr8_internal() -> u64 needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 { return rd64(base + OFF_P0_CR8) }
+    HalAsm.read_cr8()
+}
+
+@overflow(wrap)
+priv fn write_cr8_internal(val: u64) needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 {
+        wr64(base + OFF_P0_CR8, val & 0xFu64)
+        wr64(base + OFF_P0_CR_WRITES, rd64(base + OFF_P0_CR_WRITES) + 1u64)
+        return
+    }
+    HalAsm.write_cr8(val)
+}
+
+@export("hal_rdmsr")
+@overflow(wrap)
+pub fn hal_rdmsr_exp(msr: u32) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { rdmsr_internal(msr) }
+}
+
+@export("hal_wrmsr")
+@overflow(wrap)
+pub fn hal_wrmsr_exp(msr: u32, val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { wrmsr_internal(msr, val) }
+}
+
+@export("hal_read_cr0")
+@overflow(wrap)
+pub fn hal_read_cr0_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { read_cr0_internal() }
+}
+
+@export("hal_read_cr2")
+@overflow(wrap)
+pub fn hal_read_cr2_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let base = hb()
+        if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 { return rd64(base + OFF_P0_CR2) }
+        HalAsm.read_cr2()
+    }
+}
+
+@export("hal_read_cr3")
+@overflow(wrap)
+pub fn hal_read_cr3_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { read_cr3_internal() }
+}
+
+@export("hal_read_cr4")
+@overflow(wrap)
+pub fn hal_read_cr4_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { read_cr4_internal() }
+}
+
+@export("hal_read_cr8")
+@overflow(wrap)
+pub fn hal_read_cr8_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { read_cr8_internal() }
+}
+
+@export("hal_write_cr0")
+@overflow(wrap)
+pub fn hal_write_cr0_exp(val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { write_cr0_internal(val) }
+}
+
+@export("hal_write_cr3")
+@overflow(wrap)
+pub fn hal_write_cr3_exp(val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { write_cr3_internal(val) }
+}
+
+@export("hal_write_cr4")
+@overflow(wrap)
+pub fn hal_write_cr4_exp(val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { write_cr4_internal(val) }
+}
+
+@export("hal_write_cr8")
+@overflow(wrap)
+pub fn hal_write_cr8_exp(val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { write_cr8_internal(val) }
+}
+
+@export("hal_invlpg")
+pub fn hal_invlpg_exp(addr: u64) { provide { HalAsm } { HalAsm.invlpg(addr) } }
+
+@export("hal_lgdt")
+pub fn hal_lgdt_exp(gdtr: u64) { provide { HalAsm } { HalAsm.lgdt(gdtr) } }
+
+@export("hal_lgdt_sel")
+pub fn hal_lgdt_sel_exp(gdtr: u64, code_sel: u16, data_sel: u16) {
+    provide { HalAsm } { HalAsm.lgdt_sel(gdtr, code_sel, data_sel) }
+}
+
+@export("hal_lidt")
+pub fn hal_lidt_exp(idtr: u64) { provide { HalAsm } { HalAsm.lidt(idtr) } }
+
+@export("hal_ltr")
+pub fn hal_ltr_exp(sel: u16) { provide { HalAsm } { HalAsm.ltr(sel) } }
+
+@export("hal_sgdt")
+pub fn hal_sgdt_exp(out_addr: u64) { provide { HalAsm } { HalAsm.sgdt(out_addr) } }
+
+@export("hal_sidt")
+pub fn hal_sidt_exp(out_addr: u64) { provide { HalAsm } { HalAsm.sidt(out_addr) } }
+
+@export("hal_cli")
+@overflow(wrap)
+pub fn hal_cli_exp() {
+    provide { HalAsm, HalAtm, HalBss } {
+        if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 { return }
+        HalAsm.cli()
+    }
+}
+
+@export("hal_sti")
+@overflow(wrap)
+pub fn hal_sti_exp() {
+    provide { HalAsm, HalAtm, HalBss } {
+        if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 { return }
+        HalAsm.sti()
+    }
+}
+
+@export("hal_hlt")
+pub fn hal_hlt_exp() { provide { HalAsm } { HalAsm.hlt() } }
+
+@export("hal_pause")
+pub fn hal_pause_exp() { provide { HalAsm } { HalAsm.pause() } }
+
+@export("hal_rdtsc")
+pub fn hal_rdtsc_exp() -> u64 { provide { HalAsm } { HalAsm.rdtsc() } }
+
+@export("hal_read_cs")
+pub fn hal_read_cs_exp() -> u16 { provide { HalAsm } { HalAsm.read_cs() } }
+
+@export("hal_read_ds")
+pub fn hal_read_ds_exp() -> u16 { provide { HalAsm } { HalAsm.read_ds() } }
+
+@export("hal_read_ss")
+pub fn hal_read_ss_exp() -> u16 { provide { HalAsm } { HalAsm.read_ss() } }
+
+@export("hal_read_rflags")
+pub fn hal_read_rflags_exp() -> u64 { provide { HalAsm } { HalAsm.read_rflags() } }
+
+@export("hal_read_gs_base")
+@overflow(wrap)
+pub fn hal_read_gs_base_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { rdmsr_internal(0xC0000101u32) }
+}
+
+@export("hal_write_gs_base")
+@overflow(wrap)
+pub fn hal_write_gs_base_exp(val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { wrmsr_internal(0xC0000101u32, val) }
+}
+
+@export("hal_write_kernel_gs_base")
+@overflow(wrap)
+pub fn hal_write_kernel_gs_base_exp(val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { wrmsr_internal(0xC0000102u32, val) }
+}
+
+@export("hal_read_fs_base")
+@overflow(wrap)
+pub fn hal_read_fs_base_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { rdmsr_internal(0xC0000100u32) }
+}
+
+@export("hal_write_fs_base")
+@overflow(wrap)
+pub fn hal_write_fs_base_exp(val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { wrmsr_internal(0xC0000100u32, val) }
+}
+
+@export("hal_halt_forever")
+pub fn hal_halt_forever_exp() {
+    provide { HalAsm } {
+        HalAsm.cli()
+        while true {
+            HalAsm.hlt()
+        }
+    }
+}
+
+// ---------- COM1 Serial (0x3F8, 8 exports) ----------
+
+@overflow(wrap)
+priv fn serial_write_byte_internal(byte: u8) needs { HalAsm } {
+    let i: u32 = 0u32
+    while i < 100000u32 {
+        if (HalAsm.inb(HAL_COM1_PORT + 5u16) & 0x20u8) != 0u8 {
+            break
+        }
+        HalAsm.pause()
+        i = i + 1u32
+    }
+    HalAsm.outb(HAL_COM1_PORT, byte)
+}
+
+@overflow(wrap)
+priv fn serial_write_cstr_ptr(ptr: u64) needs { HalAsm, std.Unsafe } {
+    if ptr == 0u64 { return }
+    let i: u64 = 0u64
+    loop {
+        let b = rd8(ptr + i)
+        if b == 0u8 { break }
+        if b == 10u8 { serial_write_byte_internal(13u8) }
+        serial_write_byte_internal(b)
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+priv fn serial_write_hex64_internal(value: u64) needs { HalAsm } {
+    let started: bool = false
+    let i: i32 = 15i32
+    while i >= 0i32 {
+        let sh = (i * 4i32).to_u32()
+        let nib = ((value >> sh) & 0xFu64).to_u8()
+        if nib != 0u8 || started || i == 0i32 {
+            started = true
+            serial_write_byte_internal(hex_nibble(nib))
+        }
+        i = i - 1i32
+    }
+}
+
+@overflow(wrap)
+priv fn serial_write_dec64_internal(value: u64) needs { HalAsm } {
+    if value == 0u64 {
+        serial_write_byte_internal(48u8)
+        return
+    }
+    let buf: [u8; 20] = [0u8; 20]
+    let len: u64 = 0u64
+    let v = value
+    while v > 0u64 && len < 20u64 {
+        buf[len] = 48u8 + (v % 10u64).to_u8()
+        v = v / 10u64
+        len = len + 1u64
+    }
+    while len > 0u64 {
+        len = len - 1u64
+        serial_write_byte_internal(buf[len])
+    }
+}
+
+@export("hal_serial_init")
+@overflow(wrap)
+pub fn hal_serial_init_exp() {
+    provide { HalAsm } {
+        HalAsm.outb(HAL_COM1_PORT + 1u16, 0x00u8)
+        HalAsm.outb(HAL_COM1_PORT + 3u16, 0x80u8)
+        HalAsm.outb(HAL_COM1_PORT + 0u16, 0x01u8)
+        HalAsm.outb(HAL_COM1_PORT + 1u16, 0x00u8)
+        HalAsm.outb(HAL_COM1_PORT + 3u16, 0x03u8)
+        HalAsm.outb(HAL_COM1_PORT + 2u16, 0xC7u8)
+        HalAsm.outb(HAL_COM1_PORT + 4u16, 0x03u8)
+    }
+}
+
+@export("hal_serial_write_byte")
+@overflow(wrap)
+pub fn hal_serial_write_byte_exp(byte: u8) {
+    provide { HalAsm } { serial_write_byte_internal(byte) }
+}
+
+@export("hal_serial_write_str")
+@overflow(wrap)
+pub fn hal_serial_write_str_exp(ptr: u64, len: u64) {
+    provide { HalAsm, std.Unsafe } {
+        if ptr == 0u64 { return }
+        let i: u64 = 0u64
+        while i < len {
+            let b = rd8(ptr + i)
+            if b == 10u8 { serial_write_byte_internal(13u8) }
+            serial_write_byte_internal(b)
+            i = i + 1u64
+        }
+    }
+}
+
+@export("hal_serial_write_cstr")
+@overflow(wrap)
+pub fn hal_serial_write_cstr_exp(s: u64) {
+    provide { HalAsm, std.Unsafe } { serial_write_cstr_ptr(s) }
+}
+
+@export("hal_serial_write_hex64")
+@overflow(wrap)
+pub fn hal_serial_write_hex64_exp(value: u64) {
+    provide { HalAsm } { serial_write_hex64_internal(value) }
+}
+
+@export("hal_serial_write_hex8")
+@overflow(wrap)
+pub fn hal_serial_write_hex8_exp(value: u8) {
+    provide { HalAsm } {
+        serial_write_byte_internal(hex_nibble((value >> 4u8) & 0xFu8))
+        serial_write_byte_internal(hex_nibble(value & 0xFu8))
+    }
+}
+
+@export("hal_serial_write_dec64")
+@overflow(wrap)
+pub fn hal_serial_write_dec64_exp(value: u64) {
+    provide { HalAsm } { serial_write_dec64_internal(value) }
+}
+
+@export("hal_serial_write_u64_dec")
+@overflow(wrap)
+pub fn hal_serial_write_u64_dec_exp(value: u64) {
+    provide { HalAsm } { serial_write_dec64_internal(value) }
+}
+
+// ---------- Static .bss Arenas & Memory Helpers (6 exports) ----------
+
+@export("hal_kernel_bss_ptr")
+@overflow(wrap)
+pub fn hal_kernel_bss_ptr_exp() -> u64 { provide { HalBss } { hb() + OFF_KERNEL_BSS } }
+
+@export("hal_kernel_bss_size")
+pub fn hal_kernel_bss_size_exp() -> u64 { HAL_KERNEL_BSS_SIZE }
+
+@export("hal_pt_pool_ptr")
+@overflow(wrap)
+pub fn hal_pt_pool_ptr_exp() -> u64 { provide { HalBss } { hb() + OFF_PT_POOL } }
+
+@export("hal_pt_pool_size")
+pub fn hal_pt_pool_size_exp() -> u64 { HAL_PT_POOL_SIZE }
+
+@export("hal_mem_zero")
+pub fn hal_mem_zero_exp(ptr: u64, len: u64) {
+    if ptr == 0u64 || len == 0u64 { return }
+    provide { HalMem } { let _ = HalMem.memset(ptr, 0i32, len) }
+}
+
+@export("hal_mem_copy")
+pub fn hal_mem_copy_exp(dst: u64, src: u64, len: u64) {
+    if dst == 0u64 || src == 0u64 || len == 0u64 { return }
+    provide { HalMem } { let _ = HalMem.memmove(dst, src, len) }
+}
+
+// ---------- IDT, Exceptions, Context Switch, Ring-3 & Syscall ----------
+
+@overflow(wrap)
+priv fn lapic_eoi_internal() needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let base = rdmsr_internal(0x1Bu32) & 0xFFFFF000u64
+    let lapic = if base == 0u64 { 0xFEE00000u64 } else { base }
+    HalAtm.store_32(lapic + 0xB0u64, 0u32)
+}
+
+@export("hal_install_default_idt")
+@overflow(wrap)
+pub fn hal_install_default_idt_exp() {
+    provide { HalAsm, HalBss, std.Unsafe } {
+        let cs = HalAsm.read_cs()
+        let idt = hb() + OFF_IDT
+        let def_isr = HalAsm.sym_addr(HSYM_ISR_DEFAULT)
+        let v: u32 = 0u32
+        while v < 256u32 {
+            idt_write_gate(idt, v.to_u8(), def_isr, cs, 0x8Eu8)
+            v = v + 1u32
+        }
+        idt_write_gate(idt, 0u8,   HalAsm.sym_addr(HSYM_ISR_VEC0),   cs, 0x8Eu8)
+        idt_write_gate(idt, 3u8,   HalAsm.sym_addr(HSYM_ISR_VEC3),   cs, 0x8Eu8)
+        idt_write_gate(idt, 6u8,   HalAsm.sym_addr(HSYM_ISR_VEC6),   cs, 0x8Eu8)
+        idt_write_gate(idt, 8u8,   HalAsm.sym_addr(HSYM_ISR_VEC8),   cs, 0x8Eu8)
+        idt_write_gate(idt, 13u8,  HalAsm.sym_addr(HSYM_ISR_VEC13),  cs, 0x8Eu8)
+        idt_write_gate(idt, 14u8,  HalAsm.sym_addr(HSYM_ISR_VEC14),  cs, 0x8Eu8)
+        idt_write_gate(idt, 32u8,  HalAsm.sym_addr(HSYM_ISR_VEC32),  cs, 0x8Eu8)
+        idt_write_gate(idt, 255u8, HalAsm.sym_addr(HSYM_ISR_VEC255), cs, 0x8Eu8)
+        let idtr = hb() + OFF_SCRATCH_TMP
+        wr16(idtr, 4095u16)
+        wr64(idtr + 2u64, idt)
+        HalAsm.lidt(idtr)
+    }
+}
+
+@export("hal_exception_dispatch")
+@overflow(wrap)
+pub fn hal_exception_dispatch_exp(frame: u64) {
+    if frame == 0u64 { return }
+    provide { HalAsm, HalAtm, HalBss, HalCall, std.Unsafe } {
+        let base = hb()
+        // HalInterruptFrame offsets: vector@120, error_code@128, rip@136, cs@144, rflags@152, rsp@160, ss@168
+        let vec = rd64(frame + 120u64)
+        let err = rd64(frame + 128u64)
+        let rip = rd64(frame + 136u64)
+        let cs  = rd64(frame + 144u64)
+        let rf  = rd64(frame + 152u64)
+        let rsp = rd64(frame + 160u64)
+        let ss  = rd64(frame + 168u64)
+        let cr2 = if vec == 14u64 { HalAsm.read_cr2() } else { 0u64 }
+
+        let exc = base + OFF_LAST_EXC
+        wr64(exc + 0u64, vec)
+        wr64(exc + 8u64, err)
+        wr64(exc + 16u64, rip)
+        wr64(exc + 24u64, cs)
+        wr64(exc + 32u64, rf)
+        wr64(exc + 40u64, rsp)
+        wr64(exc + 48u64, ss)
+        wr64(exc + 56u64, cr2)
+        wr64(exc + 64u64, rd64(exc + 64u64) + 1u64)
+
+        if vec == 3u64 {
+            wr64(base + OFF_INT3_COUNT, rd64(base + OFF_INT3_COUNT) + 1u64)
+            return
+        }
+        let timer_vec = rd64(base + OFF_APIC_TIMER_VEC)
+        if vec == 32u64 || (timer_vec != 0u64 && vec == timer_vec) {
+            wr64(base + OFF_TIMER_TICKS, rd64(base + OFF_TIMER_TICKS) + 1u64)
+            if timer_vec != 0u64 {
+                lapic_eoi_internal()
+            }
+            return
+        }
+        if vec == 255u64 { return }
+        if vec == 14u64 {
+            wr64(base + OFF_PF_COUNT, rd64(base + OFF_PF_COUNT) + 1u64)
+            wr64(base + OFF_LAST_PF_CR2, cr2)
+            wr64(base + OFF_LAST_PF_ERROR, err)
+            wr64(base + OFF_LAST_PF_RIP, rip)
+            let pfh = rd64(base + OFF_PF_HANDLER)
+            if pfh != 0u64 && HalCall.call3(pfh, cr2, err, rip) != 0u64 {
+                return
+            }
+        }
+        serial_write_cstr_ptr(c"NORTH: exception vector ".as_ptr().to_raw())
+        serial_write_dec64_internal(vec)
+        serial_write_cstr_ptr(c" error 0x".as_ptr().to_raw())
+        serial_write_hex64_internal(err)
+        serial_write_cstr_ptr(c" rip 0x".as_ptr().to_raw())
+        serial_write_hex64_internal(rip)
+        if vec == 14u64 {
+            serial_write_cstr_ptr(c" cr2 0x".as_ptr().to_raw())
+            serial_write_hex64_internal(cr2)
+        }
+        serial_write_cstr_ptr(c"\n".as_ptr().to_raw())
+
+        if vec == 0u64 && rd64(base + OFF_DIV0_CTRL) != 0u64 && rip == HalAsm.sym_addr(HSYM_DIV0_FAULT_IP) {
+            wr64(base + OFF_DIV0_CTRL, 0u64)
+            wr64(frame + 136u64, HalAsm.sym_addr(HSYM_DIV0_RESUME_IP))
+            return
+        }
+        serial_write_cstr_ptr(c"NORTH: controlled bugcheck exception\n".as_ptr().to_raw())
+        HalAsm.cli()
+        while true { HalAsm.hlt() }
+    }
+}
+
+@export("hal_trigger_int3")
+pub fn hal_trigger_int3_exp() { provide { HalAsm } { HalAsm.trigger_int3() } }
+
+@export("hal_trigger_div0")
+@overflow(wrap)
+pub fn hal_trigger_div0_exp() {
+    provide { HalAsm, HalBss, std.Unsafe } {
+        h_wr64(OFF_DIV0_CTRL, 1u64)
+        HalAsm.trigger_div0()
+    }
+}
+
+@export("hal_get_int3_count")
+@overflow(wrap)
+pub fn hal_get_int3_count_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_INT3_COUNT) } }
+
+@export("hal_get_timer_ticks")
+@overflow(wrap)
+pub fn hal_get_timer_ticks_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_TIMER_TICKS) } }
+
+@export("hal_get_last_exception")
+@overflow(wrap)
+pub fn hal_get_last_exception_exp(out_ptr: u64) {
+    if out_ptr == 0u64 { return }
+    provide { HalBss, HalMem } {
+        let _ = HalMem.memcpy(out_ptr, hb() + OFF_LAST_EXC, 72u64)
+    }
+}
+
+@export("hal_get_pf_count")
+@overflow(wrap)
+pub fn hal_get_pf_count_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_PF_COUNT) } }
+
+@export("hal_get_last_pf_cr2")
+@overflow(wrap)
+pub fn hal_get_last_pf_cr2_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_LAST_PF_CR2) } }
+
+@export("hal_get_last_pf_error")
+@overflow(wrap)
+pub fn hal_get_last_pf_error_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_LAST_PF_ERROR) } }
+
+@export("hal_set_pf_handler")
+@overflow(wrap)
+pub fn hal_set_pf_handler_exp(fn_ptr: u64) { provide { HalBss, std.Unsafe } { h_wr64(OFF_PF_HANDLER, fn_ptr) } }
+
+// ---------- Legacy PIC, Local APIC & HPET ----------
+
+@export("hal_mask_pic")
+pub fn hal_mask_pic_exp() {
+    provide { HalAsm } {
+        HalAsm.outb(0x20u16, 0x11u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0xA0u16, 0x11u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0x21u16, 0x20u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0xA1u16, 0x28u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0x21u16, 0x04u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0xA1u16, 0x02u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0x21u16, 0x01u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0xA1u16, 0x01u8); HalAsm.outb(0x80u16, 0u8)
+        HalAsm.outb(0x21u16, 0xFFu8)
+        HalAsm.outb(0xA1u16, 0xFFu8)
+    }
+}
+
+@export("hal_read_apic_base")
+@overflow(wrap)
+pub fn hal_read_apic_base_exp() -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { rdmsr_internal(0x1Bu32) }
+}
+
+@export("hal_lapic_eoi")
+@overflow(wrap)
+pub fn hal_lapic_eoi_exp() {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { lapic_eoi_internal() }
+}
+
+@export("hal_enable_apic_timer")
+@overflow(wrap)
+pub fn hal_enable_apic_timer_exp(vector: u8, init_count: u32, divider: u32) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let apic_msr = rdmsr_internal(0x1Bu32)
+        if (apic_msr & (1u64 << 11u32)) == 0u64 {
+            apic_msr = apic_msr | (1u64 << 11u32)
+            wrmsr_internal(0x1Bu32, apic_msr)
+        }
+        let base_raw = apic_msr & 0xFFFFF000u64
+        let lapic = if base_raw == 0u64 { 0xFEE00000u64 } else { base_raw }
+        if vector != 32u8 {
+            idt_write_gate(hb() + OFF_IDT, vector, HalAsm.sym_addr(HSYM_ISR_VEC32), HalAsm.read_cs(), 0x8Eu8)
+        }
+        h_wr64(OFF_APIC_TIMER_VEC, vector.to_u64())
+        HalAtm.store_32(lapic + 0xF0u64, 0x1FFu32)
+        HalAtm.store_32(lapic + 0x3E0u64, divider)
+        HalAtm.store_32(lapic + 0x320u64, vector.to_u32() | (1u32 << 17u32))
+        HalAtm.store_32(lapic + 0x380u64, init_count)
+    }
+}
+
+@export("hal_hpet_read_counter")
+@overflow(wrap)
+pub fn hal_hpet_read_counter_exp(hpet_base: u64) -> u64 {
+    if hpet_base == 0u64 { return 0u64 }
+    provide { HalAtm } { HalAtm.load_64(hpet_base + 0xF0u64) }
+}
+
+@export("hal_hpet_read_period_fs")
+@overflow(wrap)
+pub fn hal_hpet_read_period_fs_exp(hpet_base: u64) -> u64 {
+    if hpet_base == 0u64 { return 0u64 }
+    provide { HalAtm } { (HalAtm.load_64(hpet_base) >> 32u32) & 0xFFFFFFFFu64 }
+}
+
+// ---------- Context Switch, Syscall & NT x64 KPCR/KPRCB ----------
+
+@export("hal_context_switch")
+pub fn hal_context_switch_exp(old_ctx: u64, new_ctx: u64) {
+    provide { HalAsm } { HalAsm.context_switch(old_ctx, new_ctx) }
+}
+
+@export("nb_hal_ctx_switch_worker_entry")
+@overflow(wrap)
+pub fn nb_hal_ctx_switch_worker_entry_exp() {
+    provide { HalAsm, HalBss, std.Unsafe } {
+        let base = hb()
+        wr64(base + OFF_CTX_SWITCH_SEEN, 1u64)
+        HalAsm.context_switch(base + OFF_CTX_WORKER, base + OFF_CTX_MAIN)
+        HalAsm.cli()
+        while true { HalAsm.hlt() }
+    }
+}
+
+@export("hal_cpu_tables_test_context_switch")
+@overflow(wrap)
+pub fn hal_cpu_tables_test_context_switch_exp() -> u64 {
+    provide { HalAsm, HalBss, HalMem, std.Unsafe } {
+        let base = hb()
+        wr64(base + OFF_CTX_SWITCH_SEEN, 0u64)
+        let _ = HalMem.memset(base + OFF_CTX_MAIN, 0i32, 88u64)
+        let _ = HalMem.memset(base + OFF_CTX_WORKER, 0i32, 88u64)
+        let top = (base + OFF_CTX_STACK + HAL_CTX_STACK_SIZE) & 0xFFFFFFFFFFFFFFF0u64
+        wr64(base + OFF_CTX_WORKER + 64u64, top - 40u64)
+        wr64(base + OFF_CTX_WORKER + 72u64, HalAsm.sym_addr(HSYM_CTX_WORKER_ENTRY))
+        wr64(base + OFF_CTX_WORKER + 80u64, 0x2u64)
+        HalAsm.context_switch(base + OFF_CTX_MAIN, base + OFF_CTX_WORKER)
+        rd64(base + OFF_CTX_SWITCH_SEEN)
+    }
+}
+
+@export("hal_set_syscall_msrs")
+@overflow(wrap)
+pub fn hal_set_syscall_msrs_exp(efer: u64, star: u64, lstar: u64, sfmask: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        wrmsr_internal(0xC0000080u32, efer)
+        wrmsr_internal(0xC0000081u32, star)
+        wrmsr_internal(0xC0000082u32, lstar)
+        wrmsr_internal(0xC0000084u32, sfmask)
+    }
+}
+
+@export("hal_syscall_entry_addr")
+pub fn hal_syscall_entry_addr_exp() -> u64 {
+    provide { HalAsm } { HalAsm.sym_addr(HSYM_SYSCALL_ENTRY) }
+}
+
+@overflow(wrap)
+priv fn init_kpcr_cpu(cpu_id: u32, kstack_top: u64, kstack_limit: u64, idt_base: u64) needs { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+    let base = hb()
+    let idx = cpu_id & (HAL_NORTH_MAX_CPUS - 1u32)
+    let kpcr = base + OFF_KPCR + idx.to_u64() * HAL_KPCR_SIZE
+    let ethread = base + OFF_ETHREAD + idx.to_u64() * HAL_ETHREAD_SIZE
+    let eprocess = base + OFF_EPROCESS
+    if idx == 0u32 {
+        let _ = HalMem.memset(eprocess, 0i32, HAL_EPROCESS_SIZE)
+    }
+    let _ = HalMem.memset(kpcr, 0i32, HAL_KPCR_SIZE)
+    let _ = HalMem.memset(ethread, 0i32, HAL_ETHREAD_SIZE)
+
+    wr64(ethread + 0x030u64, kstack_limit)
+    wr64(ethread + 0x038u64, kstack_top)
+    wr64(ethread + 0x0B8u64, eprocess)
+    wr64(ethread + 0x220u64, eprocess)
+    wr64(ethread + 0x510u64, (4u32 + idx * 4u32).to_u64())
+    wr64(ethread + 0x698u64, 0u64)
+
+    let prcb = kpcr + 0x180u64
+    wr64(kpcr + 0x000u64, kpcr)
+    wr64(kpcr + 0x008u64, kstack_top)
+    wr64(kpcr + 0x010u64, 0u64)
+    wr64(kpcr + 0x018u64, kpcr)
+    wr64(kpcr + 0x020u64, prcb)
+    wr64(kpcr + 0x038u64, idt_base)
+    wr8(kpcr + 0x050u64, 0u8)
+
+    wr32(prcb + 0x000u64, 0x1F80u32)
+    wr8(prcb + 0x004u64, idx.to_u8())
+    wr64(prcb + 0x008u64, ethread)
+    wr64(prcb + 0x010u64, 0u64)
+    wr64(prcb + 0x018u64, ethread)
+    wr8(prcb + 0x020u64, 0u8)
+    wr32(prcb + 0x024u64, idx)
+    wr64(prcb + 0x028u64, kstack_top)
+    wr8(prcb + 0x0D0u64, 0u8)
+    wr8(prcb + 0x0D1u64, idx.to_u8())
+    wr64(prcb + 0x0D8u64, 1u64 << idx)
+
+    wrmsr_internal(0xC0000101u32, kpcr)
+}
+
+@export("hal_get_kpcr_addr")
+@overflow(wrap)
+pub fn hal_get_kpcr_addr_exp(cpu_id: u32) -> u64 {
+    provide { HalBss } { hb() + OFF_KPCR + (cpu_id & (HAL_NORTH_MAX_CPUS - 1u32)).to_u64() * HAL_KPCR_SIZE }
+}
+
+@export("hal_get_boot_thread_addr")
+@overflow(wrap)
+pub fn hal_get_boot_thread_addr_exp(cpu_id: u32) -> u64 {
+    provide { HalBss } { hb() + OFF_ETHREAD + (cpu_id & (HAL_NORTH_MAX_CPUS - 1u32)).to_u64() * HAL_ETHREAD_SIZE }
+}
+
+@export("hal_get_boot_process_addr")
+@overflow(wrap)
+pub fn hal_get_boot_process_addr_exp() -> u64 {
+    provide { HalBss } { hb() + OFF_EPROCESS }
+}
+
+@overflow(wrap)
+priv fn enter_ring3_internal(entry: u64, user_rsp: u64, kstack_rsp_in: u64, ucs: u64, uds: u64) -> u64 needs { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+    let base = hb()
+    let kstack_rsp = if kstack_rsp_in == 0u64 { ring3_kstack_top_internal() } else { kstack_rsp_in }
+    let saved_gs = rdmsr_internal(0xC0000101u32)
+    let saved_kgs = rdmsr_internal(0xC0000102u32)
+    let kpcr0 = base + OFF_KPCR
+    if rd64(kpcr0 + 0x018u64) != kpcr0 {
+        init_kpcr_cpu(0u32, kstack_rsp, HalBss.ring3_kstack_ptr(), base + OFF_IDT)
+    }
+    wr64(kpcr0 + 0x008u64, kstack_rsp)
+    wr64(kpcr0 + 0x010u64, user_rsp)
+    wrmsr_internal(0xC0000101u32, kpcr0)
+    wrmsr_internal(0xC0000102u32, 0u64)
+
+    let params = base + OFF_SCRATCH_TMP
+    wr64(params + 0u64, entry)
+    wr64(params + 8u64, user_rsp)
+    wr64(params + 16u64, ucs)
+    wr64(params + 24u64, uds)
+    wr64(params + 32u64, 0x2u64)
+    wr64(params + 40u64, kstack_rsp)
+
+    let res = HalAsm.enter_ring3_proof(params)
+    wrmsr_internal(0xC0000101u32, saved_gs)
+    wrmsr_internal(0xC0000102u32, saved_kgs)
+    res
+}
+
+@export("hal_enter_ring3")
+@overflow(wrap)
+pub fn hal_enter_ring3_exp(entry: u64, user_rsp: u64, kstack_rsp: u64, ucs: u64, uds: u64) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        enter_ring3_internal(entry, user_rsp, kstack_rsp, ucs, uds)
+    }
+}
+
+@export("hal_return_from_ring3")
+pub fn hal_return_from_ring3_exp(status: u64) {
+    provide { HalAsm } { HalAsm.return_from_ring3(status) }
+}
+
+@export("hal_enter_ring3_proof")
+pub fn hal_enter_ring3_proof_exp(params: u64) -> u64 {
+    provide { HalAsm } { HalAsm.enter_ring3_proof(params) }
+}
+
+// ---------- Wave 4 Hardware Proof Helpers ----------
+
+@export("hal_exec_scratch_ptr")
+@overflow(wrap)
+pub fn hal_exec_scratch_ptr_exp() -> u64 { provide { HalBss } { hb() + OFF_EXEC_SCRATCH } }
+
+@export("hal_exec_scratch_size")
+pub fn hal_exec_scratch_size_exp() -> u64 { HAL_EXEC_SCRATCH_SIZE }
+
+@export("hal_ring3_kstack_top")
+@overflow(wrap)
+pub fn hal_ring3_kstack_top_exp() -> u64 { provide { HalBss } { ring3_kstack_top_internal() } }
+
+@export("hal_get_last_pf_rip")
+@overflow(wrap)
+pub fn hal_get_last_pf_rip_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_LAST_PF_RIP) } }
+
+@export("hal_install_gdt_and_tss")
+@overflow(wrap)
+pub fn hal_install_gdt_and_tss_exp(kstack_rsp_in: u64) {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        let base = hb()
+        let kstack_rsp = if kstack_rsp_in == 0u64 { ring3_kstack_top_internal() } else { kstack_rsp_in }
+        let tss = base + OFF_TSS
+        let _ = HalMem.memset(tss, 0i32, 104u64)
+        wr64(tss + 4u64, kstack_rsp)
+        wr16(tss + 102u64, 104u16)
+
+        let tss_limit: u64 = 103u64
+        let gdt = base + OFF_GDT
+        wr64(gdt + 0u64,  0x0000000000000000u64)
+        wr64(gdt + 8u64,  0x00AF9A000000FFFFu64)
+        wr64(gdt + 16u64, 0x00CF92000000FFFFu64)
+        wr64(gdt + 24u64, 0x00CFF2000000FFFFu64)
+        wr64(gdt + 32u64, 0x00AFFA000000FFFFu64)
+        let desc_lo = (tss_limit & 0xFFFFu64)
+            | ((tss & 0xFFFFFFu64) << 16u32)
+            | (0x89u64 << 40u32)
+            | (((tss_limit >> 16u32) & 0xFu64) << 48u32)
+            | (((tss >> 24u32) & 0xFFu64) << 56u32)
+        wr64(gdt + 40u64, desc_lo)
+        wr64(gdt + 48u64, (tss >> 32u32) & 0xFFFFFFFFu64)
+
+        let gdtr = base + OFF_SCRATCH_TMP
+        wr16(gdtr, 55u16)
+        wr64(gdtr + 2u64, gdt)
+        HalAsm.lgdt_sel(gdtr, 0x08u16, 0x10u16)
+        HalAsm.ltr(0x28u16)
+        init_kpcr_cpu(0u32, kstack_rsp, HalBss.ring3_kstack_ptr(), base + OFF_IDT)
+    }
+}
+
+@export("hal_calibrate_lapic_with_hpet")
+@overflow(wrap)
+pub fn hal_calibrate_lapic_with_hpet_exp(lapic_base: u64, hpet_base: u64) -> u64 {
+    if lapic_base == 0u64 { return 0u64 }
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let apic_msr = rdmsr_internal(0x1Bu32)
+        if (apic_msr & (1u64 << 11u32)) == 0u64 {
+            wrmsr_internal(0x1Bu32, apic_msr | (1u64 << 11u32))
+        }
+        HalAtm.store_32(lapic_base + 0xF0u64, 0x1FFu32)
+        HalAtm.store_32(lapic_base + 0x3E0u64, 0x3u32)
+        HalAtm.store_32(lapic_base + 0x320u64, (1u32 << 16u32) | 0x20u32)
+        if hpet_base != 0u64 {
+            let period_fs = (HalAtm.load_64(hpet_base) >> 32u32) & 0xFFFFFFFFu64
+            if period_fs != 0u64 {
+                let cfg = HalAtm.load_64(hpet_base + 0x10u64)
+                HalAtm.store_64(hpet_base + 0x10u64, cfg | 1u64)
+                let target_ticks = 5000000000000u64 / period_fs
+                let tgt = if target_ticks == 0u64 { 1u64 } else { target_ticks }
+                let start_hpet = HalAtm.load_64(hpet_base + 0xF0u64)
+                HalAtm.store_32(lapic_base + 0x380u64, 0xFFFFFFFFu32)
+                let guard: u32 = 0u32
+                while guard < 50000000u32 {
+                    let now = HalAtm.load_64(hpet_base + 0xF0u64)
+                    if (now - start_hpet) >= tgt { break }
+                    HalAsm.pause()
+                    guard = guard + 1u32
+                }
+                let cur = HalAtm.load_32(lapic_base + 0x390u64)
+                let elapsed = (0xFFFFFFFFu32 - cur).to_u64()
+                HalAtm.store_32(lapic_base + 0x380u64, 0u32)
+                if elapsed > 0u64 { return elapsed * 200u64 }
+            }
+        }
+        62500000u64
+    }
+}
+
+@export("nb_hal_pf_proof_handler")
+@overflow(wrap)
+pub fn nb_hal_pf_proof_handler_exp(cr2: u64, error_code: u64, rip: u64) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let base = hb()
+        let pt = rd64(base + OFF_PF_PROOF_PT)
+        if cr2 == 0xC0200000u64 && (error_code & 1u64) == 0u64 {
+            HalAtm.store_64(pt, (rd64(base + OFF_PF_PROOF_DEM_FR) & 0x000FFFFFFFFFF000u64) | 0x3u64)
+            HalAsm.invlpg(0xC0200000u64)
+            wr64(base + OFF_PF_PROOF_DEM_RIP, rip)
+            wr64(base + OFF_PF_PROOF_DEM_SEEN, 1u64)
+            return 1u64
+        }
+        if cr2 == 0xC0201000u64 && (error_code & 3u64) == 3u64 {
+            HalAtm.store_64(pt + 8u64, (rd64(base + OFF_PF_PROOF_WP_FR) & 0x000FFFFFFFFFF000u64) | 0x3u64)
+            HalAsm.invlpg(0xC0201000u64)
+            wr64(base + OFF_PF_PROOF_WP_ERR, error_code)
+            wr64(base + OFF_PF_PROOF_WP_SEEN, 1u64)
+            return 1u64
+        }
+        0u64
+    }
+}
+
+@export("hal_run_pf_proof")
+@overflow(wrap)
+pub fn hal_run_pf_proof_exp(pt_demand_addr: u64, demand_frame: u64, wp_frame: u64) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let base = hb()
+        wr64(base + OFF_PF_PROOF_PT, pt_demand_addr)
+        wr64(base + OFF_PF_PROOF_DEM_FR, demand_frame)
+        wr64(base + OFF_PF_PROOF_WP_FR, wp_frame)
+        wr64(base + OFF_PF_PROOF_DEM_SEEN, 0u64)
+        wr64(base + OFF_PF_PROOF_WP_SEEN, 0u64)
+        wr64(base + OFF_PF_PROOF_DEM_RIP, 0u64)
+        wr64(base + OFF_PF_PROOF_WP_ERR, 0u64)
+
+        let demand_magic: u64 = 0x4E4F52544844454Du64
+        let wp_magic: u64     = 0x4E4F525448575254u64
+        HalAtm.store_64(demand_frame, demand_magic)
+        HalAtm.store_64(wp_frame, 0u64)
+        write_cr0_internal(read_cr0_internal() | (1u64 << 16u32))
+        wr64(base + OFF_PF_HANDLER, HalAsm.sym_addr(HSYM_PF_PROOF_HANDLER))
+
+        let read_val = HalAtm.load_64(0xC0200000u64)
+        if rd64(base + OFF_PF_PROOF_DEM_SEEN) == 0u64 || read_val != demand_magic { return 0u64 }
+        serial_write_cstr_ptr(c"NORTH: demand fault resolved cr2 0xc0200000 rip 0x".as_ptr().to_raw())
+        serial_write_hex64_internal(rd64(base + OFF_PF_PROOF_DEM_RIP))
+        serial_write_cstr_ptr(c"\nNORTH: demand paging read ok1\n".as_ptr().to_raw())
+
+        HalAtm.store_64(0xC0201000u64, wp_magic)
+        let wp_val = HalAtm.load_64(0xC0201000u64)
+        if rd64(base + OFF_PF_PROOF_WP_SEEN) == 0u64 || rd64(base + OFF_PF_PROOF_WP_ERR) != 3u64 || wp_val != wp_magic {
+            return 0u64
+        }
+        serial_write_cstr_ptr(c"NORTH: write fault resolved cr2 0xc0201000 error 0x3\nNORTH: write protect fault ok1\n".as_ptr().to_raw())
+        1u64
+    }
+}
+
+@export("nb_hal_ring3_proof_syscall_handler")
+@overflow(wrap)
+pub fn nb_hal_ring3_proof_syscall_handler_exp(num: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 {
+    let _ = a2; let _ = a3; let _ = a4; let _ = a5; let _ = a6
+    provide { HalAsm, HalBss, HalCall, std.Unsafe } {
+        let base = hb()
+        let cnt = rd64(base + OFF_R3_SYSCALL_CNT) + 1u64
+        wr64(base + OFF_R3_SYSCALL_CNT, cnt)
+        if num == 0xFFFFu64 {
+            wr64(base + OFF_R3_FIRST_STATUS, a1)
+            wr64(base + OFF_INIT_FLAGS, rd64(base + OFF_INIT_FLAGS) | 2u64)
+            let ret_val = if a1 == 0u64 { cnt } else { 0u64 }
+            HalAsm.return_from_ring3(ret_val)
+        }
+        let exec_fn = rd64(base + OFF_R3_EXEC_FN)
+        if exec_fn != 0u64 { return HalCall.call1(exec_fn, num) }
+        0xC0000002u64
+    }
+}
+
+@overflow(wrap)
+priv fn mask_lapic_timer() needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let raw = rdmsr_internal(0x1Bu32) & 0xFFFFF000u64
+    let apic_base = if raw == 0u64 { 0xFEE00000u64 } else { raw }
+    HalAtm.store_32(apic_base + 0x320u64, (1u32 << 16u32) | 0x20u32)
+    HalAtm.store_32(apic_base + 0x380u64, 0u32)
+    h_wr64(OFF_APIC_TIMER_VEC, 0u64)
+}
+
+@overflow(wrap)
+priv fn emit_u32_le(c: u64, p: u64, v: u32) -> u64 needs { std.Unsafe } {
+    wr8(c + p + 0u64, (v & 0xFFu32).to_u8())
+    wr8(c + p + 1u64, ((v >> 8u32) & 0xFFu32).to_u8())
+    wr8(c + p + 2u64, ((v >> 16u32) & 0xFFu32).to_u8())
+    wr8(c + p + 3u64, ((v >> 24u32) & 0xFFu32).to_u8())
+    p + 4u64
+}
+
+@overflow(wrap)
+priv fn emit_mov_eax(c: u64, p: u64, v: u32) -> u64 needs { std.Unsafe } {
+    wr8(c + p, 0xB8u8); emit_u32_le(c, p + 1u64, v)
+}
+
+@overflow(wrap)
+priv fn emit_mov_edx(c: u64, p: u64, v: u32) -> u64 needs { std.Unsafe } {
+    wr8(c + p, 0xBAu8); emit_u32_le(c, p + 1u64, v)
+}
+
+@overflow(wrap)
+priv fn emit_mov_r10d(c: u64, p: u64, v: u32) -> u64 needs { std.Unsafe } {
+    wr8(c + p, 0x41u8); wr8(c + p + 1u64, 0xBAu8); emit_u32_le(c, p + 2u64, v)
+}
+
+@overflow(wrap)
+priv fn emit_mov_r8d(c: u64, p: u64, v: u32) -> u64 needs { std.Unsafe } {
+    wr8(c + p, 0x41u8); wr8(c + p + 1u64, 0xB8u8); emit_u32_le(c, p + 2u64, v)
+}
+
+@overflow(wrap)
+priv fn emit_mov_r9d(c: u64, p: u64, v: u32) -> u64 needs { std.Unsafe } {
+    wr8(c + p, 0x41u8); wr8(c + p + 1u64, 0xB9u8); emit_u32_le(c, p + 2u64, v)
+}
+
+@overflow(wrap)
+priv fn emit_syscall(c: u64, p: u64) -> u64 needs { std.Unsafe } {
+    wr8(c + p, 0x0Fu8); wr8(c + p + 1u64, 0x05u8); p + 2u64
+}
+
+@overflow(wrap)
+priv fn emit_mov_r10_neg1(c: u64, p: u64) -> u64 needs { std.Unsafe } {
+    wr8(c + p + 0u64, 0x49u8); wr8(c + p + 1u64, 0xC7u8); wr8(c + p + 2u64, 0xC2u8)
+    wr8(c + p + 3u64, 0xFFu8); wr8(c + p + 4u64, 0xFFu8); wr8(c + p + 5u64, 0xFFu8); wr8(c + p + 6u64, 0xFFu8)
+    p + 7u64
+}
+
+@export("hal_run_ring3_syscall_proof")
+@overflow(wrap)
+pub fn hal_run_ring3_syscall_proof_exp(user_code_va: u64, user_stack_top: u64, kstack_rsp: u64, exec_syscall_fn: u64, syscall_num: u64) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        let base = hb()
+        wr64(base + OFF_R3_EXEC_FN, exec_syscall_fn)
+        wr64(base + OFF_R3_SYSCALL_CNT, 0u64)
+        wr64(base + OFF_R3_FIRST_STATUS, 0xFFFFFFFFu64)
+        wr64(base + OFF_INIT_FLAGS, rd64(base + OFF_INIT_FLAGS) | 2u64)
+
+        let p = emit_mov_eax(user_code_va, 0u64, syscall_num.to_u32())
+        wr8(user_code_va + p, 0x45u8); wr8(user_code_va + p + 1u64, 0x31u8); wr8(user_code_va + p + 2u64, 0xD2u8)
+        p = emit_syscall(user_code_va, p + 3u64)
+        wr8(user_code_va + p, 0x49u8); wr8(user_code_va + p + 1u64, 0x89u8); wr8(user_code_va + p + 2u64, 0xC2u8)
+        p = emit_mov_eax(user_code_va, p + 3u64, 0xFFFFu32)
+        p = emit_syscall(user_code_va, p)
+        wr8(user_code_va + p, 0xF4u8)
+
+        mask_lapic_timer()
+        wr64(base + OFF_SYSCALL_HANDLER, HalAsm.sym_addr(HSYM_R3_PROOF_SYSCALL))
+        enter_ring3_internal(user_code_va, user_stack_top, kstack_rsp, 0x23u64, 0x1Bu64)
+    }
+}
+
+@export("hal_call_fn3")
+pub fn hal_call_fn3_exp(fn_ptr: u64, a1: u64, a2: u64, a3: u64) -> u64 {
+    if fn_ptr == 0u64 { return 0u64 }
+    provide { HalCall } { HalCall.call3(fn_ptr, a1, a2, a3) }
+}
+
+@export("hal_run_cont1_proofs")
+@overflow(wrap)
+pub fn hal_run_cont1_proofs_exp() -> u64 {
+    provide { HalAsm, HalBss } {
+        HalAsm.call_on_stack(ring3_kstack_top_internal(), HalAsm.sym_addr(HSYM_CONT1_PROOFS))
+    }
+}
+
+// ---------- Persistent Single Executive Fiber ----------
+
+@overflow(wrap)
+priv fn exec_fiber_init_internal() needs { HalAsm, HalBss, HalMem, std.Unsafe } {
+    let base = hb()
+    if rd64(base + OFF_EXEC_FIBER_READY) != 0u64 { return }
+    let _ = HalMem.memset(base + OFF_EXEC_FIBER_CTX, 0i32, 88u64)
+    let _ = HalMem.memset(base + OFF_EXEC_CALLER_CTX, 0i32, 88u64)
+    let _ = HalMem.memset(base + OFF_EXEC_REQ, 0i32, 56u64)
+    let _ = HalMem.memset(base + OFF_EXEC_REPLY, 0i32, 40u64)
+    let top = (base + OFF_KERNEL_BSS + HAL_KERNEL_BSS_SIZE) & 0xFFFFFFFFFFFFFFF0u64
+    wr64(base + OFF_EXEC_FIBER_CTX + 64u64, top - 40u64)
+    wr64(base + OFF_EXEC_FIBER_CTX + 72u64, HalAsm.sym_addr(HSYM_EXEC_FIBER_MAIN))
+    wr64(base + OFF_EXEC_FIBER_CTX + 80u64, 0x2u64)
+    HalAsm.context_switch(base + OFF_EXEC_CALLER_CTX, base + OFF_EXEC_FIBER_CTX)
+}
+
+@overflow(wrap)
+priv fn exec_call_internal(num: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, out_ptr: u64) needs { HalAsm, HalBss, HalMem, std.Unsafe } {
+    let base = hb()
+    if rd64(base + OFF_EXEC_FIBER_READY) == 0u64 {
+        exec_fiber_init_internal()
+    }
+    let req = base + OFF_EXEC_REQ
+    wr64(req + 0u64, num)
+    wr64(req + 8u64, a1)
+    wr64(req + 16u64, a2)
+    wr64(req + 24u64, a3)
+    wr64(req + 32u64, a4)
+    wr64(req + 40u64, a5)
+    wr64(req + 48u64, a6)
+    HalAsm.context_switch(base + OFF_EXEC_CALLER_CTX, base + OFF_EXEC_FIBER_CTX)
+    if out_ptr != 0u64 {
+        let _ = HalMem.memcpy(out_ptr, base + OFF_EXEC_REPLY, 40u64)
+    }
+}
+
+@export("hal_exec_fiber_mark_ready")
+@overflow(wrap)
+pub fn hal_exec_fiber_mark_ready_exp() {
+    provide { HalBss, std.Unsafe } {
+        let base = hb()
+        wr64(base + OFF_EXEC_INST_CNT, rd64(base + OFF_EXEC_INST_CNT) + 1u64)
+        wr64(base + OFF_EXEC_FIBER_READY, 1u64)
+    }
+}
+
+@export("hal_exec_fiber_init")
+@overflow(wrap)
+pub fn hal_exec_fiber_init_exp() {
+    provide { HalAsm, HalBss, HalMem, std.Unsafe } { exec_fiber_init_internal() }
+}
+
+@export("hal_exec_fiber_yield_recv")
+@overflow(wrap)
+pub fn hal_exec_fiber_yield_recv_exp(out_ptr: u64) {
+    provide { HalAsm, HalBss, HalMem } {
+        let base = hb()
+        HalAsm.context_switch(base + OFF_EXEC_FIBER_CTX, base + OFF_EXEC_CALLER_CTX)
+        if out_ptr != 0u64 {
+            let _ = HalMem.memcpy(out_ptr, base + OFF_EXEC_REQ, 56u64)
+        }
+    }
+}
+
+@export("hal_exec_fiber_set_reply")
+@overflow(wrap)
+pub fn hal_exec_fiber_set_reply_exp(status: u64, value0: u64, value1: u64, bytes_written: u64) {
+    provide { HalBss, std.Unsafe } {
+        let base = hb()
+        let disp = rd64(base + OFF_EXEC_DISP_CNT) + 1u64
+        wr64(base + OFF_EXEC_DISP_CNT, disp)
+        let rep = base + OFF_EXEC_REPLY
+        wr64(rep + 0u64, status)
+        wr64(rep + 8u64, value0)
+        wr64(rep + 16u64, value1)
+        wr64(rep + 24u64, bytes_written)
+        wr64(rep + 32u64, disp)
+    }
+}
+
+@export("hal_exec_call")
+@overflow(wrap)
+pub fn hal_exec_call_exp(num: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, out_ptr: u64) {
+    provide { HalAsm, HalBss, HalMem, std.Unsafe } {
+        exec_call_internal(num, a1, a2, a3, a4, a5, a6, out_ptr)
+    }
+}
+
+@export("hal_exec_buf_write")
+@overflow(wrap)
+pub fn hal_exec_buf_write_exp(off: u64, src_ptr: u64, len_in: u64) {
+    if src_ptr == 0u64 || off >= HAL_EXEC_SCRATCH_SIZE { return }
+    let len = if (len_in > HAL_EXEC_SCRATCH_SIZE - off) { HAL_EXEC_SCRATCH_SIZE - off } else { len_in }
+    provide { HalBss, HalMem } {
+        let _ = HalMem.memcpy(hb() + OFF_EXEC_SCRATCH + off, src_ptr, len)
+    }
+}
+
+@export("hal_exec_buf_read")
+@overflow(wrap)
+pub fn hal_exec_buf_read_exp(off: u64, dst_ptr: u64, len_in: u64) {
+    if dst_ptr == 0u64 || off >= HAL_EXEC_SCRATCH_SIZE { return }
+    let len = if (len_in > HAL_EXEC_SCRATCH_SIZE - off) { HAL_EXEC_SCRATCH_SIZE - off } else { len_in }
+    provide { HalBss, HalMem } {
+        let _ = HalMem.memcpy(dst_ptr, hb() + OFF_EXEC_SCRATCH + off, len)
+    }
+}
+
+@export("hal_exec_get_instance_count")
+@overflow(wrap)
+pub fn hal_exec_get_instance_count_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_EXEC_INST_CNT) } }
+
+@export("hal_exec_get_dispatch_count")
+@overflow(wrap)
+pub fn hal_exec_get_dispatch_count_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_EXEC_DISP_CNT) } }
+
+// ---------- Ring-3 Batch & KUSD Proofs ----------
+
+@export("nb_hal_ring3_batch_syscall_handler")
+@overflow(wrap)
+pub fn nb_hal_ring3_batch_syscall_handler_exp(num: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 {
+    provide { HalAsm, HalBss, HalMem, std.Unsafe } {
+        let base = hb()
+        let cnt = rd64(base + OFF_R3_SYSCALL_CNT) + 1u64
+        wr64(base + OFF_R3_SYSCALL_CNT, cnt)
+        if num == 0xFFFFu64 { HalAsm.return_from_ring3(cnt) }
+
+        let bn = base + OFF_BATCH_NUMS
+        let sys_create_ev  = rd32(bn + 0u64).to_u64()
+        let sys_set_ev     = rd32(bn + 4u64).to_u64()
+        let sys_alloc_luid = rd32(bn + 8u64).to_u64()
+        let sys_alloc_sem  = rd32(bn + 12u64).to_u64()
+        let sys_query_proc = rd32(bn + 16u64).to_u64()
+        let sys_create_dir = rd32(bn + 20u64).to_u64()
+        let sys_open_tok   = rd32(bn + 24u64).to_u64()
+        let sys_create_key = rd32(bn + 28u64).to_u64()
+        let dir_name_len   = rd32(bn + 32u64).to_u64()
+        let key_name_len   = rd32(bn + 36u64).to_u64()
+
+        let scr = base + OFF_EXEC_SCRATCH
+        if num == sys_create_dir && dir_name_len > 0u64 {
+            let dlen = if dir_name_len > 64u64 { 64u64 } else { dir_name_len }
+            let _ = HalMem.memcpy(scr, scr + 128u64, dlen)
+        }
+        if num == sys_create_key && key_name_len > 0u64 {
+            let klen = if key_name_len > 64u64 { 64u64 } else { key_name_len }
+            let _ = HalMem.memcpy(scr, scr + 192u64, klen)
+        }
+        exec_call_internal(num, a1, a2, a3, a4, a5, a6, base + OFF_SCRATCH_TMP)
+        let status = rd64(base + OFF_SCRATCH_TMP + 0u64)
+        let val0   = rd64(base + OFF_SCRATCH_TMP + 8u64)
+        if num == sys_create_ev && status == 0u64 {
+            wr64(base + OFF_BATCH_EVENT_H, val0)
+            wr64(base + OFF_BATCH_MASK, rd64(base + OFF_BATCH_MASK) | 1u64)
+            return val0
+        }
+        if status == 0u64 {
+            let m = rd64(base + OFF_BATCH_MASK)
+            if num == sys_set_ev     { m = m | (1u64 << 1u32) }
+            if num == sys_alloc_luid { wr64(base + OFF_BATCH_LUID1, val0); m = m | (1u64 << 2u32) }
+            if num == sys_alloc_sem  { m = m | (1u64 << 3u32) }
+            if num == sys_query_proc { m = m | (1u64 << 4u32) }
+            if num == sys_create_dir { m = m | (1u64 << 5u32) }
+            if num == sys_open_tok   { m = m | (1u64 << 6u32) }
+            if num == sys_create_key { m = m | (1u64 << 7u32) }
+            wr64(base + OFF_BATCH_MASK, m)
+        }
+        status
+    }
+}
+
+@export("hal_run_ring3_batch_proof")
+@overflow(wrap)
+pub fn hal_run_ring3_batch_proof_exp(user_code_va: u64, user_stack_top: u64, kstack_rsp: u64, nums_ptr: u64) -> u64 {
+    if nums_ptr == 0u64 { return 0u64 }
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        let base = hb()
+        let _ = HalMem.memcpy(base + OFF_BATCH_NUMS, nums_ptr, 40u64)
+        wr64(base + OFF_BATCH_EVENT_H, 0u64)
+        wr64(base + OFF_BATCH_LUID1, 0u64)
+        wr64(base + OFF_BATCH_MASK, 0u64)
+        wr64(base + OFF_R3_SYSCALL_CNT, 0u64)
+        mask_lapic_timer()
+
+        let bn = base + OFF_BATCH_NUMS
+        let c = user_code_va
+        let p: u64 = 0u64
+        p = emit_mov_r10d(c, p, 0u32); p = emit_mov_edx(c, p, 0u32)
+        p = emit_mov_r8d(c, p, 0u32);  p = emit_mov_r9d(c, p, 0u32)
+        p = emit_mov_eax(c, p, rd32(bn + 0u64)); p = emit_syscall(c, p)
+
+        wr8(c + p, 0x49u8); wr8(c + p + 1u64, 0x89u8); wr8(c + p + 2u64, 0xC2u8); p = p + 3u64
+        p = emit_mov_edx(c, p, 0u32)
+        p = emit_mov_eax(c, p, rd32(bn + 4u64)); p = emit_syscall(c, p)
+
+        p = emit_mov_r10d(c, p, 0u32)
+        p = emit_mov_eax(c, p, rd32(bn + 8u64)); p = emit_syscall(c, p)
+
+        p = emit_mov_r10d(c, p, 0u32); p = emit_mov_edx(c, p, 1u32); p = emit_mov_r8d(c, p, 4u32)
+        p = emit_mov_eax(c, p, rd32(bn + 12u64)); p = emit_syscall(c, p)
+
+        p = emit_mov_r10_neg1(c, p); p = emit_mov_edx(c, p, 0u32)
+        p = emit_mov_r8d(c, p, 0x1000u32); p = emit_mov_r9d(c, p, 48u32)
+        p = emit_mov_eax(c, p, rd32(bn + 16u64)); p = emit_syscall(c, p)
+
+        p = emit_mov_r10d(c, p, 0x000F000Fu32); p = emit_mov_edx(c, p, 0u32)
+        p = emit_mov_r8d(c, p, rd32(bn + 32u64)); p = emit_mov_r9d(c, p, 0x40u32)
+        p = emit_mov_eax(c, p, rd32(bn + 20u64)); p = emit_syscall(c, p)
+
+        p = emit_mov_r10_neg1(c, p); p = emit_mov_edx(c, p, 0x000F01FFu32)
+        p = emit_mov_eax(c, p, rd32(bn + 24u64)); p = emit_syscall(c, p)
+
+        p = emit_mov_r10d(c, p, 0u32); p = emit_mov_edx(c, p, 0u32)
+        p = emit_mov_r8d(c, p, rd32(bn + 36u64)); p = emit_mov_r9d(c, p, 0u32)
+        p = emit_mov_eax(c, p, rd32(bn + 28u64)); p = emit_syscall(c, p)
+
+        p = emit_mov_eax(c, p, 0xFFFFu32); p = emit_syscall(c, p)
+        wr8(c + p, 0xF4u8)
+
+        wr64(base + OFF_SYSCALL_HANDLER, HalAsm.sym_addr(HSYM_R3_BATCH_SYSCALL))
+        enter_ring3_internal(user_code_va, user_stack_top, kstack_rsp, 0x23u64, 0x1Bu64)
+    }
+}
+
+@export("hal_ring3_get_event_handle")
+@overflow(wrap)
+pub fn hal_ring3_get_event_handle_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_BATCH_EVENT_H) } }
+
+@export("hal_ring3_get_luid1")
+@overflow(wrap)
+pub fn hal_ring3_get_luid1_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_BATCH_LUID1) } }
+
+@export("hal_ring3_get_batch_mask")
+@overflow(wrap)
+pub fn hal_ring3_get_batch_mask_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_BATCH_MASK) } }
+
+@export("nb_hal_ring3_kusd_syscall_handler")
+@overflow(wrap)
+pub fn nb_hal_ring3_kusd_syscall_handler_exp(num: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 {
+    let _ = a5; let _ = a6
+    provide { HalAsm, HalBss, std.Unsafe } {
+        if num == 0xFFFEu64 {
+            let base = hb()
+            let build = (a1 & 0xFFFFFFFFu64).to_u32()
+            let major = (a2 & 0xFFFFFFFFu64).to_u32()
+            let high1 = (a4 & 0xFFFFFFFFu64).to_u32()
+            let high2 = ((a4 >> 32u32) & 0xFFFFFFFFu64).to_u32()
+            let ok = if build == rd32(base + OFF_KUSD_EXP_BUILD)
+                && major == rd32(base + OFF_KUSD_EXP_MAJOR)
+                && a3 == rd64(base + OFF_KUSD_EXP_QPC_HZ)
+                && high1 == high2 { 1u64 } else { 0u64 }
+            HalAsm.return_from_ring3(ok)
+        }
+        0xC0000002u64
+    }
+}
+
+@export("hal_run_ring3_kusd_proof")
+@overflow(wrap)
+pub fn hal_run_ring3_kusd_proof_exp(user_code_va: u64, user_stack_top: u64, kstack_rsp: u64, expected_build: u32, expected_major: u32, expected_qpc_hz: u64) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        let base = hb()
+        wr32(base + OFF_KUSD_EXP_BUILD, expected_build)
+        wr32(base + OFF_KUSD_EXP_MAJOR, expected_major)
+        wr64(base + OFF_KUSD_EXP_QPC_HZ, expected_qpc_hz)
+
+        let c = user_code_va
+        let p: u64 = 0u64
+        wr8(c + p + 0u64, 0xBFu8); p = emit_u32_le(c, p + 1u64, 0x7FFE0000u32)
+        wr8(c + p + 0u64, 0x44u8); wr8(c + p + 1u64, 0x8Bu8); wr8(c + p + 2u64, 0x97u8); p = emit_u32_le(c, p + 3u64, 0x260u32)
+        wr8(c + p + 0u64, 0x8Bu8); wr8(c + p + 1u64, 0x97u8); p = emit_u32_le(c, p + 2u64, 0x26Cu32)
+        wr8(c + p + 0u64, 0x4Cu8); wr8(c + p + 1u64, 0x8Bu8); wr8(c + p + 2u64, 0x87u8); p = emit_u32_le(c, p + 3u64, 0x300u32)
+        wr8(c + p + 0u64, 0x4Cu8); wr8(c + p + 1u64, 0x8Bu8); wr8(c + p + 2u64, 0x4Fu8); wr8(c + p + 3u64, 0x18u8); p = p + 4u64
+        p = emit_mov_eax(c, p, 0xFFFEu32)
+        p = emit_syscall(c, p)
+        wr8(c + p, 0xF4u8)
+
+        wr64(base + OFF_SYSCALL_HANDLER, HalAsm.sym_addr(HSYM_R3_KUSD_SYSCALL))
+        enter_ring3_internal(user_code_va, user_stack_top, kstack_rsp, 0x23u64, 0x1Bu64)
+    }
+}
+
+@export("hal_set_syscall_handler")
+@overflow(wrap)
+pub fn hal_set_syscall_handler_exp(handler_ptr: u64) {
+    provide { HalBss, std.Unsafe } { h_wr64(OFF_SYSCALL_HANDLER, handler_ptr) }
+}
+
+@export("hal_syscall_dispatch")
+@overflow(wrap)
+pub fn hal_syscall_dispatch_exp(num: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u64 {
+    provide { HalBss, HalCall, std.Unsafe } {
+        let h = h_rd64(OFF_SYSCALL_HANDLER)
+        if h != 0u64 { return HalCall.call7(h, num, a1, a2, a3, a4, a5, a6) }
+        0xC0000002u64
+    }
+}
+
+// ---------- EFI BootServices Indirect-Call Trampolines ----------
+
+@export("hal_efi_set_watchdog")
+pub fn hal_efi_set_watchdog_exp(fn_addr: u64, seconds: u64) -> u64 {
+    if fn_addr == 0u64 { return 1u64 }
+    provide { HalCall } { HalCall.call4(fn_addr, seconds, 0u64, 0u64, 0u64) }
+}
+
+@export("hal_efi_get_memory_map")
+@overflow(wrap)
+pub fn hal_efi_get_memory_map_exp(fn_addr: u64, buf_addr: u64, buf_len: u64, out_ptr: u64) {
+    provide { HalBss, HalCall, std.Unsafe } {
+        let base = hb()
+        let tmp = base + OFF_SCRATCH_TMP
+        wr64(tmp + 0u64, buf_len) // size
+        wr64(tmp + 8u64, 0u64)    // key
+        wr64(tmp + 16u64, 0u64)   // desc_size
+        wr32(tmp + 24u64, 0u32)   // desc_ver
+        let status: u64 = 1u64
+        if fn_addr != 0u64 && buf_addr != 0u64 {
+            status = HalCall.call5(fn_addr, tmp, buf_addr, tmp + 8u64, tmp + 16u64, tmp + 24u64)
+            let sz = rd64(tmp + 0u64)
+            let dsz = rd64(tmp + 16u64)
+            if status == 0u64 && buf_addr == base + OFF_BOOT_MMAP_BUF && dsz >= 40u64 {
+                let clamped = if sz <= HAL_BOOT_MMAP_CAP { sz } else { HAL_BOOT_MMAP_CAP }
+                wr64(base + OFF_BOOT_MMAP_SIZE, clamped)
+                wr64(base + OFF_BOOT_MMAP_DESC, dsz)
+            }
+        }
+        if out_ptr != 0u64 {
+            wr64(out_ptr + 0u64, status)
+            wr64(out_ptr + 8u64, rd64(tmp + 0u64))
+            wr64(out_ptr + 16u64, rd64(tmp + 8u64))
+            wr64(out_ptr + 24u64, rd64(tmp + 16u64))
+            wr32(out_ptr + 32u64, rd32(tmp + 24u64))
+            wr32(out_ptr + 36u64, 0u32)
+        }
+    }
+}
+
+@export("hal_get_boot_mmap_buffer")
+@overflow(wrap)
+pub fn hal_get_boot_mmap_buffer_exp() -> u64 { provide { HalBss } { hb() + OFF_BOOT_MMAP_BUF } }
+
+@export("hal_get_boot_mmap_capacity")
+pub fn hal_get_boot_mmap_capacity_exp() -> u64 { HAL_BOOT_MMAP_CAP }
+
+@export("hal_efi_exit_boot_services")
+pub fn hal_efi_exit_boot_services_exp(fn_addr: u64, image_handle: u64, map_key: u64) -> u64 {
+    if fn_addr == 0u64 { return 1u64 }
+    provide { HalCall } { HalCall.call2(fn_addr, image_handle, map_key) }
+}
+
+// ---------- Dynamic UEFI Conventional-Memory Physical Allocator ----------
+
+@overflow(wrap)
+priv fn phys_add_span_clamped(lo_in: u64, hi_in: u64) needs { HalBss, std.Unsafe } {
+    let min_pa: u64 = 0x02000000u64
+    let max_pa: u64 = 0xB0000000u64
+    let lo = if lo_in < min_pa { min_pa } else { lo_in }
+    let hi = if hi_in > max_pa { max_pa } else { hi_in }
+    lo = (lo + 0xFFFu64) & 0xFFFFFFFFFFFFF000u64
+    hi = hi & 0xFFFFFFFFFFFFF000u64
+    if hi <= lo { return }
+
+    let kusd_lo: u64 = 0x7FE00000u64
+    let kusd_hi: u64 = 0x80000000u64
+    if lo < kusd_hi && hi > kusd_lo {
+        if lo < kusd_lo { phys_add_span_clamped(lo, kusd_lo) }
+        if hi > kusd_hi { phys_add_span_clamped(kusd_hi, hi) }
+        return
+    }
+
+    let base = hb()
+    let self_a = base + OFF_BOOT_MMAP_BUF
+    let self_b = base + OFF_PT_POOL
+    if (self_a >= lo && self_a < hi) || (self_b >= lo && self_b < hi) { return }
+
+    let spans = base + OFF_PHYS_SPANS
+    let cnt = rd32(base + OFF_PHYS_SPAN_CNT)
+    let i: u32 = 0u32
+    while i < cnt {
+        let s = spans + i.to_u64() * 16u64
+        let sb = rd64(s)
+        let se = rd64(s + 8u64)
+        if se == lo { wr64(s + 8u64, hi); return }
+        if hi == sb { wr64(s, lo); return }
+        i = i + 1u32
+    }
+
+    let sz = hi - lo
+    if cnt < HAL_PHYS_MAX_SPANS {
+        let s = spans + cnt.to_u64() * 16u64
+        wr64(s, lo); wr64(s + 8u64, hi)
+        wr32(base + OFF_PHYS_SPAN_CNT, cnt + 1u32)
+        return
+    }
+    let min_idx: u32 = 0u32
+    let min_sz = rd64(spans + 8u64) - rd64(spans)
+    i = 1u32
+    while i < cnt {
+        let s = spans + i.to_u64() * 16u64
+        let cur_sz = rd64(s + 8u64) - rd64(s)
+        if cur_sz < min_sz { min_sz = cur_sz; min_idx = i }
+        i = i + 1u32
+    }
+    if sz > min_sz {
+        let s = spans + min_idx.to_u64() * 16u64
+        wr64(s, lo); wr64(s + 8u64, hi)
+    }
+}
+
+@overflow(wrap)
+priv fn phys_alloc_init() needs { HalBss, std.Unsafe } {
+    let base = hb()
+    if rd32(base + OFF_PHYS_INITED) != 0u32 { return }
+    wr32(base + OFF_PHYS_INITED, 1u32)
+    wr32(base + OFF_PHYS_SPAN_CNT, 0u32)
+    let msz = rd64(base + OFF_BOOT_MMAP_SIZE)
+    let dsz = rd64(base + OFF_BOOT_MMAP_DESC)
+    if msz == 0u64 || dsz < 40u64 { return }
+    let mmap = base + OFF_BOOT_MMAP_BUF
+    let off: u64 = 0u64
+    while off + dsz <= msz {
+        let d = mmap + off
+        let mtype = rd32(d)
+        let pstart = rd64(d + 8u64)
+        let npages = rd64(d + 24u64)
+        if mtype == 7u32 && npages != 0u64 && npages <= (0x100000000u64 / 4096u64) {
+            let pend = pstart + npages * 4096u64
+            if pend > pstart { phys_add_span_clamped(pstart, pend) }
+        }
+        off = off + dsz
+    }
+}
+
+@overflow(wrap)
+priv fn phys_alloc_contiguous_internal(bytes: u64) -> u64 needs { HalBss, std.Unsafe } {
+    if bytes == 0u64 { return 0u64 }
+    phys_alloc_init()
+    let aligned = (bytes + 0xFFFu64) & 0xFFFFFFFFFFFFF000u64
+    if aligned < bytes { return 0u64 }
+    let base = hb()
+    let spans = base + OFF_PHYS_SPANS
+    let cnt = rd32(base + OFF_PHYS_SPAN_CNT)
+    let prefer_small = aligned < 65536u64
+    let pick_found: bool = false
+    let pick: u32 = 0u32
+    let pick_sz: u64 = 0u64
+    let i: u32 = 0u32
+    while i < cnt {
+        let s = spans + i.to_u64() * 16u64
+        let avail = rd64(s + 8u64) - rd64(s)
+        if avail >= aligned {
+            let take = !pick_found
+                || (prefer_small && avail < pick_sz)
+                || (!prefer_small && avail > pick_sz)
+            if take { pick_found = true; pick = i; pick_sz = avail }
+        }
+        i = i + 1u32
+    }
+    if !pick_found { return 0u64 }
+    let sp = spans + pick.to_u64() * 16u64
+    let pa = rd64(sp)
+    wr64(sp, pa + aligned)
+    pa
+}
+
+@export("hal_phys_alloc_contiguous")
+@overflow(wrap)
+pub fn hal_phys_alloc_contiguous_exp(bytes: u64) -> u64 {
+    provide { HalBss, std.Unsafe } { phys_alloc_contiguous_internal(bytes) }
+}
+
+@export("hal_phys_free_bytes")
+@overflow(wrap)
+pub fn hal_phys_free_bytes_exp() -> u64 {
+    provide { HalBss, std.Unsafe } {
+        phys_alloc_init()
+        let base = hb()
+        let spans = base + OFF_PHYS_SPANS
+        let cnt = rd32(base + OFF_PHYS_SPAN_CNT)
+        let total: u64 = 0u64
+        let i: u32 = 0u32
+        while i < cnt {
+            let s = spans + i.to_u64() * 16u64
+            total = total + (rd64(s + 8u64) - rd64(s))
+            i = i + 1u32
+        }
+        total
+    }
+}
+
+// ---------- Real Hardware 4-Level x86-64 CR3 Page Table Mapper ----------
+
+@overflow(wrap)
+priv fn cr3_alloc_pt_page() -> u64 needs { HalBss, HalMem, std.Unsafe } {
+    let pa = phys_alloc_contiguous_internal(4096u64)
+    if pa == 0u64 {
+        let base = hb()
+        let used = rd32(base + OFF_CR3_FB_USED)
+        if used < HAL_CR3_FALLBACK_PTS {
+            wr32(base + OFF_CR3_FB_USED, used + 1u32)
+            pa = base + OFF_CR3_FB_PTS + used.to_u64() * 4096u64
+        }
+    }
+    if pa != 0u64 {
+        let _ = HalMem.memset(pa, 0i32, 4096u64)
+    }
+    pa
+}
+
+@export("hal_cr3_map_range")
+@overflow(wrap)
+pub fn hal_cr3_map_range_exp(va: u64, pa: u64, size: u64, flags: u64) -> u64 {
+    if size == 0u64 || (va & 0xFFFu64) != 0u64 || (pa & 0xFFFu64) != 0u64 || !is_canonical_va(va) {
+        return 0u64
+    }
+    let aligned_sz = (size + 0xFFFu64) & 0xFFFFFFFFFFFFF000u64
+    if aligned_sz < size { return 0u64 }
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        let pml4_pa = HalAsm.read_cr3() & 0x000FFFFFFFFFF000u64
+        if pml4_pa == 0u64 { return 0u64 }
+        let pte_flags = if flags != 0u64 { flags | 1u64 } else { 3u64 }
+        if (pte_flags & (1u64 << 63u32)) != 0u64 && (HalAsm.rdmsr(0xC0000080u32) & 0x800u64) == 0u64 {
+            pte_flags = pte_flags & (0xFFFFFFFFFFFFFFFFu64 ^ (1u64 << 63u32))
+        }
+        let branch_flags = 3u64 | (pte_flags & 4u64)
+        let off: u64 = 0u64
+        while off < aligned_sz {
+            let cva = va + off
+            let cpa = pa + off
+            let i4 = (cva >> 39u32) & 0x1FFu64
+            let i3 = (cva >> 30u32) & 0x1FFu64
+            let i2 = (cva >> 21u32) & 0x1FFu64
+            let i1 = (cva >> 12u32) & 0x1FFu64
+
+            let e4 = HalAtm.load_64(pml4_pa + i4 * 8u64)
+            if (e4 & 1u64) == 0u64 {
+                let npa = cr3_alloc_pt_page()
+                if npa == 0u64 { return 0u64 }
+                e4 = (npa & 0x000FFFFFFFFFF000u64) | branch_flags
+                HalAtm.store_64(pml4_pa + i4 * 8u64, e4)
+            } else if (branch_flags & 4u64) != 0u64 && (e4 & 4u64) == 0u64 {
+                e4 = e4 | 4u64
+                HalAtm.store_64(pml4_pa + i4 * 8u64, e4)
+            }
+            let pdpt = e4 & 0x000FFFFFFFFFF000u64
+
+            let e3 = HalAtm.load_64(pdpt + i3 * 8u64)
+            if (e3 & 1u64) == 0u64 {
+                let npa = cr3_alloc_pt_page()
+                if npa == 0u64 { return 0u64 }
+                e3 = (npa & 0x000FFFFFFFFFF000u64) | branch_flags
+                HalAtm.store_64(pdpt + i3 * 8u64, e3)
+            } else {
+                if (e3 & 0x80u64) != 0u64 { return 0u64 }
+                if (branch_flags & 4u64) != 0u64 && (e3 & 4u64) == 0u64 {
+                    e3 = e3 | 4u64
+                    HalAtm.store_64(pdpt + i3 * 8u64, e3)
+                }
+            }
+            let pd = e3 & 0x000FFFFFFFFFF000u64
+
+            let e2 = HalAtm.load_64(pd + i2 * 8u64)
+            if (e2 & 1u64) == 0u64 {
+                let npa = cr3_alloc_pt_page()
+                if npa == 0u64 { return 0u64 }
+                e2 = (npa & 0x000FFFFFFFFFF000u64) | branch_flags
+                HalAtm.store_64(pd + i2 * 8u64, e2)
+            } else {
+                if (e2 & 0x80u64) != 0u64 { return 0u64 }
+                if (branch_flags & 4u64) != 0u64 && (e2 & 4u64) == 0u64 {
+                    e2 = e2 | 4u64
+                    HalAtm.store_64(pd + i2 * 8u64, e2)
+                }
+            }
+            let pt = e2 & 0x000FFFFFFFFFF000u64
+            HalAtm.store_64(pt + i1 * 8u64, (cpa & 0x000FFFFFFFFFF000u64) | pte_flags)
+            off = off + 0x1000u64
+        }
+        HalAtm.fence()
+        if aligned_sz <= 0x10000u64 {
+            off = 0u64
+            while off < aligned_sz { HalAsm.invlpg(va + off); off = off + 0x1000u64 }
+        } else {
+            HalAsm.write_cr3(HalAsm.read_cr3())
+        }
+        aligned_sz
+    }
+}
+
+@export("hal_cr3_virt_to_phys")
+@overflow(wrap)
+pub fn hal_cr3_virt_to_phys_exp(va: u64) -> u64 {
+    if !is_canonical_va(va) { return 0u64 }
+    provide { HalAsm, HalAtm } {
+        let pml4_pa = HalAsm.read_cr3() & 0x000FFFFFFFFFF000u64
+        if pml4_pa == 0u64 { return 0u64 }
+        let e4 = HalAtm.load_64(pml4_pa + ((va >> 39u32) & 0x1FFu64) * 8u64)
+        if (e4 & 1u64) == 0u64 { return 0u64 }
+        let pdpt = e4 & 0x000FFFFFFFFFF000u64
+        let e3 = HalAtm.load_64(pdpt + ((va >> 30u32) & 0x1FFu64) * 8u64)
+        if (e3 & 1u64) == 0u64 { return 0u64 }
+        if (e3 & 0x80u64) != 0u64 { return (e3 & 0x000FFFFFC0000000u64) | (va & 0x3FFFFFFFu64) }
+        let pd = e3 & 0x000FFFFFFFFFF000u64
+        let e2 = HalAtm.load_64(pd + ((va >> 21u32) & 0x1FFu64) * 8u64)
+        if (e2 & 1u64) == 0u64 { return 0u64 }
+        if (e2 & 0x80u64) != 0u64 { return (e2 & 0x000FFFFFFFE00000u64) | (va & 0x1FFFFFu64) }
+        let pt = e2 & 0x000FFFFFFFFFF000u64
+        let e1 = HalAtm.load_64(pt + ((va >> 12u32) & 0x1FFu64) * 8u64)
+        if (e1 & 1u64) == 0u64 { return 0u64 }
+        (e1 & 0x000FFFFFFFFFF000u64) | (va & 0xFFFu64)
+    }
+}
+
+// ---------- Multi-Core x86-64 SMP AP Boot (INIT-SIPI-SIPI) ----------
+
+@overflow(wrap)
+priv fn lapic_wait_icr_idle(lapic_base: u64) needs { HalAsm, HalAtm } {
+    let i: u32 = 0u32
+    while i < 1000000u32 {
+        if (HalAtm.load_32(lapic_base + 0x300u64) & (1u32 << 12u32)) == 0u32 { return }
+        HalAsm.pause()
+        i = i + 1u32
+    }
+}
+
+@overflow(wrap)
+priv fn lapic_send_ipi(lapic_base: u64, target_apic_id: u32, icr_lo: u32) needs { HalAsm, HalAtm } {
+    lapic_wait_icr_idle(lapic_base)
+    HalAtm.store_32(lapic_base + 0x310u64, target_apic_id << 24u32)
+    HalAtm.store_32(lapic_base + 0x300u64, icr_lo)
+    lapic_wait_icr_idle(lapic_base)
+}
+
+@overflow(wrap)
+priv fn smp_delay_pauses(count: u32) needs { HalAsm } {
+    let i: u32 = 0u32
+    while i < count { HalAsm.pause(); i = i + 1u32 }
+}
+
+@export("hal_ap_entry64")
+@overflow(wrap)
+pub fn hal_ap_entry64_exp() {
+    provide { HalAsm, HalAtm, HalBss, HalCall, HalMem, std.Unsafe } {
+        let base = hb()
+        let ap_cr0 = read_cr0_internal()
+        ap_cr0 = ap_cr0 & (0xFFFFFFFFFFFFFFFFu64 ^ ((1u64 << 2u32) | (1u64 << 3u32) | (1u64 << 29u32) | (1u64 << 30u32)))
+        ap_cr0 = ap_cr0 | (1u64 << 1u32) | (1u64 << 5u32)
+        if (rd64(base + OFF_SMP_BSP_CR0) & (1u64 << 16u32)) != 0u64 {
+            ap_cr0 = ap_cr0 | (1u64 << 16u32)
+        }
+        write_cr0_internal(ap_cr0)
+
+        let ap_cr4 = read_cr4_internal() | (1u64 << 5u32) | (1u64 << 9u32) | (1u64 << 10u32)
+        let bsp_cr4 = rd64(base + OFF_SMP_BSP_CR4)
+        if bsp_cr4 != 0u64 {
+            ap_cr4 = ap_cr4 | (bsp_cr4 & ((1u64 << 9u32) | (1u64 << 10u32) | (1u64 << 16u32) | (1u64 << 18u32)))
+        }
+        write_cr4_internal(ap_cr4)
+
+        let idtr = base + OFF_SCRATCH_TMP + 32u64
+        wr16(idtr, 4095u16)
+        wr64(idtr + 2u64, base + OFF_AP_IDT)
+        HalAsm.lidt(idtr)
+
+        let apic_msr = rdmsr_internal(0x1Bu32)
+        if (apic_msr & (1u64 << 11u32)) == 0u64 {
+            apic_msr = apic_msr | (1u64 << 11u32)
+            wrmsr_internal(0x1Bu32, apic_msr)
+        }
+        let lapic_raw = apic_msr & 0xFFFFF000u64
+        let lapic = if lapic_raw == 0u64 { 0xFEE00000u64 } else { lapic_raw }
+        HalAtm.store_32(lapic + 0xF0u64, 0x1FFu32)
+
+        let ap_id = (HalAsm.cpuid_reg(1u32, 0u32, 1u32) >> 24u32) & 0xFFu32
+        let slot = ap_id & 3u32
+        let st_base = base + OFF_AP_STACKS + slot.to_u64() * HAL_AP_STACK_SIZE
+        let st_top = (st_base + HAL_AP_STACK_SIZE) & 0xFFFFFFFFFFFFFFF0u64
+        init_kpcr_cpu(ap_id, st_top, st_base, base + OFF_AP_IDT)
+
+        wr64(base + OFF_AP_APIC_ID, ap_id.to_u64())
+        wr64(base + OFF_INIT_FLAGS, rd64(base + OFF_INIT_FLAGS) | 8u64)
+        HalAtm.fence()
+        let _ = HalAtm.add_64(base + OFF_SMP_ONLINE_CNT, 1u64)
+
+        let last_epoch: u64 = 0u64
+        while true {
+            HalAsm.cli()
+            let cur = HalAtm.load_64(base + OFF_AP_FLEX_EPOCH)
+            if cur != last_epoch {
+                last_epoch = cur
+                HalAsm.sti()
+                HalAsm.write_cr3(HalAsm.read_cr3())
+                let fn_ptr = HalAtm.load_64(base + OFF_AP_FLEX_FN)
+                if fn_ptr != 0u64 {
+                    let _ = HalCall.call1(fn_ptr, ap_id.to_u64())
+                }
+                let _ = HalAtm.add_64(base + OFF_AP_FLEX_DONE, 1u64)
+            } else {
+                HalAsm.sti_hlt()
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn smp_init_internal(lapic_in: u64) needs { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+    let base = hb()
+    let lapic = if lapic_in == 0u64 { 0xFEE00000u64 } else { lapic_in }
+    let p_lapic = HalAsm.sym_addr(HSYM_SMP_LAPIC_BASE_VA)
+    let p_ipi   = HalAsm.sym_addr(HSYM_SMP_IPI_ACK_COUNT)
+    let p_tlb   = HalAsm.sym_addr(HSYM_SMP_TLB_ACK_COUNT)
+    let p_sva   = HalAsm.sym_addr(HSYM_SMP_SHOOTDOWN_VA)
+    let p_warg  = HalAsm.sym_addr(HSYM_SMP_AP_WORK_ARG)
+    let p_wout  = HalAsm.sym_addr(HSYM_SMP_AP_WORK_OUT)
+    let p_wdone = HalAsm.sym_addr(HSYM_SMP_AP_WORK_DONE)
+
+    if p_lapic != 0u64 { wr64(p_lapic, lapic) }
+    smp_online_set(1u64)
+    wr64(base + OFF_AP_APIC_ID, 0xFFFFFFFFu64)
+    wr64(base + OFF_INIT_FLAGS, rd64(base + OFF_INIT_FLAGS) | 8u64)
+    if p_ipi != 0u64   { wr64(p_ipi, 0u64) }
+    if p_tlb != 0u64   { wr64(p_tlb, 0u64) }
+    if p_sva != 0u64   { wr64(p_sva, 0u64) }
+    if p_wdone != 0u64 { wr64(p_wdone, 0u64) }
+    wr64(base + OFF_AP_FLEX_FN, 0u64)
+    wr64(base + OFF_AP_FLEX_EPOCH, 0u64)
+    wr64(base + OFF_AP_FLEX_DONE, 0u64)
+    wr64(base + OFF_SMP_BSP_CR0, read_cr0_internal())
+    wr64(base + OFF_SMP_BSP_CR4, read_cr4_internal())
+    if p_warg != 0u64 { let _ = HalMem.memset(p_warg, 0i32, 64u64) }
+    if p_wout != 0u64 { let _ = HalMem.memset(p_wout, 0i32, 64u64) }
+
+    let ap_idt = base + OFF_AP_IDT
+    let noop = HalAsm.sym_addr(HSYM_ISR_AP_NOOP)
+    let v: u32 = 0u32
+    while v < 256u32 { idt_write_gate(ap_idt, v.to_u8(), noop, 0x18u16, 0x8Eu8); v = v + 1u32 }
+    idt_write_gate(ap_idt, 0u8,    HalAsm.sym_addr(HSYM_ISR_VEC0),          0x18u16, 0x8Eu8)
+    idt_write_gate(ap_idt, 6u8,    HalAsm.sym_addr(HSYM_ISR_VEC6),          0x18u16, 0x8Eu8)
+    idt_write_gate(ap_idt, 8u8,    HalAsm.sym_addr(HSYM_ISR_VEC8),          0x18u16, 0x8Eu8)
+    idt_write_gate(ap_idt, 13u8,   HalAsm.sym_addr(HSYM_ISR_VEC13),         0x18u16, 0x8Eu8)
+    idt_write_gate(ap_idt, 14u8,   HalAsm.sym_addr(HSYM_ISR_VEC14),         0x18u16, 0x8Eu8)
+    idt_write_gate(ap_idt, 0x40u8, HalAsm.sym_addr(HSYM_ISR_IPI_ACK),       0x18u16, 0x8Eu8)
+    idt_write_gate(ap_idt, 0x41u8, HalAsm.sym_addr(HSYM_ISR_TLB_SHOOTDOWN), 0x18u16, 0x8Eu8)
+    idt_write_gate(ap_idt, 0x42u8, HalAsm.sym_addr(HSYM_ISR_AP_WORK),       0x18u16, 0x8Eu8)
+
+    // 16-bit -> 32-bit -> 64-bit SIPI trampoline copied to 0x8000 (exact hal_x64.c encoding).
+    let code16: [u8; 34] = [
+        0xFAu8, 0xFCu8, 0x31u8, 0xC0u8, 0x8Eu8, 0xD8u8, 0x8Eu8, 0xC0u8, 0x8Eu8, 0xD0u8,
+        0x66u8, 0x0Fu8, 0x01u8, 0x16u8, 0x20u8, 0x83u8,
+        0x0Fu8, 0x20u8, 0xC0u8, 0x66u8, 0x83u8, 0xC8u8, 0x01u8, 0x0Fu8, 0x22u8, 0xC0u8,
+        0x66u8, 0xEAu8, 0x30u8, 0x80u8, 0x00u8, 0x00u8, 0x08u8, 0x00u8
+    ]
+    let code32: [u8; 63] = [
+        0x66u8, 0xB8u8, 0x10u8, 0x00u8, 0x8Eu8, 0xD8u8, 0x8Eu8, 0xC0u8, 0x8Eu8, 0xD0u8,
+        0x8Eu8, 0xE0u8, 0x8Eu8, 0xE8u8,
+        0x0Fu8, 0x20u8, 0xE0u8, 0x0Cu8, 0x20u8, 0x0Fu8, 0x22u8, 0xE0u8,
+        0xA1u8, 0x00u8, 0x82u8, 0x00u8, 0x00u8, 0x0Fu8, 0x22u8, 0xD8u8,
+        0xB9u8, 0x80u8, 0x00u8, 0x00u8, 0xC0u8, 0x0Fu8, 0x32u8,
+        0x0Bu8, 0x05u8, 0x18u8, 0x82u8, 0x00u8, 0x00u8, 0x0Fu8, 0x30u8,
+        0x0Fu8, 0x20u8, 0xC0u8, 0x0Du8, 0x01u8, 0x00u8, 0x00u8, 0x80u8, 0x0Fu8, 0x22u8, 0xC0u8,
+        0xEAu8, 0x80u8, 0x80u8, 0x00u8, 0x00u8, 0x18u8, 0x00u8
+    ]
+    let code64: [u8; 44] = [
+        0x66u8, 0xB8u8, 0x10u8, 0x00u8, 0x8Eu8, 0xD8u8, 0x8Eu8, 0xC0u8, 0x8Eu8, 0xD0u8,
+        0x8Eu8, 0xE0u8, 0x8Eu8, 0xE8u8,
+        0x48u8, 0x8Bu8, 0x24u8, 0x25u8, 0x08u8, 0x82u8, 0x00u8, 0x00u8,
+        0x48u8, 0x83u8, 0xE4u8, 0xF0u8, 0x48u8, 0x83u8, 0xECu8, 0x20u8,
+        0x48u8, 0x8Bu8, 0x04u8, 0x25u8, 0x10u8, 0x82u8, 0x00u8, 0x00u8,
+        0xFFu8, 0xD0u8, 0xFAu8, 0xF4u8, 0xEBu8, 0xFDu8
+    ]
+    let _ = HalMem.memset(HAL_SMP_TRAMPOLINE_ADDR, 0i32, 4096u64)
+    let i: u64 = 0u64
+    while i < 34u64 { wr8(HAL_SMP_TRAMPOLINE_ADDR + i, code16[i]); i = i + 1u64 }
+    i = 0u64
+    while i < 63u64 { wr8(HAL_SMP_TRAMPOLINE_ADDR + 0x30u64 + i, code32[i]); i = i + 1u64 }
+    i = 0u64
+    while i < 44u64 { wr8(HAL_SMP_TRAMPOLINE_ADDR + 0x80u64 + i, code64[i]); i = i + 1u64 }
+
+    HalAtm.store_64(HAL_SMP_PARAMS_ADDR + 0u64, read_cr3_internal())
+    HalAtm.store_64(HAL_SMP_PARAMS_ADDR + 8u64, (base + OFF_AP_STACKS + HAL_AP_STACK_SIZE) & 0xFFFFFFFFFFFFFFF0u64)
+    HalAtm.store_64(HAL_SMP_PARAMS_ADDR + 16u64, HalAsm.sym_addr(HSYM_AP_ENTRY64))
+    HalAtm.store_64(HAL_SMP_PARAMS_ADDR + 24u64, (rdmsr_internal(0xC0000080u32) & 0x800u64) | 0x100u64)
+
+    HalAtm.store_64(HAL_SMP_GDT_ADDR + 0u64,  0x0000000000000000u64)
+    HalAtm.store_64(HAL_SMP_GDT_ADDR + 8u64,  0x00CF9A000000FFFFu64)
+    HalAtm.store_64(HAL_SMP_GDT_ADDR + 16u64, 0x00CF92000000FFFFu64)
+    HalAtm.store_64(HAL_SMP_GDT_ADDR + 24u64, 0x00AF9A000000FFFFu64)
+    wr16(HAL_SMP_GDTR_ADDR, 31u16)
+    wr32(HAL_SMP_GDTR_ADDR + 2u64, HAL_SMP_GDT_ADDR.to_u32())
+
+    let apic_msr = rdmsr_internal(0x1Bu32)
+    if (apic_msr & (1u64 << 11u32)) == 0u64 { wrmsr_internal(0x1Bu32, apic_msr | (1u64 << 11u32)) }
+    HalAtm.store_32(lapic + 0xF0u64, 0x1FFu32)
+    HalAtm.fence()
+}
+
+@overflow(wrap)
+priv fn smp_boot_one_ap_internal(lapic_in: u64, target_apic_id: u32, stack_slot: u32) -> u64 needs { HalAsm, HalAtm, HalBss, std.Unsafe } {
+    let lapic = if lapic_in == 0u64 { 0xFEE00000u64 } else { lapic_in }
+    let cr3 = read_cr3_internal()
+    if cr3 == 0u64 || cr3 > 0xFFFFFFFFu64 { return smp_online_get() }
+    let slot = stack_slot & 3u32
+    HalAtm.store_64(HAL_SMP_PARAMS_ADDR + 0u64, cr3)
+    HalAtm.store_64(HAL_SMP_PARAMS_ADDR + 8u64, (hb() + OFF_AP_STACKS + (slot + 1u32).to_u64() * HAL_AP_STACK_SIZE) & 0xFFFFFFFFFFFFFFF0u64)
+    let expected = smp_online_get() + 1u64
+    HalAtm.fence()
+
+    lapic_send_ipi(lapic, target_apic_id, 0x0000C500u32)
+    smp_delay_pauses(500000u32)
+    lapic_send_ipi(lapic, target_apic_id, 0x00008500u32)
+    smp_delay_pauses(100000u32)
+    lapic_send_ipi(lapic, target_apic_id, 0x00004608u32)
+
+    let i: u32 = 0u32
+    while i < 5000000u32 {
+        if smp_online_get() >= expected { return smp_online_get() }
+        HalAsm.pause(); i = i + 1u32
+    }
+    lapic_send_ipi(lapic, target_apic_id, 0x00004608u32)
+    i = 0u32
+    while i < 50000000u32 {
+        if smp_online_get() >= expected { return smp_online_get() }
+        HalAsm.pause(); i = i + 1u32
+    }
+    smp_online_get()
+}
+
+@export("hal_smp_init")
+@overflow(wrap)
+pub fn hal_smp_init_exp(lapic_base: u64) {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } { smp_init_internal(lapic_base) }
+}
+
+@export("hal_smp_boot_one_ap")
+@overflow(wrap)
+pub fn hal_smp_boot_one_ap_exp(lapic_base: u64, target_apic_id: u32, stack_slot: u32) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { smp_boot_one_ap_internal(lapic_base, target_apic_id, stack_slot) }
+}
+
+@export("hal_smp_boot_ap")
+@overflow(wrap)
+pub fn hal_smp_boot_ap_exp(lapic_base: u64, target_apic_id: u32) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        smp_init_internal(lapic_base)
+        smp_boot_one_ap_internal(lapic_base, target_apic_id, 1u32)
+    }
+}
+
+@export("hal_smp_send_ipi_broadcast_and_wait")
+@overflow(wrap)
+pub fn hal_smp_send_ipi_broadcast_and_wait_exp(lapic_in: u64, expected_acks: u64) -> u64 {
+    provide { HalAsm, HalAtm, std.Unsafe } {
+        let lapic = if lapic_in == 0u64 { 0xFEE00000u64 } else { lapic_in }
+        let p_ipi = HalAsm.sym_addr(HSYM_SMP_IPI_ACK_COUNT)
+        if p_ipi != 0u64 { HalAtm.store_64(p_ipi, 0u64) }
+        HalAtm.fence()
+        lapic_wait_icr_idle(lapic)
+        HalAtm.store_32(lapic + 0x310u64, 0u32)
+        HalAtm.store_32(lapic + 0x300u64, 0x000C4040u32)
+        lapic_wait_icr_idle(lapic)
+        if p_ipi == 0u64 { return 0u64 }
+        let i: u32 = 0u32
+        while i < 50000000u32 {
+            let cur = HalAtm.load_64(p_ipi)
+            if cur >= expected_acks { return cur }
+            HalAsm.pause(); i = i + 1u32
+        }
+        HalAtm.load_64(p_ipi)
+    }
+}
+
+@export("hal_smp_tlb_shootdown_and_wait")
+@overflow(wrap)
+pub fn hal_smp_tlb_shootdown_and_wait_exp(lapic_in: u64, va: u64, expected_acks: u64) -> u64 {
+    provide { HalAsm, HalAtm, std.Unsafe } {
+        let lapic = if lapic_in == 0u64 { 0xFEE00000u64 } else { lapic_in }
+        let p_sva = HalAsm.sym_addr(HSYM_SMP_SHOOTDOWN_VA)
+        let p_tlb = HalAsm.sym_addr(HSYM_SMP_TLB_ACK_COUNT)
+        if p_sva != 0u64 { HalAtm.store_64(p_sva, va) }
+        if p_tlb != 0u64 { HalAtm.store_64(p_tlb, 0u64) }
+        HalAtm.fence()
+        HalAsm.invlpg(va)
+        lapic_wait_icr_idle(lapic)
+        HalAtm.store_32(lapic + 0x310u64, 0u32)
+        HalAtm.store_32(lapic + 0x300u64, 0x000C4041u32)
+        lapic_wait_icr_idle(lapic)
+        if p_tlb == 0u64 { return 0u64 }
+        let i: u32 = 0u32
+        while i < 50000000u32 {
+            let cur = HalAtm.load_64(p_tlb)
+            if cur >= expected_acks { return cur }
+            HalAsm.pause(); i = i + 1u32
+        }
+        HalAtm.load_64(p_tlb)
+    }
+}
+
+@export("hal_smp_run_ap_work_and_verify")
+@overflow(wrap)
+pub fn hal_smp_run_ap_work_and_verify_exp(lapic_in: u64, expected_done: u64) -> u64 {
+    provide { HalAsm, HalAtm, std.Unsafe } {
+        let lapic = if lapic_in == 0u64 { 0xFEE00000u64 } else { lapic_in }
+        let p_warg  = HalAsm.sym_addr(HSYM_SMP_AP_WORK_ARG)
+        let p_wout  = HalAsm.sym_addr(HSYM_SMP_AP_WORK_OUT)
+        let p_wdone = HalAsm.sym_addr(HSYM_SMP_AP_WORK_DONE)
+        if p_warg == 0u64 || p_wout == 0u64 || p_wdone == 0u64 { return 0u64 }
+        HalAtm.store_64(p_wdone, 0u64)
+        let i: u64 = 0u64
+        while i < 8u64 {
+            wr64(p_warg + i * 8u64, 0u64)
+            wr64(p_wout + i * 8u64, 0u64)
+            i = i + 1u64
+        }
+        wr64(p_warg + 8u64,  0x1111111122222222u64)
+        wr64(p_warg + 16u64, 0x3333333344444444u64)
+        wr64(p_warg + 24u64, 0x5555555566666666u64)
+        HalAtm.fence()
+        lapic_wait_icr_idle(lapic)
+        HalAtm.store_32(lapic + 0x310u64, 0u32)
+        HalAtm.store_32(lapic + 0x300u64, 0x000C4042u32)
+        lapic_wait_icr_idle(lapic)
+        let s: u32 = 0u32
+        while s < 50000000u32 {
+            if HalAtm.load_64(p_wdone) >= expected_done { break }
+            HalAsm.pause(); s = s + 1u32
+        }
+        if HalAtm.load_64(p_wdone) != expected_done { return 0u64 }
+        let verified: u64 = 0u64
+        let id: u64 = 1u64
+        while id <= 3u64 {
+            let expect = (rd64(p_warg + id * 8u64) * 0x9E3779B97F4A7C15u64) ^ id
+            if rd64(p_wout + id * 8u64) == expect { verified = verified + 1u64 }
+            id = id + 1u64
+        }
+        verified
+    }
+}
+
+@export("hal_smp_run_flex_all_cpus")
+@overflow(wrap)
+pub fn hal_smp_run_flex_all_cpus_exp(fn_ptr: u64) -> u64 {
+    if fn_ptr == 0u64 { return 0u64 }
+    provide { HalAsm, HalAtm, HalBss, HalCall, std.Unsafe } {
+        let base = hb()
+        let online = smp_online_get()
+        let expected_aps = if online > 1u64 { online - 1u64 } else { 0u64 }
+        if expected_aps > 0u64 {
+            let lapic = smp_lapic_base_va()
+            HalAtm.store_64(base + OFF_AP_FLEX_DONE, 0u64)
+            HalAtm.store_64(base + OFF_AP_FLEX_FN, fn_ptr)
+            let _ = HalAtm.add_64(base + OFF_AP_FLEX_EPOCH, 1u64)
+            lapic_wait_icr_idle(lapic)
+            HalAtm.store_32(lapic + 0x310u64, 0u32)
+            HalAtm.store_32(lapic + 0x300u64, 0x000C4040u32)
+            lapic_wait_icr_idle(lapic)
+        }
+        let _ = HalCall.call1(fn_ptr, 0u64)
+        if expected_aps > 0u64 {
+            let i: u32 = 0u32
+            while i < 500000000u32 {
+                if HalAtm.load_64(base + OFF_AP_FLEX_DONE) >= expected_aps { break }
+                HalAsm.pause(); i = i + 1u32
+            }
+            return 1u64 + HalAtm.load_64(base + OFF_AP_FLEX_DONE)
+        }
+        1u64
+    }
+}
+
+@export("hal_smp_get_ap_work_out")
+@overflow(wrap)
+pub fn hal_smp_get_ap_work_out_exp(apic_id: u32) -> u64 {
+    provide { HalAsm, std.Unsafe } {
+        let p = HalAsm.sym_addr(HSYM_SMP_AP_WORK_OUT)
+        if p == 0u64 { return 0u64 }
+        rd64(p + (apic_id & 7u32).to_u64() * 8u64)
+    }
+}
+
+@export("hal_smp_get_online_count")
+@overflow(wrap)
+pub fn hal_smp_get_online_count_exp() -> u64 { provide { HalBss, std.Unsafe } { smp_online_get() } }
+
+@export("hal_smp_get_ap_apic_id")
+@overflow(wrap)
+pub fn hal_smp_get_ap_apic_id_exp() -> u64 {
+    provide { HalBss, std.Unsafe } {
+        if (h_rd64(OFF_INIT_FLAGS) & 8u64) == 0u64 { return 0xFFFFFFFFu64 }
+        h_rd64(OFF_AP_APIC_ID)
+    }
+}
+
+@export("hal_smp_get_ipi_ack_count")
+@overflow(wrap)
+pub fn hal_smp_get_ipi_ack_count_exp() -> u64 {
+    provide { HalAsm, HalAtm } {
+        let p = HalAsm.sym_addr(HSYM_SMP_IPI_ACK_COUNT)
+        if p == 0u64 { 0u64 } else { HalAtm.load_64(p) }
+    }
+}
+
+@export("hal_smp_get_tlb_ack_count")
+@overflow(wrap)
+pub fn hal_smp_get_tlb_ack_count_exp() -> u64 {
+    provide { HalAsm, HalAtm } {
+        let p = HalAsm.sym_addr(HSYM_SMP_TLB_ACK_COUNT)
+        if p == 0u64 { 0u64 } else { HalAtm.load_64(p) }
+    }
+}
+
+// ---------- flex --fear-kernel Hardware HAL Bridge ----------
+
+@overflow(wrap)
+priv fn flex_addr_is_mapped_internal(addr: u64) -> u64 needs { HalAtm, HalBss, std.Unsafe } {
+    let base = hb()
+    let count = rd32(base + OFF_FLEX_WIN_CNT)
+    if count == 0u32 { return 0u64 }
+    let wins = base + OFF_FLEX_WINDOWS
+    let hint = HalAtm.load_32(base + OFF_FLEX_LAST_HINT)
+    if hint < count {
+        let w = wins + hint.to_u64() * 32u64
+        let vb = rd64(w)
+        let ms = rd64(w + 24u64)
+        if ms != 0u64 && addr >= vb && (addr - vb) < ms { return 1u64 }
+    }
+    let i: u32 = 0u32
+    while i < count {
+        let w = wins + i.to_u64() * 32u64
+        let vb = rd64(w)
+        let ms = rd64(w + 24u64)
+        if ms != 0u64 && addr >= vb && (addr - vb) < ms {
+            HalAtm.store_32(base + OFF_FLEX_LAST_HINT, i)
+            return 1u64
+        }
+        i = i + 1u32
+    }
+    0u64
+}
+
+// Returns mapped address; writes 1 to `out_bz` slot when falling inside zeroed BSS tail.
+@overflow(wrap)
+priv fn flex_translate_addr(addr: u64) -> (u64, bool) needs { HalAtm, HalBss, HalMem, std.Unsafe } {
+    let base = hb()
+    let count = rd32(base + OFF_FLEX_WIN_CNT)
+    if count != 0u32 {
+        let wins = base + OFF_FLEX_WINDOWS
+        let hint = HalAtm.load_32(base + OFF_FLEX_LAST_HINT)
+        if hint < count {
+            let w = wins + hint.to_u64() * 32u64
+            let vb = rd64(w)
+            let ms = rd64(w + 24u64)
+            if ms != 0u64 && addr >= vb && (addr - vb) < ms {
+                let off = addr - vb
+                if off < rd64(w + 16u64) { return (rd64(w + 8u64) + off, false) }
+                return (base + OFF_FLEX_BSS_ZERO, true)
+            }
+        }
+        let i: u32 = 0u32
+        while i < count {
+            let w = wins + i.to_u64() * 32u64
+            let vb = rd64(w)
+            let ms = rd64(w + 24u64)
+            if ms != 0u64 && addr >= vb && (addr - vb) < ms {
+                let off = addr - vb
+                HalAtm.store_32(base + OFF_FLEX_LAST_HINT, i)
+                if off < rd64(w + 16u64) { return (rd64(w + 8u64) + off, false) }
+                return (base + OFF_FLEX_BSS_ZERO, true)
+            }
+            i = i + 1u32
+        }
+    }
+    if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 {
+        let in_selfmap = addr >= 0xFFFFF68000000000u64 && addr < 0xFFFFF70000000000u64
+        let in_hal_va  = addr >= 0xFFFFF78040000000u64 && addr < 0xFFFFF78080000000u64
+        let in_boot_va = addr >= 0xFFFFF80100000000u64 && addr < 0xFFFFF80300000000u64
+        if in_selfmap || in_hal_va || in_boot_va {
+            let pva = addr & 0xFFFFFFFFFFFFF000u64
+            let poff = addr & 0xFFFu64
+            let dp_va = base + OFF_P0_DP_VA
+            let dp_pages = flex_p0_dp_pages_base()
+            let dp_cnt = rd32(base + OFF_P0_DP_CNT)
+            let j: u32 = 0u32
+            while j < dp_cnt {
+                if rd64(dp_va + j.to_u64() * 8u64) == pva {
+                    return (dp_pages + j.to_u64() * 4096u64 + poff, false)
+                }
+                j = j + 1u32
+            }
+            if dp_cnt < HAL_FLEX_P0_DP_MAX {
+                wr32(base + OFF_P0_DP_CNT, dp_cnt + 1u32)
+                wr64(dp_va + dp_cnt.to_u64() * 8u64, pva)
+                let pg = dp_pages + dp_cnt.to_u64() * 4096u64
+                let _ = HalMem.memset(pg, 0i32, 4096u64)
+                return (pg + poff, false)
+            }
+        }
+    }
+    (addr, false)
+}
+
+@overflow(wrap)
+priv fn flex_ld8(addr: u64) -> u8 needs { HalAtm, HalBss, HalMem, std.Unsafe } {
+    let (m, bz) = flex_translate_addr(addr)
+    if bz || m < 0x1000u64 { return 0u8 }
+    HalAtm.load_8(m)
+}
+
+@overflow(wrap)
+priv fn flex_ld16(addr: u64) -> u16 needs { HalAtm, HalBss, HalMem, std.Unsafe } {
+    let (m, bz) = flex_translate_addr(addr)
+    if bz || m < 0x1000u64 { return 0u16 }
+    HalAtm.load_16(m)
+}
+
+@overflow(wrap)
+priv fn flex_ld32(addr: u64) -> u32 needs { HalAtm, HalBss, HalMem, std.Unsafe } {
+    let (m, bz) = flex_translate_addr(addr)
+    if bz || m < 0x1000u64 { return 0u32 }
+    HalAtm.load_32(m)
+}
+
+@overflow(wrap)
+priv fn flex_ld64(addr: u64) -> u64 needs { HalAtm, HalBss, HalMem, std.Unsafe } {
+    let (m, bz) = flex_translate_addr(addr)
+    if bz || m < 0x1000u64 { return 0u64 }
+    HalAtm.load_64(m)
+}
+
+@overflow(wrap)
+priv fn flex_st64(addr: u64, val: u64) needs { HalAtm, HalBss, HalMem, std.Unsafe } {
+    let (m, bz) = flex_translate_addr(addr)
+    if bz || m < 0x1000u64 { return }
+    HalAtm.store_64(m, val)
+}
+
+@export("hal_flex_set_image_window")
+@overflow(wrap)
+pub fn hal_flex_set_image_window_exp(virt_base: u64, real_base: u64, size: u64) {
+    provide { HalBss, std.Unsafe } {
+        let base = hb()
+        let w = base + OFF_FLEX_WINDOWS
+        wr64(w + 0u64, virt_base); wr64(w + 8u64, real_base)
+        wr64(w + 16u64, size);     wr64(w + 24u64, size)
+        let cnt = rd32(base + OFF_FLEX_WIN_CNT)
+        if size != 0u64 && cnt == 0u32 { wr32(base + OFF_FLEX_WIN_CNT, 1u32) }
+        else if size == 0u64 && cnt == 1u32 { wr32(base + OFF_FLEX_WIN_CNT, 0u32) }
+    }
+}
+
+@export("hal_flex_data_buf_ptr")
+@overflow(wrap)
+pub fn hal_flex_data_buf_ptr_exp() -> u64 { provide { HalBss } { flex_data_ptr_internal() } }
+
+@export("hal_flex_data_buf_size")
+@overflow(wrap)
+pub fn hal_flex_data_buf_size_exp() -> u64 { provide { HalBss } { flex_data_size_internal() } }
+
+@export("hal_flex_data_window_count")
+@overflow(wrap)
+pub fn hal_flex_data_window_count_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd32(OFF_FLEX_WIN_CNT).to_u64() } }
+
+@export("hal_flex_rw_arena_used")
+@overflow(wrap)
+pub fn hal_flex_rw_arena_used_exp() -> u64 { provide { HalBss, std.Unsafe } { h_rd64(OFF_FLEX_RW_USED) } }
+
+@export("hal_flex_load_data_bundle")
+@overflow(wrap)
+pub fn hal_flex_load_data_bundle_exp(buf_ptr: u64, buf_len: u64) -> u64 {
+    if buf_ptr == 0u64 || buf_len < 8u64 { return 0u64 }
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        if rd32(buf_ptr) != 0x5444524Eu32 { return 0u64 } // "NRDT"
+        let count_raw = rd32(buf_ptr + 4u64)
+        let count = if count_raw > HAL_FLEX_MAX_WINDOWS { HAL_FLEX_MAX_WINDOWS } else { count_raw }
+        if 8u64 + count.to_u64() * 24u64 > buf_len { return 0u64 }
+
+        let base = hb()
+        let wins = base + OFF_FLEX_WINDOWS
+        let rw_base = flex_rw_ptr_internal()
+        let rw_cap = flex_rw_size_internal()
+        let loaded: u32 = 0u32
+        let rw_pos: u64 = 0u64
+        let i: u32 = 0u32
+        while i < count {
+            let e = buf_ptr + 8u64 + i.to_u64() * 24u64
+            let vbase = rd64(e)
+            let msz = rd32(e + 8u64)
+            let fsz_raw = rd32(e + 12u64)
+            let foff = rd32(e + 16u64)
+            let fsz = if fsz_raw > msz { msz } else { fsz_raw }
+            if vbase != 0u64 && msz != 0u32 && (foff.to_u64() + fsz.to_u64()) <= buf_len {
+                let rbase = buf_ptr + foff.to_u64()
+                let backed = fsz.to_u64()
+                if msz > fsz {
+                    let aligned = (rw_pos + 4095u64) & 0xFFFFFFFFFFFFF000u64
+                    if aligned + msz.to_u64() <= rw_cap {
+                        let dst = rw_base + aligned
+                        if fsz > 0u32 { let _ = HalMem.memcpy(dst, rbase, fsz.to_u64()) }
+                        let _ = HalMem.memset(dst + fsz.to_u64(), 0i32, (msz - fsz).to_u64())
+                        rbase = dst
+                        backed = msz.to_u64()
+                        rw_pos = aligned + msz.to_u64()
+                    }
+                }
+                let w = wins + loaded.to_u64() * 32u64
+                wr64(w + 0u64, vbase); wr64(w + 8u64, rbase)
+                wr64(w + 16u64, backed); wr64(w + 24u64, msz.to_u64())
+                loaded = loaded + 1u32
+            }
+            i = i + 1u32
+        }
+        wr64(base + OFF_FLEX_RW_USED, rw_pos)
+        wr32(base + OFF_FLEX_WIN_CNT, loaded)
+        HalAtm.fence()
+
+        // Idempotent winload-style PE32+ DIR64 relocation pass at canonical NT base.
+        let pe_base: u64 = 0xFFFFF80000000000u64
+        if flex_addr_is_mapped_internal(pe_base) != 0u64 && flex_ld16(pe_base) == 0x5A4Du16 {
+            let lfanew = flex_ld32(pe_base + 0x3Cu64)
+            if lfanew <= 0x800u32 && flex_ld32(pe_base + lfanew.to_u64()) == 0x00004550u32 {
+                let opt = pe_base + lfanew.to_u64() + 24u64
+                let magic = flex_ld16(opt)
+                let nrvas = flex_ld32(opt + 108u64)
+                if magic == 0x020Bu16 && nrvas > 5u32 {
+                    let orig_base = flex_ld64(opt + 24u64)
+                    let reloc_rva = flex_ld32(opt + 152u64)
+                    let reloc_sz = flex_ld32(opt + 156u64)
+                    if orig_base != pe_base && reloc_rva != 0u32 && reloc_sz >= 8u32 &&
+                        flex_addr_is_mapped_internal(pe_base + reloc_rva.to_u64()) != 0u64 {
+                        let delta = pe_base - orig_base
+                        let cur = pe_base + reloc_rva.to_u64()
+                        let end = cur + reloc_sz.to_u64()
+                        let applied: u64 = 0u64
+                        while cur + 8u64 <= end {
+                            let page_rva = flex_ld32(cur)
+                            let blk_sz = flex_ld32(cur + 4u64)
+                            if blk_sz < 8u32 || cur + blk_sz.to_u64() > end { break }
+                            let nent = (blk_sz - 8u32) / 2u32
+                            let ri: u32 = 0u32
+                            while ri < nent {
+                                let ent = flex_ld16(cur + 8u64 + ri.to_u64() * 2u64)
+                                if (ent >> 12u16) == 10u16 {
+                                    let tva = pe_base + page_rva.to_u64() + (ent & 0x0FFFu16).to_u64()
+                                    let (m, bz) = flex_translate_addr(tva)
+                                    if !bz && m != tva && m >= 0x1000u64 {
+                                        HalAtm.store_64(m, HalAtm.load_64(m) + delta)
+                                        applied = applied + 1u64
+                                    }
+                                }
+                                ri = ri + 1u32
+                            }
+                            cur = cur + blk_sz.to_u64()
+                        }
+                        flex_st64(opt + 24u64, pe_base)
+                        serial_write_cstr_ptr(c"NORTH: flex_rdata_relocs dir64 ".as_ptr().to_raw())
+                        serial_write_dec64_internal(applied)
+                        serial_write_cstr_ptr(c" ok\n".as_ptr().to_raw())
+                    }
+                }
+            }
+        }
+        loaded.to_u64()
+    }
+}
+
+@export("hal_flex_addr_is_mapped")
+@overflow(wrap)
+pub fn hal_flex_addr_is_mapped_exp(addr: u64) -> u64 {
+    provide { HalAtm, HalBss, std.Unsafe } { flex_addr_is_mapped_internal(addr) }
+}
+
+@export("hal_flex_push_window")
+@overflow(wrap)
+pub fn hal_flex_push_window_exp(virt_base: u64, real_base: u64, size: u64) -> u64 {
+    provide { HalAtm, HalBss, std.Unsafe } {
+        let base = hb()
+        let idx = rd32(base + OFF_FLEX_WIN_CNT)
+        if idx >= HAL_FLEX_MAX_WINDOWS || virt_base == 0u64 || real_base == 0u64 || size == 0u64 { return 0u64 }
+        let w = base + OFF_FLEX_WINDOWS + idx.to_u64() * 32u64
+        wr64(w + 0u64, virt_base); wr64(w + 8u64, real_base)
+        wr64(w + 16u64, size);     wr64(w + 24u64, size)
+        HalAtm.fence()
+        wr32(base + OFF_FLEX_WIN_CNT, idx + 1u32)
+        1u64
+    }
+}
+
+@export("hal_flex_pop_window")
+@overflow(wrap)
+pub fn hal_flex_pop_window_exp() {
+    provide { HalAtm, HalBss, std.Unsafe } {
+        let base = hb()
+        let cnt = rd32(base + OFF_FLEX_WIN_CNT)
+        if cnt > 0u32 { wr32(base + OFF_FLEX_WIN_CNT, cnt - 1u32); HalAtm.fence() }
+    }
+}
+
+// ---------- Flex Translated Loads & Stores (8 exports) ----------
+
+@export("hal_flex_load_u8")
+@overflow(wrap)
+pub fn hal_flex_load_u8_exp(addr: u64) -> u8 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } { flex_ld8(addr) }
+}
+
+@export("hal_flex_load_u16")
+@overflow(wrap)
+pub fn hal_flex_load_u16_exp(addr: u64) -> u16 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } { flex_ld16(addr) }
+}
+
+@export("hal_flex_load_u32")
+@overflow(wrap)
+pub fn hal_flex_load_u32_exp(addr: u64) -> u32 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } { flex_ld32(addr) }
+}
+
+@export("hal_flex_load_u64")
+@overflow(wrap)
+pub fn hal_flex_load_u64_exp(addr: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } { flex_ld64(addr) }
+}
+
+@export("hal_flex_store_u8")
+@overflow(wrap)
+pub fn hal_flex_store_u8_exp(addr: u64, val: u8) {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if !bz && m >= 0x1000u64 { HalAtm.store_8(m, val) }
+    }
+}
+
+@export("hal_flex_store_u16")
+@overflow(wrap)
+pub fn hal_flex_store_u16_exp(addr: u64, val: u16) {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if !bz && m >= 0x1000u64 { HalAtm.store_16(m, val) }
+    }
+}
+
+@export("hal_flex_store_u32")
+@overflow(wrap)
+pub fn hal_flex_store_u32_exp(addr: u64, val: u32) {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if !bz && m >= 0x1000u64 { HalAtm.store_32(m, val) }
+    }
+}
+
+@export("hal_flex_store_u64")
+@overflow(wrap)
+pub fn hal_flex_store_u64_exp(addr: u64, val: u64) {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } { flex_st64(addr, val) }
+}
+
+// ---------- Flex Translated SMP Atomics (19 exports) ----------
+
+@overflow(wrap)
+priv fn flex_rmw8(op: u32, m: u64, val: u8) -> u8 needs { HalAtm } {
+    loop {
+        let cur = HalAtm.load_8(m)
+        let next = if op == 0u32 { cur + val }
+            else if op == 1u32 { cur - val }
+            else if op == 2u32 { cur & val }
+            else if op == 3u32 { cur | val }
+            else if op == 4u32 { cur ^ val }
+            else { return 0u8 }
+        if HalAtm.cas_8(m, cur, next) == cur { return cur }
+    }
+}
+
+@overflow(wrap)
+priv fn flex_rmw16(op: u32, m: u64, val: u16) -> u16 needs { HalAtm } {
+    loop {
+        let cur = HalAtm.load_16(m)
+        let next = if op == 0u32 { cur + val }
+            else if op == 1u32 { cur - val }
+            else if op == 2u32 { cur & val }
+            else if op == 3u32 { cur | val }
+            else if op == 4u32 { cur ^ val }
+            else { return 0u16 }
+        if HalAtm.cas_16(m, cur, next) == cur { return cur }
+    }
+}
+
+@overflow(wrap)
+priv fn flex_bt_word_off(bit: u64, shift: u32) -> u64 {
+    let sbit = bit.to_i64()
+    if sbit >= 0i64 { bit >> shift } else { (0i64 - 1i64 - ((bit ^ 0xFFFFFFFFFFFFFFFFu64) >> shift).to_i64()).to_u64() }
+}
+
+@export("hal_flex_cmpxchg_u8")
+@overflow(wrap)
+pub fn hal_flex_cmpxchg_u8_exp(addr: u64, expected: u8, desired: u8) -> u8 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u8 }
+        HalAtm.cas_8(m, expected, desired)
+    }
+}
+
+@export("hal_flex_cmpxchg_u16")
+@overflow(wrap)
+pub fn hal_flex_cmpxchg_u16_exp(addr: u64, expected: u16, desired: u16) -> u16 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u16 }
+        HalAtm.cas_16(m, expected, desired)
+    }
+}
+
+@export("hal_flex_cmpxchg_u32")
+@overflow(wrap)
+pub fn hal_flex_cmpxchg_u32_exp(addr: u64, expected: u32, desired: u32) -> u32 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u32 }
+        HalAtm.cas_32(m, expected, desired)
+    }
+}
+
+@export("hal_flex_cmpxchg_u64")
+@overflow(wrap)
+pub fn hal_flex_cmpxchg_u64_exp(addr: u64, expected: u64, desired: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u64 }
+        HalAtm.cas_64(m, expected, desired)
+    }
+}
+
+@export("hal_flex_xadd_u8")
+@overflow(wrap)
+pub fn hal_flex_xadd_u8_exp(addr: u64, val: u8) -> u8 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u8 }
+        flex_rmw8(0u32, m, val)
+    }
+}
+
+@export("hal_flex_xadd_u16")
+@overflow(wrap)
+pub fn hal_flex_xadd_u16_exp(addr: u64, val: u16) -> u16 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u16 }
+        flex_rmw16(0u32, m, val)
+    }
+}
+
+@export("hal_flex_xadd_u32")
+@overflow(wrap)
+pub fn hal_flex_xadd_u32_exp(addr: u64, val: u32) -> u32 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u32 }
+        HalAtm.add_32(m, val)
+    }
+}
+
+@export("hal_flex_xadd_u64")
+@overflow(wrap)
+pub fn hal_flex_xadd_u64_exp(addr: u64, val: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u64 }
+        HalAtm.add_64(m, val)
+    }
+}
+
+@export("hal_flex_xchg_u8")
+@overflow(wrap)
+pub fn hal_flex_xchg_u8_exp(addr: u64, val: u8) -> u8 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u8 }
+        HalAtm.xchg_8(m, val)
+    }
+}
+
+@export("hal_flex_xchg_u16")
+@overflow(wrap)
+pub fn hal_flex_xchg_u16_exp(addr: u64, val: u16) -> u16 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u16 }
+        HalAtm.xchg_16(m, val)
+    }
+}
+
+@export("hal_flex_xchg_u32")
+@overflow(wrap)
+pub fn hal_flex_xchg_u32_exp(addr: u64, val: u32) -> u32 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u32 }
+        HalAtm.xchg_32(m, val)
+    }
+}
+
+@export("hal_flex_xchg_u64")
+@overflow(wrap)
+pub fn hal_flex_xchg_u64_exp(addr: u64, val: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u64 }
+        HalAtm.xchg_64(m, val)
+    }
+}
+
+@export("hal_flex_lock_rmw_u8")
+@overflow(wrap)
+pub fn hal_flex_lock_rmw_u8_exp(op: u32, addr: u64, val: u8) -> u8 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u8 }
+        flex_rmw8(op, m, val)
+    }
+}
+
+@export("hal_flex_lock_rmw_u16")
+@overflow(wrap)
+pub fn hal_flex_lock_rmw_u16_exp(op: u32, addr: u64, val: u16) -> u16 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u16 }
+        flex_rmw16(op, m, val)
+    }
+}
+
+@export("hal_flex_lock_rmw_u32")
+@overflow(wrap)
+pub fn hal_flex_lock_rmw_u32_exp(op: u32, addr: u64, val: u32) -> u32 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u32 }
+        if op == 0u32 { HalAtm.add_32(m, val) }
+        else if op == 1u32 { HalAtm.sub_32(m, val) }
+        else if op == 2u32 { HalAtm.and_32(m, val) }
+        else if op == 3u32 { HalAtm.or_32(m, val) }
+        else if op == 4u32 { HalAtm.xor_32(m, val) }
+        else { 0u32 }
+    }
+}
+
+@export("hal_flex_lock_rmw_u64")
+@overflow(wrap)
+pub fn hal_flex_lock_rmw_u64_exp(op: u32, addr: u64, val: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u64 }
+        if op == 0u32 { HalAtm.add_64(m, val) }
+        else if op == 1u32 { HalAtm.sub_64(m, val) }
+        else if op == 2u32 { HalAtm.and_64(m, val) }
+        else if op == 3u32 { HalAtm.or_64(m, val) }
+        else if op == 4u32 { HalAtm.xor_64(m, val) }
+        else { 0u64 }
+    }
+}
+
+@export("hal_flex_lock_bt_u16")
+@overflow(wrap)
+pub fn hal_flex_lock_bt_u16_exp(op: u32, addr: u64, bit: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u64 }
+        let tgt = m + (flex_bt_word_off(bit, 4u32) << 1u32)
+        if tgt < 0x1000u64 { return 0u64 }
+        let mask: u16 = 1u16 << (bit & 15u64).to_u16()
+        let old = if op == 0u32 { flex_rmw16(3u32, tgt, mask) }
+            else if op == 1u32 { flex_rmw16(2u32, tgt, mask ^ 0xFFFFu16) }
+            else if op == 2u32 { flex_rmw16(4u32, tgt, mask) }
+            else { return 0u64 }
+        if (old & mask) != 0u16 { 1u64 } else { 0u64 }
+    }
+}
+
+@export("hal_flex_lock_bt_u32")
+@overflow(wrap)
+pub fn hal_flex_lock_bt_u32_exp(op: u32, addr: u64, bit: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u64 }
+        let tgt = m + (flex_bt_word_off(bit, 5u32) << 2u32)
+        if tgt < 0x1000u64 { return 0u64 }
+        let mask: u32 = 1u32 << (bit & 31u64).to_u32()
+        let old = if op == 0u32 { HalAtm.or_32(tgt, mask) }
+            else if op == 1u32 { HalAtm.and_32(tgt, mask ^ 0xFFFFFFFFu32) }
+            else if op == 2u32 { HalAtm.xor_32(tgt, mask) }
+            else { return 0u64 }
+        if (old & mask) != 0u32 { 1u64 } else { 0u64 }
+    }
+}
+
+@export("hal_flex_lock_bt_u64")
+@overflow(wrap)
+pub fn hal_flex_lock_bt_u64_exp(op: u32, addr: u64, bit: u64) -> u64 {
+    provide { HalAtm, HalBss, HalMem, std.Unsafe } {
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 { return 0u64 }
+        let tgt = m + (flex_bt_word_off(bit, 6u32) << 3u32)
+        if tgt < 0x1000u64 { return 0u64 }
+        let mask: u64 = 1u64 << (bit & 63u64).to_u32()
+        let old = if op == 0u32 { HalAtm.or_64(tgt, mask) }
+            else if op == 1u32 { HalAtm.and_64(tgt, mask ^ 0xFFFFFFFFFFFFFFFFu64) }
+            else if op == 2u32 { HalAtm.xor_64(tgt, mask) }
+            else { return 0u64 }
+        if (old & mask) != 0u64 { 1u64 } else { 0u64 }
+    }
+}
+
+@export("hal_flex_mfence")
+pub fn hal_flex_mfence_exp() { provide { HalAtm } { HalAtm.fence() } }
+
+@overflow(wrap)
+priv fn flex_apic_slot() -> u32 needs { HalAsm } {
+    (HalAsm.cpuid_reg(1u32, 0u32, 1u32) >> 24u32) & (HAL_FLEX_MAX_CPU_SLOTS - 1u32)
+}
+
+@export("hal_flex_cmpxchg16b")
+@overflow(wrap)
+pub fn hal_flex_cmpxchg16b_exp(addr: u64, exp_lo: u64, exp_hi: u64, des_lo: u64, des_hi: u64) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        let slot = flex_apic_slot()
+        let out_slot = hb() + OFF_FLEX_C16B_SLOTS + slot.to_u64() * 64u64
+        let (m, bz) = flex_translate_addr(addr)
+        if bz || m < 0x1000u64 || (m & 15u64) != 0u64 {
+            wr64(out_slot, 0u64); wr64(out_slot + 8u64, 0u64)
+            return 0u64
+        }
+        HalAsm.cmpxchg16b(m, exp_lo, exp_hi, des_lo, des_hi, out_slot)
+    }
+}
+
+@export("hal_flex_cmpxchg16b_old_lo")
+@overflow(wrap)
+pub fn hal_flex_cmpxchg16b_old_lo_exp() -> u64 {
+    provide { HalAsm, HalBss, std.Unsafe } {
+        let slot = flex_apic_slot()
+        rd64(hb() + OFF_FLEX_C16B_SLOTS + slot.to_u64() * 64u64)
+    }
+}
+
+@export("hal_flex_cmpxchg16b_old_hi")
+@overflow(wrap)
+pub fn hal_flex_cmpxchg16b_old_hi_exp() -> u64 {
+    provide { HalAsm, HalBss, std.Unsafe } {
+        let slot = flex_apic_slot()
+        rd64(hb() + OFF_FLEX_C16B_SLOTS + slot.to_u64() * 64u64 + 8u64)
+    }
+}
+
+@overflow(wrap)
+priv fn flex_cpuid_reg_internal(leaf: u32, subleaf: u32, reg: u32) -> u32 needs { HalAsm, HalAtm, HalBss } {
+    if reg > 3u32 { return 0u32 }
+    let v = HalAsm.cpuid_reg(leaf, subleaf, reg)
+    if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 {
+        if leaf == 1u32 && reg == 2u32 {
+            v = v | (1u32 << 13u32) | (1u32 << 19u32) | (1u32 << 20u32) | (1u32 << 23u32)
+        } else if leaf == 1u32 && reg == 3u32 {
+            v = v | 0x0789F3FDu32
+        } else if leaf == 0x80000001u32 && reg == 2u32 {
+            v = v | 1u32 | (1u32 << 8u32)
+        } else if leaf == 0x80000001u32 && reg == 3u32 {
+            v = v | (1u32 << 11u32) | (1u32 << 20u32) | (1u32 << 29u32)
+        }
+    }
+    v
+}
+
+@export("hal_flex_cpuid_reg")
+@overflow(wrap)
+pub fn hal_flex_cpuid_reg_exp(leaf: u32, subleaf: u32, reg: u32) -> u32 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } { flex_cpuid_reg_internal(leaf, subleaf, reg) }
+}
+
+@export("hal_flex_in")
+@overflow(wrap)
+pub fn hal_flex_in_exp(port: u16, width: u8) -> u32 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let base = hb()
+        if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 {
+            if port == 0x0408u16 {
+                let pm = rd32(base + OFF_P0_PM_TIMER) + 358u32
+                wr32(base + OFF_P0_PM_TIMER, pm)
+                return pm & 0x00FFFFFFu32
+            }
+            return 0u32
+        }
+        if width == 1u8 { HalAsm.inb(port).to_u32() }
+        else if width == 2u8 { HalAsm.inw(port).to_u32() }
+        else if width == 4u8 { HalAsm.inl(port) }
+        else { 0u32 }
+    }
+}
+
+@export("hal_flex_out")
+@overflow(wrap)
+pub fn hal_flex_out_exp(port: u16, val: u32, width: u8) {
+    provide { HalAsm, HalAtm, HalBss } {
+        if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 { return }
+        if width == 1u8 { HalAsm.outb(port, val.to_u8()) }
+        else if width == 2u8 { HalAsm.outw(port, val.to_u16()) }
+        else if width == 4u8 { HalAsm.outl(port, val) }
+    }
+}
+
+@export("hal_flex_lgdt")
+@overflow(wrap)
+pub fn hal_flex_lgdt_exp(addr: u64) {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 { return }
+        let (m, bz) = flex_translate_addr(addr)
+        if !bz && m >= 0x1000u64 { HalAsm.lgdt_raw(m) }
+    }
+}
+
+@export("hal_flex_lidt")
+@overflow(wrap)
+pub fn hal_flex_lidt_exp(addr: u64) {
+    provide { HalAsm, HalAtm, HalBss, HalMem, std.Unsafe } {
+        if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 { return }
+        let (m, bz) = flex_translate_addr(addr)
+        if !bz && m >= 0x1000u64 { HalAsm.lidt(m) }
+    }
+}
+
+@export("hal_flex_invlpg")
+@overflow(wrap)
+pub fn hal_flex_invlpg_exp(addr: u64) {
+    provide { HalAsm, HalAtm, HalBss } {
+        if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 || addr < 0x1000u64 { return }
+        HalAsm.invlpg(addr)
+    }
+}
+
+@export("hal_flex_swapgs")
+@overflow(wrap)
+pub fn hal_flex_swapgs_exp() {
+    provide { HalAsm, HalAtm, HalBss } {
+        if HalAtm.load_64(hb() + OFF_P0_SANDBOX) != 0u64 { return }
+        HalAsm.swapgs()
+    }
+}
+
+@export("hal_flex_xgetbv")
+@overflow(wrap)
+pub fn hal_flex_xgetbv_exp(idx: u32) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        if (read_cr4_internal() & (1u64 << 18u32)) == 0u64 { return 0u64 }
+        HalAsm.xgetbv(idx)
+    }
+}
+
+@export("hal_flex_rdrand")
+@overflow(wrap)
+pub fn hal_flex_rdrand_exp() -> u64 {
+    provide { HalAsm, HalBss, std.Unsafe } {
+        let slot = flex_apic_slot()
+        let out_ptr = hb() + OFF_FLEX_C16B_SLOTS + slot.to_u64() * 64u64 + 16u64
+        if (HalAsm.cpuid_reg(1u32, 0u32, 2u32) & (1u32 << 30u32)) != 0u32 {
+            let retry: u32 = 0u32
+            while retry < 10u32 {
+                if HalAsm.rdrand(out_ptr) != 0u64 {
+                    return rd64(out_ptr)
+                }
+                retry = retry + 1u32
+            }
+        }
+        let z = HalAsm.rdtsc() + 0x9E3779B97F4A7C15u64
+        z = (z ^ (z >> 30u32)) * 0xBF58476D1CE4E5B9u64
+        z = (z ^ (z >> 27u32)) * 0x94D049BB133111EBu64
+        z ^ (z >> 31u32)
+    }
+}
+
+@export("hal_flex_trap")
+@overflow(wrap)
+pub fn hal_flex_trap_exp(kind: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        let base = hb()
+        let cnt = HalAtm.add_64(base + OFF_FLEX_TRAP_CNT, 1u64) + 1u64
+        HalAtm.store_64(base + OFF_FLEX_LAST_TRAP, kind)
+        serial_write_cstr_ptr(c"NORTH: flex_trap kind 0x".as_ptr().to_raw())
+        serial_write_hex64_internal(kind)
+        serial_write_cstr_ptr(c" count ".as_ptr().to_raw())
+        serial_write_dec64_internal(cnt)
+        serial_write_cstr_ptr(c"\n".as_ptr().to_raw())
+    }
+}
+
+@export("hal_flex_get_trap_count")
+@overflow(wrap)
+pub fn hal_flex_get_trap_count_exp() -> u64 {
+    provide { HalAtm, HalBss } { HalAtm.load_64(hb() + OFF_FLEX_TRAP_CNT) }
+}
+
+@export("hal_flex_get_last_trap_kind")
+@overflow(wrap)
+pub fn hal_flex_get_last_trap_kind_exp() -> u64 {
+    provide { HalAtm, HalBss } { HalAtm.load_64(hb() + OFF_FLEX_LAST_TRAP) }
+}
+
+@export("hal_flex_kstack_enter")
+@overflow(wrap)
+pub fn hal_flex_kstack_enter_exp() -> u64 {
+    provide { HalAtm, HalBss } {
+        let pool = HalBss.flex_kstack_ptr()
+        if pool == 0u64 { return ring3_kstack_top_internal() }
+        let mask_addr = hb() + OFF_FLEX_KSTACK_MASK
+        let slot: u32 = HAL_FLEX_KSTACK_SLOTS - 1u32
+        let cur = HalAtm.load_32(mask_addr)
+        loop {
+            let free_bits = cur ^ 0xFFFFFFFFu32
+            if free_bits == 0u32 { break }
+            let cand = ctz32(free_bits)
+            let next = cur | (1u32 << cand)
+            let got = HalAtm.cas_32(mask_addr, cur, next)
+            if got == cur { slot = cand; break }
+            cur = got
+        }
+        let top = pool + (slot + 1u32).to_u64() * HAL_FLEX_KSTACK_STRIDE - HAL_FLEX_KSTACK_HEADROOM
+        top & 0xFFFFFFFFFFFFFFF0u64
+    }
+}
+
+@export("hal_flex_kstack_leave")
+@overflow(wrap)
+pub fn hal_flex_kstack_leave_exp(sp: u64) {
+    provide { HalAtm, HalBss } {
+        let pool = HalBss.flex_kstack_ptr()
+        if pool == 0u64 { return }
+        let total = HAL_FLEX_KSTACK_SLOTS.to_u64() * HAL_FLEX_KSTACK_STRIDE
+        if sp >= pool && sp < (pool + total) {
+            let slot = ((sp - pool) / HAL_FLEX_KSTACK_STRIDE).to_u32()
+            if slot < HAL_FLEX_KSTACK_SLOTS {
+                let _ = HalAtm.and_32(hb() + OFF_FLEX_KSTACK_MASK, (1u32 << slot) ^ 0xFFFFFFFFu32)
+            }
+        }
+    }
+}
+
+@export("hal_flex_kstack_mask_snapshot")
+@overflow(wrap)
+pub fn hal_flex_kstack_mask_snapshot_exp() -> u32 {
+    provide { HalAtm, HalBss } { HalAtm.load_32(hb() + OFF_FLEX_KSTACK_MASK) }
+}
+
+@export("nb_hal_p0_read_cr_idx")
+@overflow(wrap)
+pub fn nb_hal_p0_read_cr_idx_exp(idx: u32) -> u64 {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        if idx == 0u32 { read_cr0_internal() }
+        else if idx == 2u32 {
+            let base = hb()
+            if HalAtm.load_64(base + OFF_P0_SANDBOX) != 0u64 { rd64(base + OFF_P0_CR2) } else { HalAsm.read_cr2() }
+        }
+        else if idx == 3u32 { read_cr3_internal() }
+        else if idx == 4u32 { read_cr4_internal() }
+        else if idx == 8u32 { read_cr8_internal() }
+        else { 0u64 }
+    }
+}
+
+@export("nb_hal_p0_write_cr_idx")
+@overflow(wrap)
+pub fn nb_hal_p0_write_cr_idx_exp(idx: u32, val: u64) {
+    provide { HalAsm, HalAtm, HalBss, std.Unsafe } {
+        if idx == 0u32 { write_cr0_internal(val) }
+        else if idx == 3u32 { write_cr3_internal(val) }
+        else if idx == 4u32 { write_cr4_internal(val) }
+        else if idx == 8u32 { write_cr8_internal(val) }
+    }
+}
+
+@export("hal_flex_phase0_get_native_hooks")
+@overflow(wrap)
+pub fn hal_flex_phase0_get_native_hooks_exp(hooks_out: u64) {
+    if hooks_out == 0u64 { return }
+    provide { HalAsm, std.Unsafe } {
+        wr64(hooks_out + 0u64,  HalAsm.sym_addr(HSYM_P0_RDMSR))
+        wr64(hooks_out + 8u64,  HalAsm.sym_addr(HSYM_P0_WRMSR))
+        wr64(hooks_out + 16u64, HalAsm.sym_addr(HSYM_P0_READ_CR))
+        wr64(hooks_out + 24u64, HalAsm.sym_addr(HSYM_P0_WRITE_CR))
+        wr64(hooks_out + 32u64, HalAsm.sym_addr(HSYM_P0_CPUID_REG))
+        wr64(hooks_out + 40u64, HalAsm.sym_addr(HSYM_P0_CLI))
+        wr64(hooks_out + 48u64, HalAsm.sym_addr(HSYM_P0_STI))
+        wr64(hooks_out + 56u64, HalAsm.sym_addr(HSYM_P0_PORT_IN))
+        wr64(hooks_out + 64u64, HalAsm.sym_addr(HSYM_P0_PORT_OUT))
+        wr64(hooks_out + 72u64, HalAsm.sym_addr(HSYM_P0_LGDT))
+        wr64(hooks_out + 80u64, HalAsm.sym_addr(HSYM_P0_LIDT))
+        wr64(hooks_out + 88u64, HalAsm.sym_addr(HSYM_P0_INVLPG))
+        wr64(hooks_out + 96u64, HalAsm.sym_addr(HSYM_P0_SWAPGS))
+    }
+}
