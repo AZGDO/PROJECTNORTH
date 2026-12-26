@@ -19,6 +19,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import build_blood_efi as bbe
 import build_flex_kernel as bfk
 import flex_pe_link as fpl
+import north_blood_gen as nbg
 import north_toolchain as nt
 import win11_parallel_probe as wpp
 
@@ -427,6 +428,91 @@ class TestLinkerSize(unittest.TestCase):
             fpl.validate_dropin_pe(out_compact, info_c, base_ntoskrnl=REAL_NTOSKRNL)
             self.assertTrue(info_c["bthnk_packed_in_btext_gap"])
             self.assertLess(info_c["size_of_image"], info_u["size_of_image"])
+
+    def test_north_blood_gen_chd_matches_346ad0c_and_roundtrips(self) -> None:
+        ref = subprocess.run(
+            ["git", "show", "346ad0c:blood/rt/gen_export_index.h"],
+            cwd=SCRIPTS_DIR.parent,
+            capture_output=True,
+            text=True,
+        )
+        if ref.returncode != 0:
+            self.skipTest("reference commit 346ad0c unavailable")
+        import re
+        pool_m = re.search(r"static const char g_north_export_names\[\d+\] =\n(.*?);", ref.stdout, re.S)
+        idx_m = re.search(r"static const NorthExportEntry g_north_export_index\[\d+\] = \{(.*?)\};", ref.stdout, re.S)
+        self.assertIsNotNone(pool_m)
+        self.assertIsNotNone(idx_m)
+        assert pool_m is not None and idx_m is not None
+        pool_bytes = "".join(re.findall(r'"([^"]*)"', pool_m.group(1))).replace("\\0", "\0").encode("ascii")
+        sub_by_name = dict(nbg.SUBSYSTEMS)
+        records: list[tuple[str, int, str, int, int]] = []
+        for off_s, sid_s, sub_s, th_s in re.findall(
+            r"\{\s*(\d+)u,\s*(NORTH_SYSCALL_NONE|0x[0-9a-fA-F]+u),\s*NORTH_SUBSYS_([A-Z]+),\s*(\d+)u\s*\}",
+            idx_m.group(1),
+        ):
+            off = int(off_s)
+            end = pool_bytes.index(b"\0", off)
+            nm = pool_bytes[off:end].decode("ascii")
+            sid = 0xFFFF if sid_s == "NORTH_SYSCALL_NONE" else int(sid_s[:-1], 16)
+            th = int(th_s)
+            self.assertIn(sub_s, sub_by_name)
+            records.append((nm, sid, sub_s, th & 0x7F, (th >> 7) & 1))
+        self.assertEqual(len(records), 3361)
+
+        counts = {
+            "total": len(records),
+            "hal_forwarded": sum(r[4] for r in records),
+            "dupes": 0,
+            "compiled_c_thunk": sum(1 for r in records if r[3] == 3),
+            "blood_hand_written": sum(1 for r in records if r[3] == 2),
+            "zw_syscall_bridge": sum(1 for r in records if r[3] == 1),
+            "pending_body": sum(1 for r in records if r[3] == 0),
+            "any_implemented": sum(1 for r in records if r[3] != 0),
+            "coverage_pct": 100.0 * sum(1 for r in records if r[3] != 0) / len(records),
+        }
+        hdr1 = nbg.generate_c_header(records, counts)
+        hdr2 = nbg.generate_c_header(records, counts)
+        self.assertEqual(hdr1, hdr2)
+        self.assertIn("_Static_assert(sizeof(NorthExportEntry) == 8u", hdr1)
+        self.assertIn("g_north_export_names[78158]", hdr1)
+        self.assertIn("g_north_export_disp[1024]", hdr1)
+        self.assertIn("g_north_export_hash[4096]", hdr1)
+
+        # Verify bit-exact parity of generated tables against 346ad0c snapshot!
+        def _extract_array_nums(txt: str, name: str) -> list[int]:
+            m = re.search(rf"static const \w+ {name}\[\d+\] = \{{(.*?)\}};", txt, re.S)
+            assert m is not None
+            return [int(t[:-1], 0) for t in re.findall(r"(?:0x[0-9a-fA-F]+|\d+)u", m.group(1))]
+
+        self.assertEqual(_extract_array_nums(hdr1, "g_north_export_disp"), _extract_array_nums(ref.stdout, "g_north_export_disp"))
+        self.assertEqual(_extract_array_nums(hdr1, "g_north_export_hash"), _extract_array_nums(ref.stdout, "g_north_export_hash"))
+
+        # Compile & execute with host clang to prove 3,361/3,361 hits + edge misses + 0 warnings.
+        clang = nt.find_clang()
+        if clang:
+            with tempfile.TemporaryDirectory() as td:
+                td_p = pathlib.Path(td)
+                hdr_p = td_p / "gen_export_index.h"
+                hdr_p.write_text(hdr1, encoding="utf-8")
+                c_p = td_p / "chk.c"
+                c_p.write_text(
+                    '#include <stdio.h>\n#include "gen_export_index.h"\n'
+                    'int main(void) {\n'
+                    '  if (north_find_export(NULL) != -1) return 1;\n'
+                    '  if (north_find_export("") != -1) return 2;\n'
+                    '  if (north_find_export("NoSuchNtExportXYZ") != -1) return 3;\n'
+                    '  if (north_find_export("alpcCreateSecurityContext") != -1) return 4;\n'
+                    '  for (int i = 0; i < (int)NORTH_EXPORT_COUNT; i++) {\n'
+                    '    const char *nm = north_export_name(i);\n'
+                    '    if (north_find_export(nm) != i) { fprintf(stderr, "FAIL %d %s\\n", i, nm); return 5; }\n'
+                    '  }\n'
+                    '  return 0;\n}\n',
+                    encoding="utf-8",
+                )
+                exe_p = td_p / "chk"
+                subprocess.run([str(clang), "-O2", "-Wall", "-Wextra", "-Werror", f"-I{td_p}", str(c_p), "-o", str(exe_p)], check=True)
+                subprocess.run([str(exe_p)], check=True)
 
     def test_cli_help_compatibility(self) -> None:
         checks = {
