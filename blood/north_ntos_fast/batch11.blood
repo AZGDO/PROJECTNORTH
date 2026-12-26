@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-11 WDK leaf exports (zero global RVAs):
+//   - Process/Thread/Job/Device opaque accessors (Win11 26H2 10.0.26100.9457):
+//     PsGetJobLock, PsGetJobUIRestrictionsClass, PsGetProcessProtection,
+//     PsGetProcessActiveThreadCount, PsGetProcessPriorityClass,
+//     PsSetProcessPriorityClass, PsGetProcessExitStatus, PsGetThreadWin32Thread,
+//     PsGetProcessPeb, PsGetProcessServerSilo, PsGetProcessImageFileName,
+//     PsGetProcessCreateTimeQuadPart, PsGetProcessInheritedFromUniqueProcessId,
+//     PsGetThreadTeb, PsGetProcessWin32Process, PsGetThreadProcessId,
+//     PsGetProcessWin32WindowStation, PsSetProcessWindowStation, PsGetProcessJob,
+//     PsGetProcessSectionBaseAddress, PsGetProcessSequenceNumber,
+//     PsGetProcessDebugPort, PsGetThreadCreateTime, PsGetProcessDxgProcess,
+//     PsSetProcessDxgProcess, PsGetProcessMachine, PsGetProcessSecurityPort,
+//     PsIsThreadTerminating, IoIsSystemThread (PsIsSystemThread),
+//     IoGetDeviceToVerify, IoSetDeviceToVerify
+//   - Atomic power-idle counters: PoSetDeviceBusyEx, PoEndDeviceBusy, PoStartDeviceBusy
+//   - Thread hetero policy stubs (26100.9457): KeQueryHeteroCpuPolicyThread,
+//     KeSetHeteroCpuPolicyThread
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts; opaque field
+//  offsets and hetero-policy stub values apply to Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const EJOB_LOCK_OFFSET: u64 = 0x38u64
+pub const EJOB_UI_RESTRICTIONS_OFFSET: u64 = 0x220u64
+
+pub const EPROCESS_CREATE_TIME_OFFSET: u64 = 0x1F8u64
+pub const EPROCESS_WIN32_PROCESS_OFFSET: u64 = 0x298u64
+pub const EPROCESS_JOB_OFFSET: u64 = 0x2A0u64
+pub const EPROCESS_SECTION_BASE_OFFSET: u64 = 0x2B0u64
+pub const EPROCESS_WINDOW_STATION_OFFSET: u64 = 0x2C8u64
+pub const EPROCESS_INHERITED_PID_OFFSET: u64 = 0x2D0u64
+pub const EPROCESS_PEB_OFFSET: u64 = 0x2E0u64
+pub const EPROCESS_DEBUG_PORT_OFFSET: u64 = 0x308u64
+pub const EPROCESS_IMAGE_FILE_NAME_OFFSET: u64 = 0x338u64
+pub const EPROCESS_PRIORITY_CLASS_OFFSET: u64 = 0x347u64
+pub const EPROCESS_SECURITY_PORT_OFFSET: u64 = 0x348u64
+pub const EPROCESS_ACTIVE_THREADS_OFFSET: u64 = 0x380u64
+pub const EPROCESS_EXIT_STATUS_OFFSET: u64 = 0x554u64
+pub const EPROCESS_SERVER_SILO_OFFSET: u64 = 0x5F0u64
+pub const EPROCESS_PROTECTION_OFFSET: u64 = 0x5FAu64
+pub const EPROCESS_SEQUENCE_NUMBER_OFFSET: u64 = 0x678u64
+pub const EPROCESS_DXG_PROCESS_OFFSET: u64 = 0x6E0u64
+pub const EPROCESS_MACHINE_OFFSET: u64 = 0x6ECu64
+
+pub const ETHREAD_MISC_FLAGS_OFFSET: u64 = 0x74u64
+pub const ETHREAD_MISC_SYSTEM_THREAD_BIT: u32 = 10u32
+pub const ETHREAD_TEB_OFFSET: u64 = 0xF0u64
+pub const ETHREAD_WIN32_THREAD_OFFSET: u64 = 0x1C8u64
+pub const ETHREAD_CREATE_TIME_OFFSET: u64 = 0x4C0u64
+pub const ETHREAD_CLIENT_UNIQUE_PROCESS_OFFSET: u64 = 0x508u64
+pub const ETHREAD_DEVICE_TO_VERIFY_OFFSET: u64 = 0x558u64
+pub const ETHREAD_CROSS_THREAD_FLAGS_OFFSET: u64 = 0x5A0u64
+
+pub const PO_IDLE_BUSY_COUNT_OFFSET: u64 = 0x04u64
+pub const PO_IDLE_ACTIVE_COUNT_OFFSET: u64 = 0x08u64
+
+@export("nb_fast_PsGetJobLock")
+@overflow(wrap)
+pub fn nb_fast_ps_get_job_lock(job: u64) -> u64 {
+    job + EJOB_LOCK_OFFSET
+}
+
+@export("nb_fast_PsGetJobUIRestrictionsClass")
+@overflow(wrap)
+pub fn nb_fast_ps_get_job_ui_restrictions_class(job: u64) -> u32 needs { Hal } {
+    Hal.raw_load_u32(job + EJOB_UI_RESTRICTIONS_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessProtection")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_protection(process: u64) -> u8 needs { Hal } {
+    Hal.raw_load_u8(process + EPROCESS_PROTECTION_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessActiveThreadCount")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_active_thread_count(process: u64) -> u32 needs { Hal } {
+    Hal.raw_load_u32(process + EPROCESS_ACTIVE_THREADS_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessPriorityClass")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_priority_class(process: u64) -> u8 needs { Hal } {
+    Hal.raw_load_u8(process + EPROCESS_PRIORITY_CLASS_OFFSET)
+}
+
+@export("nb_fast_PsSetProcessPriorityClass")
+@overflow(wrap)
+pub fn nb_fast_ps_set_process_priority_class(process: u64, priority_class: u8) needs { Hal } {
+    Hal.raw_store_u8(process + EPROCESS_PRIORITY_CLASS_OFFSET, priority_class)
+}
+
+@export("nb_fast_PsGetProcessExitStatus")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_exit_status(process: u64) -> u32 needs { Hal } {
+    Hal.raw_load_u32(process + EPROCESS_EXIT_STATUS_OFFSET)
+}
+
+@export("nb_fast_PsGetThreadWin32Thread")
+@overflow(wrap)
+pub fn nb_fast_ps_get_thread_win32_thread(thread: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(thread + ETHREAD_WIN32_THREAD_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessPeb")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_peb(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_PEB_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessServerSilo")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_server_silo(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_SERVER_SILO_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessImageFileName")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_image_file_name(process: u64) -> u64 {
+    process + EPROCESS_IMAGE_FILE_NAME_OFFSET
+}
+
+@export("nb_fast_PsGetProcessCreateTimeQuadPart")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_create_time_quad_part(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_CREATE_TIME_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessInheritedFromUniqueProcessId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_inherited_from_unique_pid(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_INHERITED_PID_OFFSET)
+}
+
+@export("nb_fast_PsGetThreadTeb")
+@overflow(wrap)
+pub fn nb_fast_ps_get_thread_teb(thread: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(thread + ETHREAD_TEB_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessWin32Process")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_win32_process(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_WIN32_PROCESS_OFFSET)
+}
+
+@export("nb_fast_PsGetThreadProcessId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_thread_process_id(thread: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(thread + ETHREAD_CLIENT_UNIQUE_PROCESS_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessWin32WindowStation")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_win32_window_station(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_WINDOW_STATION_OFFSET)
+}
+
+@export("nb_fast_PsSetProcessWindowStation")
+@overflow(wrap)
+pub fn nb_fast_ps_set_process_window_station(process: u64, window_station: u64) needs { Hal } {
+    Hal.raw_store_u64(process + EPROCESS_WINDOW_STATION_OFFSET, window_station)
+}
+
+@export("nb_fast_PsGetProcessJob")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_job(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_JOB_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessSectionBaseAddress")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_section_base_address(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_SECTION_BASE_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessSequenceNumber")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_sequence_number(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_SEQUENCE_NUMBER_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessDebugPort")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_debug_port(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_DEBUG_PORT_OFFSET)
+}
+
+@export("nb_fast_IoGetDeviceToVerify")
+@overflow(wrap)
+pub fn nb_fast_io_get_device_to_verify(thread: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(thread + ETHREAD_DEVICE_TO_VERIFY_OFFSET)
+}
+
+@export("nb_fast_IoSetDeviceToVerify")
+@overflow(wrap)
+pub fn nb_fast_io_set_device_to_verify(thread: u64, device_object: u64) needs { Hal } {
+    Hal.raw_store_u64(thread + ETHREAD_DEVICE_TO_VERIFY_OFFSET, device_object)
+}
+
+@export("nb_fast_PsGetThreadCreateTime")
+@overflow(wrap)
+pub fn nb_fast_ps_get_thread_create_time(thread: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(thread + ETHREAD_CREATE_TIME_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessDxgProcess")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_dxg_process(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_DXG_PROCESS_OFFSET)
+}
+
+@export("nb_fast_PsSetProcessDxgProcess")
+@overflow(wrap)
+pub fn nb_fast_ps_set_process_dxg_process(process: u64, dxg_process: u64) needs { Hal } {
+    Hal.raw_store_u64(process + EPROCESS_DXG_PROCESS_OFFSET, dxg_process)
+}
+
+@export("nb_fast_PsGetProcessMachine")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_machine(process: u64) -> u16 needs { Hal } {
+    Hal.raw_load_u16(process + EPROCESS_MACHINE_OFFSET)
+}
+
+@export("nb_fast_PsGetProcessSecurityPort")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_security_port(process: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(process + EPROCESS_SECURITY_PORT_OFFSET)
+}
+
+@export("nb_fast_PsIsThreadTerminating")
+@overflow(wrap)
+pub fn nb_fast_ps_is_thread_terminating(thread: u64) -> u8 needs { Hal } {
+    (Hal.raw_load_u32(thread + ETHREAD_CROSS_THREAD_FLAGS_OFFSET) & 1u32).to_u8()
+}
+
+@export("nb_fast_IoIsSystemThread")
+@overflow(wrap)
+pub fn nb_fast_io_is_system_thread(thread: u64) -> u8 needs { Hal } {
+    ((Hal.raw_load_u32(thread + ETHREAD_MISC_FLAGS_OFFSET) >> ETHREAD_MISC_SYSTEM_THREAD_BIT) & 1u32).to_u8()
+}
+
+@export("nb_fast_PoSetDeviceBusyEx")
+@overflow(wrap)
+pub fn nb_fast_po_set_device_busy_ex(idle_pointer: u64) needs { Hal } {
+    let _ = Hal.atomic_xadd_u32(idle_pointer + PO_IDLE_BUSY_COUNT_OFFSET, 1u32)
+}
+
+@export("nb_fast_PoEndDeviceBusy")
+@overflow(wrap)
+pub fn nb_fast_po_end_device_busy(idle_pointer: u64) needs { Hal } {
+    let _ = Hal.atomic_xadd_u32(idle_pointer + PO_IDLE_ACTIVE_COUNT_OFFSET, 0xFFFF_FFFFu32)
+}
+
+@export("nb_fast_PoStartDeviceBusy")
+@overflow(wrap)
+pub fn nb_fast_po_start_device_busy(idle_pointer: u64) needs { Hal } {
+    let _ = Hal.atomic_xadd_u32(idle_pointer + PO_IDLE_BUSY_COUNT_OFFSET, 1u32)
+    let _ = Hal.atomic_xadd_u32(idle_pointer + PO_IDLE_ACTIVE_COUNT_OFFSET, 1u32)
+}
+
+@export("nb_fast_KeQueryHeteroCpuPolicyThread")
+pub fn nb_fast_ke_query_hetero_cpu_policy_thread() -> u32 {
+    5u32
+}
+
+@export("nb_fast_KeSetHeteroCpuPolicyThread")
+pub fn nb_fast_ke_set_hetero_cpu_policy_thread() -> u32 {
+    8u32
+}

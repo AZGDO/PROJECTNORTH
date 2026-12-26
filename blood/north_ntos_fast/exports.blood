@@ -22,6 +22,8 @@ extern service Hal {
     fn atomic_xchg_u32(addr: u64, val: u32) -> u32 = "hal_flex_xchg_u32";
     fn atomic_xchg_u64(addr: u64, val: u64) -> u64 = "hal_flex_xchg_u64";
     fn atomic_cmpxchg_u64(addr: u64, exp: u64, des: u64) -> u64 = "hal_flex_cmpxchg_u64";
+    fn gs_load_u32(off: u64) -> u32 = "flex_native_gs_load_u32";
+    fn gs_load_u64(off: u64) -> u64 = "flex_native_gs_load_u64";
     fn read_cr8() -> u64 = "hal_flex_read_cr8";
 }
 

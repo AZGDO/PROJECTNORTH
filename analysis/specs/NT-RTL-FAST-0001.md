@@ -288,12 +288,80 @@
 | `PsGetThreadProcess` / `IoThreadToProcess` | `0x4492b0` | 8 B | Reads `KTHREAD.Process` (`+0x220`). Target-build offset (`26100.9457`). |
 | `PsGetProcessId` | `0x440220` | 8 B | Reads `EPROCESS.UniqueProcessId` (`+0x1D0`). Target-build offset (`26100.9457`). |
 | `PsGetThreadId` | `0x451f60` | 8 B | Reads `ETHREAD.Cid.UniqueThread` (`+0x510`). Target-build offset (`26100.9457`). |
+| `PsGetJobLock` | `0x4d1bb0` | 5 B | Returns `&EJOB.JobLock` (`+0x38`). Target-build offset (`26100.9457`). |
+| `PsGetJobUIRestrictionsClass` | `0x4b1300` | 7 B | Reads `EJOB.UIRestrictionsClass` (`+0x220`). Target-build offset (`26100.9457`). |
+| `PsGetProcessProtection` | `0x4984f0` | 7 B | Reads `EPROCESS.Protection` (`+0x5FA`). Target-build offset (`26100.9457`). |
+| `PsGetProcessActiveThreadCount` | `0x4c2e20` | 7 B | Reads `EPROCESS.ActiveThreads` (`+0x380`). Target-build offset (`26100.9457`). |
+| `PsGetProcessPriorityClass` | `0x5e2010` | 7 B | Reads `EPROCESS.PriorityClass` (`+0x347`). Target-build offset (`26100.9457`). |
+| `PsSetProcessPriorityClass` | `0x5e2180` | 7 B | Writes `EPROCESS.PriorityClass` (`+0x347`, `prax=1`). Target-build offset (`26100.9457`). |
+| `PsGetProcessExitStatus` | `0xa73360` | 7 B | Reads `EPROCESS.ExitStatus` (`+0x554`). Target-build offset (`26100.9457`). |
+| `PsGetThreadWin32Thread` | `0x43c240` | 8 B | Reads `KTHREAD.Win32Thread` (`+0x1C8`). Target-build offset (`26100.9457`). |
+| `PsGetProcessPeb` | `0x44bda0` | 8 B | Reads `EPROCESS.Peb` (`+0x2E0`). Target-build offset (`26100.9457`). |
+| `PsGetProcessServerSilo` | `0x44cb80` | 8 B | Reads `EPROCESS.Job`/silo slot (`+0x5F0`). Target-build offset (`26100.9457`). |
+| `PsGetProcessImageFileName` | `0x453350` | 8 B | Returns `&EPROCESS.ImageFileName` (`+0x338`). Target-build offset (`26100.9457`). |
+| `PsGetProcessCreateTimeQuadPart` | `0x457680` | 8 B | Reads `EPROCESS.CreateTime` (`+0x1F8`). Target-build offset (`26100.9457`). |
+| `PsGetProcessInheritedFromUniqueProcessId` | `0x45d6d0` | 8 B | Reads `EPROCESS.InheritedFromUniqueProcessId` (`+0x2D0`). Target-build offset (`26100.9457`). |
+| `PsGetThreadTeb` | `0x45f610` | 8 B | Reads `KTHREAD.Teb` (`+0xF0`). Target-build offset (`26100.9457`). |
+| `PsGetProcessWin32Process` | `0x462d40` | 8 B | Reads `EPROCESS.Win32Process` (`+0x298`). Target-build offset (`26100.9457`). |
+| `PsGetThreadProcessId` | `0x470640` | 8 B | Reads `ETHREAD.Cid.UniqueProcess` (`+0x508`). Target-build offset (`26100.9457`). |
+| `PsGetProcessWin32WindowStation` | `0x475670` | 8 B | Reads `EPROCESS.Win32WindowStation` (`+0x2C8`). Target-build offset (`26100.9457`). |
+| `PsSetProcessWindowStation` | `0xa8fa40` | 8 B | Writes `EPROCESS.Win32WindowStation` (`+0x2C8`, `prax=1`). Target-build offset (`26100.9457`). |
+| `PsGetProcessJob` | `0x479c70` | 8 B | Reads `EPROCESS.Job` (`+0x2A0`). Target-build offset (`26100.9457`). |
+| `PsGetProcessSectionBaseAddress` | `0x48d310` | 8 B | Reads `EPROCESS.SectionBaseAddress` (`+0x2B0`). Target-build offset (`26100.9457`). |
+| `PsGetProcessSequenceNumber` | `0x48eee0` | 8 B | Reads `EPROCESS.SequenceNumber` (`+0x678`). Target-build offset (`26100.9457`). |
+| `PsGetProcessDebugPort` | `0x494b20` | 8 B | Reads `EPROCESS.DebugPort` (`+0x308`). Target-build offset (`26100.9457`). |
+| `IoGetDeviceToVerify` | `0x4c13a0` | 8 B | Reads `ETHREAD.DeviceToVerify` (`+0x558`). Target-build offset (`26100.9457`). |
+| `IoSetDeviceToVerify` | `0x4c0df0` | 8 B | Writes `ETHREAD.DeviceToVerify` (`+0x558`, `prax=1`). Target-build offset (`26100.9457`). |
+| `PsGetThreadCreateTime` | `0x5e2020` | 8 B | Reads `ETHREAD.CreateTime` (`+0x4C0`). Target-build offset (`26100.9457`). |
+| `PsGetProcessDxgProcess` | `0xa0da10` | 8 B | Reads `EPROCESS.DxgProcess` (`+0x6E0`). Target-build offset (`26100.9457`). |
+| `PsSetProcessDxgProcess` | `0xa94180` | 8 B | Writes `EPROCESS.DxgProcess` (`+0x6E0`, `prax=1`). Target-build offset (`26100.9457`). |
+| `PsGetProcessMachine` | `0xa2bd00` | 8 B | Reads `EPROCESS.Machine` (`u16` at `+0x6EC`). Target-build offset (`26100.9457`). |
+| `PsGetProcessSecurityPort` | `0xab3a30` | 8 B | Reads `EPROCESS.SecurityPort` (`+0x348`). Target-build offset (`26100.9457`). |
+| `PsIsThreadTerminating` | `0x2bd010` | 9 B | Returns bit 0 of `ETHREAD.CrossThreadFlags` (`+0x5A0`). Target-build offset (`26100.9457`). |
+| `IoIsSystemThread` / `PsIsSystemThread` | `0x459050` | 9 B | Returns bit 10 of `KTHREAD.MiscFlags` (`+0x74`). Target-build offset (`26100.9457`). |
+| `PoSetDeviceBusyEx` | `0x4c04d0` | 5 B | Atomically increments `u32` busy count at `+0x04` (`prax=1`). |
+| `PoEndDeviceBusy` | `0x5d0740` | 5 B | Atomically decrements `u32` active count at `+0x08` (`prax=1`). |
+| `PoStartDeviceBusy` | `0x5d0750` | 9 B | Atomically increments `u32` counters at `+0x04` and `+0x08` (`prax=1`). |
+| `KeQueryHeteroCpuPolicyThread` | `0x489730` | 6 B | Returns constant `5` (`26100.9457` stub). |
+| `KeSetHeteroCpuPolicyThread` | `0x5b87b0` | 6 B | Returns constant `8` (`26100.9457` stub). |
+| `KeGetCurrentThread` / `PsGetCurrentThread` | `0x4246b0` | 10 B | Indivisible `%gs:0x188` load (`KPCR.CurrentThread`). |
+| `ExGetPreviousMode` / `PsGetCurrentThreadPreviousMode` | `0x44d040` | 16 B | Reads `KTHREAD.PreviousMode` (`+0x232`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `IoGetCurrentProcess` / `PsGetCurrentProcess` | `0x422970` | 17 B | Reads `KTHREAD.ApcState.Process` (`+0xB8`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsGetCurrentProcessId` / `PsGetCurrentThreadProcessId` | `0x437b10` | 17 B | Reads `ETHREAD.Cid.UniqueProcess` (`+0x508`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsGetCurrentThreadId` | `0x43e310` | 17 B | Reads `ETHREAD.Cid.UniqueThread` (`+0x510`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsGetCurrentThreadWin32Thread` | `0x442180` | 17 B | Reads `KTHREAD.Win32Thread` (`+0x1C8`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsGetCurrentThreadProcess` | `0x47c4b0` | 17 B | Reads `KTHREAD.Process` (`+0x220`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsGetCurrentThreadStackLimit` | `0x48f8f0` | 14 B | Reads `KTHREAD.StackLimit` (`+0x30`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsGetCurrentThreadStackBase` | `0x494230` | 14 B | Reads `KTHREAD.StackBase` (`+0x38`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `IoGetInitialStack` | `0xa88420` | 14 B | Reads `KTHREAD.InitialStack` (`+0x28`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `IoGetTopLevelIrp` | `0x42c0a0` | 17 B | Reads `ETHREAD.TopLevelIrp` (`+0x550`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `IoSetTopLevelIrp` | `0x4314e0` | 17 B | Writes `ETHREAD.TopLevelIrp` (`+0x550`, `prax=1`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `IoGetActivityIdThread` | `0x446050` | 17 B | Reads `ETHREAD.ActivityId` (`+0x630`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `IoClearActivityIdThread` | `0x46c540` | 17 B | Writes `ETHREAD.ActivityId` (`+0x630`, `prax=1`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `KeIsExecutingDpc` | `0x432cc0` | 14 B | Returns `%gs:0x3A3C & 0x00010001`. Target-build offset (`26100.9457`). |
+| `KeEnterCriticalRegion` | `0x4210b0` | 18 B | Decrements `KTHREAD.KernelApcDisable` (`u16` at `+0x1E4`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsDetachSiloFromCurrentThread` | `0x44a760` | 17 B | Writes `ETHREAD.Silo` (`+0x698`, `prax=1`) via `%gs:0x188`. Target-build offset (`26100.9457`). |
+| `PsReferenceKernelStack` | `0xab3b30` | 8 B | Atomically increments `ETHREAD.KernelStackReference` (`+0x5EC`, `prax=1`). Target-build offset (`26100.9457`). |
+| `CcSetReadAheadGranularity` | `0x47d8b0` | 10 B | Stores `granularity - 1` into `SharedCacheMap (+0x30) -> +0x04`. Target-build offset (`26100.9457`). |
+| `PsSetProcessSecurityPort` | `0x7806d0` | 10 B | Writes `EPROCESS.SecurityPort` (`+0x348`); returns `STATUS_SUCCESS`. Target-build offset (`26100.9457`). |
+| `PfxInitialize` | `0x78b9c0` | 11 B | Sets `u32@0 = 0x200`, `u64@8 = table` (`prax=1`). |
+| `KeSizeOfAffinityEx` | `0x488a00` | 12 B | Returns `8 + (u16)group_count * 8`. |
+| `PsIsProcessBeingDebugged` | `0xa6dad0` | 12 B | Returns `1` iff `EPROCESS.DebugPort` (`+0x308`) is non-zero. Target-build offset (`26100.9457`). |
+| `IoClearIrpExtraCreateParameter` | `0x597340` | 13 B | If `*(u8*)(irp + 0x10) & 0x80`, zeroes `*(u64*)(irp + 0x70)`. Target-build offset (`26100.9457`). |
+| `ExConvertPushLockExclusiveToShared` | `0x4fab10` | 14 B | `lock cmpxchgq` from `0x01` to `0x11` on `EX_PUSH_LOCK`. |
+| `PsGetSiloIdentifier` | `0xa83420` | 14 B | Returns `0` for `NULL`, else `u32` at `silo + 0x5BC`. Target-build offset (`26100.9457`). |
+| `KeQueryRuntimeThread` | `0x5b8730` | 15 B | Writes `KTHREAD.UserTime` (`+0x2DC`) to `*out`; returns `KTHREAD.KernelTime` (`+0x28C`). Target-build offset (`26100.9457`). |
+| `CcGetFileObjectFromBcb` | `0x4bef90` | 16 B | Reads `*(u64*)(*(u64*)(bcb + 0xB0) + 0x60) & ~0xFULL`. Target-build offset (`26100.9457`). |
+| `PsGetJobSessionId` | `0x4cc300` | 16 B | Reads `EJOB.SessionId` (`+0x240`), clamping values `> 0xFFFFFFFD` to `0xFFFFFFFF`. Target-build offset (`26100.9457`). |
+| `PsGetProcessWow64Process` | `0x42d080` | 17 B | Dereferences `EPROCESS.WoW64Process` (`+0x310`) if non-zero. Target-build offset (`26100.9457`). |
+| `PsGetSiloContainerId` | `0xac06d0` | 17 B | Returns `0` for `NULL`, else `silo + 0x5C0`. Target-build offset (`26100.9457`). |
+| `IoGetTransactionParameterBlock` | `0x41e210` | 18 B | Dereferences `*(file_object + 0xD0) -> +0x08` if non-zero. Target-build offset (`26100.9457`). |
 
 ## Explicit Non-Claims & Open Verification
 
-- Aliases sharing covered RVAs (including Batch-10 `IoThreadToProcess` at `0x4492b0`, Batch-9 stub aliases at `0x4e5a70`, `0x4fc0d0`, `0x705290`, `0xa88410`, and `0xb90cc0`, plus earlier groups at `0x6c3640`, `0x4700a0`, `0x5046b0`, `0x5049b0`, `0x5e41f0`, `0x457670`, `0x45f570`, `0x43af60`, and `0x4c0f90`) give **276 unique RVAs covering 306 named Win11 PE exports plus internal `KeZeroPages`**.
+- Aliases sharing covered RVAs (including Batch-12 `PsGetCurrentThread`, `PsGetCurrentThreadPreviousMode`, `PsGetCurrentProcess`, and `PsGetCurrentThreadProcessId`, Batch-11 `IoIsSystemThread`/`PsIsSystemThread` at `0x459050`, Batch-10 `IoThreadToProcess` at `0x4492b0`, Batch-9 stub aliases at `0x4e5a70`, `0x4fc0d0`, `0x705290`, `0xa88410`, and `0xb90cc0`, plus earlier groups at `0x6c3640`, `0x4700a0`, `0x5046b0`, `0x5049b0`, `0x5e41f0`, `0x457670`, `0x45f570`, `0x43af60`, and `0x4c0f90`) give **344 unique RVAs covering 379 named Win11 PE exports plus internal `KeZeroPages`**.
 - `KeClearEvent`/`KeResetEvent` (`0x300f60`, 184 B dispatcher-locked op), `RtlGetNtProductType` (silo-aware + `ProductTypeIsValid`), `RtlGetSuiteMask` (silo-aware), and `ExIsProcessorFeaturePresent` (calls internal helper) are intentionally deferred until their locking/silo contracts are specced cleanly.
-- Verified live on Win11 26H2 (`10.0.26100.9457`) KVM desktop boot (`pure276`, SHA-256 `50c740bd13c23637fbe6cd79f9ddae18f270de98ae4ebd78a478f53986174dd3`, `50,690 ms`, `WIN11_DESKTOP_READY`, `payload.dll = 43,520 B / 42.5 KiB`, `prax=15`, `0` imports/`gs:0x58`/`xmm`, `.pdata=86`, `268` `E9` + `8` short `.edata` redirects; Batch-10 mapped-PE `__attribute__((ms_abi))` harness `22/22 PASS`). Previous checkpoint `pure254` SHA-256 `60480f0e70ec7ecfa5f1f765eacc4db1c824c26b75d29a4cc4fbfefc44b20ac5` (`48.2 s`, `explorer=3880`, Batch-9 `11/11 PASS`). This covers only those 306 exports + `KeZeroPages`, not full `ntoskrnl.exe` parity.
+- Verified live on Win11 26H2 (`10.0.26100.9457`) KVM desktop boot (`pure344`, SHA-256 `3737e753fad2b45cda8157756c72063025ae4c57d427226a3490731a93a57297`, `56,130 ms`, `WIN11_DESKTOP_READY`, `payload.dll = 49,152 B / 48.0 KiB`, `0` imports/`gs:0x58`/`xmm`/`rdgsbase`, `gs_ops=25`, `336` `E9` + `8` short `.edata` redirects). Previous checkpoints: `pure312` SHA-256 `73abdab4ca37a9acae83b14e78b7265f87a0033ff053d45194d91481a81f326a` (`45,337 ms`, `46.0 KiB`, Batch-11 `35/35` checks PASS); `pure276` SHA-256 `50c740bd13c23637fbe6cd79f9ddae18f270de98ae4ebd78a478f53986174dd3` (`50,690 ms`, `42.5 KiB`, Batch-10 `22/22 PASS`). This covers only those 379 exports + `KeZeroPages`, not full `ntoskrnl.exe` parity.
 - `RtlInit*String`, `RtlCopy*String`, `RtlAppend*String`, SID, and SD routines assume valid readable/writable caller buffers matching the WDK contract (no SEH probing).
 - `ExQueryDepthSList` is read-only and matches x64 `SLIST_HEADER.Alignment` low 16 bits.
 - `RtlSetBits` / `RtlClearBits` / `RtlSetBitsEx` / `RtlClearBitsEx` callers must supply valid ranges within `SizeOfBitMap` per WDK contract.

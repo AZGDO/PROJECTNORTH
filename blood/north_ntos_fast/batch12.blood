@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-12 WDK leaf exports (zero global RVAs):
+//   - Indivisible %gs: current-thread/process/PCR accessors (26100.9457):
+//     KeGetCurrentThread (PsGetCurrentThread), ExGetPreviousMode
+//     (PsGetCurrentThreadPreviousMode), IoGetCurrentProcess (PsGetCurrentProcess),
+//     PsGetCurrentProcessId (PsGetCurrentThreadProcessId), PsGetCurrentThreadId,
+//     PsGetCurrentThreadWin32Thread, PsGetCurrentThreadProcess,
+//     PsGetCurrentThreadStackLimit, PsGetCurrentThreadStackBase,
+//     IoGetInitialStack, IoGetTopLevelIrp, IoSetTopLevelIrp,
+//     IoGetActivityIdThread, IoClearActivityIdThread, KeIsExecutingDpc,
+//     KeEnterCriticalRegion, PsDetachSiloFromCurrentThread
+//   - Opaque accessors, atomics, & helpers (26100.9457):
+//     PsReferenceKernelStack, CcSetReadAheadGranularity, PsSetProcessSecurityPort,
+//     PfxInitialize, KeSizeOfAffinityEx, PsIsProcessBeingDebugged,
+//     IoClearIrpExtraCreateParameter, ExConvertPushLockExclusiveToShared,
+//     PsGetSiloIdentifier, KeQueryRuntimeThread, CcGetFileObjectFromBcb,
+//     PsGetJobSessionId, PsGetProcessWow64Process, PsGetSiloContainerId,
+//     IoGetTransactionParameterBlock
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts; opaque field
+//  offsets apply to Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const KPCR_CURRENT_THREAD_OFFSET: u64 = 0x188u64
+pub const KPCR_DPC_ACTIVE_FLAGS_OFFSET: u64 = 0x3A3Cu64
+pub const KPCR_DPC_ACTIVE_MASK: u32 = 0x0001_0001u32
+
+pub const KTHREAD_INITIAL_STACK_OFFSET: u64 = 0x28u64
+pub const KTHREAD_STACK_LIMIT_OFFSET: u64 = 0x30u64
+pub const KTHREAD_STACK_BASE_OFFSET: u64 = 0x38u64
+pub const KTHREAD_APC_STATE_PROCESS_OFFSET: u64 = 0xB8u64
+pub const KTHREAD_KERNEL_APC_DISABLE_OFFSET: u64 = 0x1E4u64
+pub const KTHREAD_PREVIOUS_MODE_OFFSET: u64 = 0x232u64
+pub const KTHREAD_KERNEL_TIME_OFFSET: u64 = 0x28Cu64
+pub const KTHREAD_USER_TIME_OFFSET: u64 = 0x2DCu64
+pub const ETHREAD_TOP_LEVEL_IRP_OFFSET: u64 = 0x550u64
+pub const ETHREAD_KERNEL_STACK_REF_OFFSET: u64 = 0x5ECu64
+pub const ETHREAD_ACTIVITY_ID_OFFSET: u64 = 0x630u64
+pub const ETHREAD_SILO_OFFSET: u64 = 0x698u64
+
+pub const EPROCESS_WOW64_PROCESS_OFFSET: u64 = 0x310u64
+pub const EJOB_SESSION_ID_OFFSET: u64 = 0x240u64
+pub const EJOB_SILO_ID_OFFSET: u64 = 0x5BCu64
+pub const EJOB_SILO_CONTAINER_ID_OFFSET: u64 = 0x5C0u64
+
+pub const FO_EXTENSION_OFFSET: u64 = 0xD0u64
+pub const IRP_FLAGS_BYTE_OFFSET: u64 = 0x10u64
+pub const IRP_ECP_PTR_OFFSET: u64 = 0x70u64
+pub const BCB_SHARED_CACHE_MAP_OFFSET: u64 = 0xB0u64
+pub const SHARED_CACHE_MAP_FILE_OBJ_OFFSET: u64 = 0x60u64
+pub const CC_FILE_OBJ_SHARED_CACHE_MAP_OFFSET: u64 = 0x30u64
+
+pub const EX_PUSH_LOCK_EXCLUSIVE_BIT: u64 = 0x01u64
+pub const EX_PUSH_LOCK_SHARED_WAITERS_MASK: u64 = 0x11u64
+pub const PFX_NODE_TYPE_CODE: u32 = 0x0200u32
+
+@export("nb_fast_KeGetCurrentThread")
+pub fn nb_fast_ke_get_current_thread() -> u64 needs { Hal } {
+    Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+}
+
+@export("nb_fast_ExGetPreviousMode")
+@overflow(wrap)
+pub fn nb_fast_ex_get_previous_mode() -> u8 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u8(thr + KTHREAD_PREVIOUS_MODE_OFFSET)
+}
+
+@export("nb_fast_IoGetCurrentProcess")
+@overflow(wrap)
+pub fn nb_fast_io_get_current_process() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + KTHREAD_APC_STATE_PROCESS_OFFSET)
+}
+
+@export("nb_fast_PsGetCurrentProcessId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_current_process_id() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + ETHREAD_CLIENT_UNIQUE_PROCESS_OFFSET)
+}
+
+@export("nb_fast_PsGetCurrentThreadId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_current_thread_id() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + KTHREAD_CLIENT_UNIQUE_THREAD_OFFSET)
+}
+
+@export("nb_fast_PsGetCurrentThreadWin32Thread")
+@overflow(wrap)
+pub fn nb_fast_ps_get_current_thread_win32_thread() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + ETHREAD_WIN32_THREAD_OFFSET)
+}
+
+@export("nb_fast_PsGetCurrentThreadProcess")
+@overflow(wrap)
+pub fn nb_fast_ps_get_current_thread_process() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + KTHREAD_PROCESS_OFFSET)
+}
+
+@export("nb_fast_PsGetCurrentThreadStackLimit")
+@overflow(wrap)
+pub fn nb_fast_ps_get_current_thread_stack_limit() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + KTHREAD_STACK_LIMIT_OFFSET)
+}
+
+@export("nb_fast_PsGetCurrentThreadStackBase")
+@overflow(wrap)
+pub fn nb_fast_ps_get_current_thread_stack_base() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + KTHREAD_STACK_BASE_OFFSET)
+}
+
+@export("nb_fast_IoGetInitialStack")
+@overflow(wrap)
+pub fn nb_fast_io_get_initial_stack() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + KTHREAD_INITIAL_STACK_OFFSET)
+}
+
+@export("nb_fast_IoGetTopLevelIrp")
+@overflow(wrap)
+pub fn nb_fast_io_get_top_level_irp() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + ETHREAD_TOP_LEVEL_IRP_OFFSET)
+}
+
+@export("nb_fast_IoSetTopLevelIrp")
+@overflow(wrap)
+pub fn nb_fast_io_set_top_level_irp(irp: u64) needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_store_u64(thr + ETHREAD_TOP_LEVEL_IRP_OFFSET, irp)
+}
+
+@export("nb_fast_IoGetActivityIdThread")
+@overflow(wrap)
+pub fn nb_fast_io_get_activity_id_thread() -> u64 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_load_u64(thr + ETHREAD_ACTIVITY_ID_OFFSET)
+}
+
+@export("nb_fast_IoClearActivityIdThread")
+@overflow(wrap)
+pub fn nb_fast_io_clear_activity_id_thread(activity_id: u64) needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_store_u64(thr + ETHREAD_ACTIVITY_ID_OFFSET, activity_id)
+}
+
+@export("nb_fast_KeIsExecutingDpc")
+pub fn nb_fast_ke_is_executing_dpc() -> u32 needs { Hal } {
+    Hal.gs_load_u32(KPCR_DPC_ACTIVE_FLAGS_OFFSET) & KPCR_DPC_ACTIVE_MASK
+}
+
+@export("nb_fast_KeEnterCriticalRegion")
+@overflow(wrap)
+pub fn nb_fast_ke_enter_critical_region() needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    let addr = thr + KTHREAD_KERNEL_APC_DISABLE_OFFSET
+    Hal.raw_store_u16(addr, Hal.raw_load_u16(addr) - 1u16)
+}
+
+@export("nb_fast_PsDetachSiloFromCurrentThread")
+@overflow(wrap)
+pub fn nb_fast_ps_detach_silo_from_current_thread(previous_silo: u64) needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    Hal.raw_store_u64(thr + ETHREAD_SILO_OFFSET, previous_silo)
+}
+
+@export("nb_fast_PsReferenceKernelStack")
+@overflow(wrap)
+pub fn nb_fast_ps_reference_kernel_stack(thread: u64) needs { Hal } {
+    let _ = Hal.atomic_xadd_u32(thread + ETHREAD_KERNEL_STACK_REF_OFFSET, 1u32)
+}
+
+@export("nb_fast_CcSetReadAheadGranularity")
+@overflow(wrap)
+pub fn nb_fast_cc_set_read_ahead_granularity(file_object: u64, granularity: u32) needs { Hal } {
+    let scm = Hal.raw_load_u64(file_object + CC_FILE_OBJ_SHARED_CACHE_MAP_OFFSET)
+    Hal.raw_store_u32(scm + 4u64, granularity - 1u32)
+}
+
+@export("nb_fast_PsSetProcessSecurityPort")
+@overflow(wrap)
+pub fn nb_fast_ps_set_process_security_port(process: u64, security_port: u64) -> u32 needs { Hal } {
+    Hal.raw_store_u64(process + EPROCESS_SECURITY_PORT_OFFSET, security_port)
+    0u32
+}
+
+@export("nb_fast_PfxInitialize")
+@overflow(wrap)
+pub fn nb_fast_pfx_initialize(prefix_table: u64) needs { Hal } {
+    Hal.raw_store_u32(prefix_table, PFX_NODE_TYPE_CODE)
+    Hal.raw_store_u64(prefix_table + 8u64, prefix_table)
+}
+
+@export("nb_fast_KeSizeOfAffinityEx")
+@overflow(wrap)
+pub fn nb_fast_ke_size_of_affinity_ex(group_count: u16) -> u64 {
+    8u64 + group_count.to_u64() * 8u64
+}
+
+@export("nb_fast_PsIsProcessBeingDebugged")
+@overflow(wrap)
+pub fn nb_fast_ps_is_process_being_debugged(process: u64) -> u8 needs { Hal } {
+    if Hal.raw_load_u64(process + EPROCESS_DEBUG_PORT_OFFSET) != 0u64 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_IoClearIrpExtraCreateParameter")
+@overflow(wrap)
+pub fn nb_fast_io_clear_irp_extra_create_parameter(irp: u64) needs { Hal } {
+    if (Hal.raw_load_u8(irp + IRP_FLAGS_BYTE_OFFSET) & 0x80u8) != 0u8 {
+        Hal.raw_store_u64(irp + IRP_ECP_PTR_OFFSET, 0u64)
+    }
+}
+
+@export("nb_fast_ExConvertPushLockExclusiveToShared")
+@overflow(wrap)
+pub fn nb_fast_ex_convert_push_lock_exclusive_to_shared(push_lock: u64) -> u64 needs { Hal } {
+    Hal.atomic_cmpxchg_u64(push_lock, EX_PUSH_LOCK_EXCLUSIVE_BIT, EX_PUSH_LOCK_SHARED_WAITERS_MASK)
+}
+
+@export("nb_fast_PsGetSiloIdentifier")
+@overflow(wrap)
+pub fn nb_fast_ps_get_silo_identifier(silo: u64) -> u32 needs { Hal } {
+    if silo == 0u64 { 0u32 } else { Hal.raw_load_u32(silo + EJOB_SILO_ID_OFFSET) }
+}
+
+@export("nb_fast_KeQueryRuntimeThread")
+@overflow(wrap)
+pub fn nb_fast_ke_query_runtime_thread(thread: u64, user_time_out: u64) -> u32 needs { Hal } {
+    let user_t = Hal.raw_load_u32(thread + KTHREAD_USER_TIME_OFFSET)
+    Hal.raw_store_u32(user_time_out, user_t)
+    Hal.raw_load_u32(thread + KTHREAD_KERNEL_TIME_OFFSET)
+}
+
+@export("nb_fast_CcGetFileObjectFromBcb")
+@overflow(wrap)
+pub fn nb_fast_cc_get_file_object_from_bcb(bcb: u64) -> u64 needs { Hal } {
+    let scm = Hal.raw_load_u64(bcb + BCB_SHARED_CACHE_MAP_OFFSET)
+    Hal.raw_load_u64(scm + SHARED_CACHE_MAP_FILE_OBJ_OFFSET) & 0xFFFF_FFFF_FFFF_FFF0u64
+}
+
+@export("nb_fast_PsGetJobSessionId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_job_session_id(job: u64) -> u32 needs { Hal } {
+    let id = Hal.raw_load_u32(job + EJOB_SESSION_ID_OFFSET)
+    if id > 0xFFFF_FFFDu32 { 0xFFFF_FFFFu32 } else { id }
+}
+
+@export("nb_fast_PsGetProcessWow64Process")
+@overflow(wrap)
+pub fn nb_fast_ps_get_process_wow64_process(process: u64) -> u64 needs { Hal } {
+    let p = Hal.raw_load_u64(process + EPROCESS_WOW64_PROCESS_OFFSET)
+    if p == 0u64 { 0u64 } else { Hal.raw_load_u64(p) }
+}
+
+@export("nb_fast_PsGetSiloContainerId")
+@overflow(wrap)
+pub fn nb_fast_ps_get_silo_container_id(silo: u64) -> u64 {
+    if silo == 0u64 { 0u64 } else { silo + EJOB_SILO_CONTAINER_ID_OFFSET }
+}
+
+@export("nb_fast_IoGetTransactionParameterBlock")
+@overflow(wrap)
+pub fn nb_fast_io_get_transaction_parameter_block(file_object: u64) -> u64 needs { Hal } {
+    let ext = Hal.raw_load_u64(file_object + FO_EXTENSION_OFFSET)
+    if ext == 0u64 { 0u64 } else { Hal.raw_load_u64(ext + 8u64) }
+}
