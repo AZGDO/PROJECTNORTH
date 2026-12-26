@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Pure-Blood freestanding Blood runtime & bugcheck handlers (replaces blood/rt/rt_efi.c).
+//
+// Invariants:
+//   - Blood 0.0.19 forbids `@export("__blood_*")` names; `blood/rt/hal_stubs.S`
+//     provides thin tail-jump ABI aliases (`__blood_*`, `malloc`, `calloc`, `free`,
+//     `longjmp`) targeting the `nb_rt_*` exports below.
+//   - Zero `static mut`: bump cursor lives at `hal_bss_rt_pool_ptr() + 0` and the
+//     256 KiB 4096-aligned bump pool lives at `hal_bss_rt_pool_ptr() + 4096`.
+//   - `__blood_arena_wm` and `__blood_trap_code` are backed directly by the global
+//     symbols defined in `blood/rt/hal_stubs.S` via `hal_rt_*_ptr()`.
+//   - Every `@export` boundary uses `@overflow(wrap)` and scopes `provide { ... }`
+//     directly inside the needs-free `@export` function.
+
+namespace north_boot
+
+priv extern service RtHal {
+    fn serial_write_cstr_raw(s: u64) = "hal_serial_write_cstr";
+    fn serial_write_hex64(val: u64) = "hal_serial_write_hex64";
+    fn rt_str(id: u32) -> u64 = "hal_rt_str";
+    fn halt_forever() = "hal_halt_forever";
+}
+
+priv extern service RtPool {
+    fn rt_pool_ptr() -> u64 = "hal_bss_rt_pool_ptr";
+    fn arena_wm_ptr() -> u64 = "hal_rt_arena_wm_ptr";
+    fn trap_code_ptr() -> u64 = "hal_rt_trap_code_ptr";
+}
+
+priv extern service RtMem {
+    fn memset(dst: u64, c: i32, n: u64) -> u64 = "memset";
+}
+
+// Layout of `hal_bss_rt_pool_ptr()` (266,240 bytes in .bss, 0 B on disk):
+//   [0..8)          u64 bump cursor (`pos`)
+//   [4096..266240)  256 KiB 4096-aligned bump allocation pool
+const RT_POOL_DATA_OFF: u64 = 4096u64
+const RT_POOL_BYTES: u64 = 262144u64
+const RT_U64_MAX: u64 = 0xFFFFFFFFFFFFFFFFu64
+
+// ---------- Internal helpers (called inside provide { ... } blocks) ----------
+
+@overflow(wrap)
+priv fn rt_bump_alloc_impl(size: u64, align_in: u64) -> u64 needs { std.Unsafe, RtPool } {
+    let align: u64 = if align_in == 0u64 { 16u64 } else { align_in }
+    // Require power-of-two alignment for safe bitmask rounding.
+    if (align & (align - 1u64)) != 0u64 {
+        return 0u64
+    }
+    let slab: u64 = RtPool.rt_pool_ptr()
+    if slab == 0u64 {
+        return 0u64
+    }
+    let pos_ptr: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(slab)
+    let pos: u64 = pos_ptr.read()
+    let mask: u64 = align - 1u64
+    if mask > (RT_U64_MAX - pos) {
+        return 0u64
+    }
+    let aligned_pos: u64 = (pos + mask) & (mask ^ RT_U64_MAX)
+    if aligned_pos > RT_POOL_BYTES || size > (RT_POOL_BYTES - aligned_pos) {
+        return 0u64
+    }
+    let pos_mut: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(slab)
+    pos_mut.write(aligned_pos + size)
+    slab + RT_POOL_DATA_OFF + aligned_pos
+}
+
+@overflow(wrap)
+priv fn rt_bugcheck_raw(reason_ptr: u64, detail: u64) needs { RtHal } {
+    RtHal.serial_write_cstr_raw(RtHal.rt_str(0u32))
+    if reason_ptr != 0u64 {
+        RtHal.serial_write_cstr_raw(reason_ptr)
+    }
+    RtHal.serial_write_cstr_raw(RtHal.rt_str(1u32))
+    RtHal.serial_write_hex64(detail)
+    RtHal.serial_write_cstr_raw(RtHal.rt_str(2u32))
+    RtHal.halt_forever()
+}
+
+// ---------- Static bump allocator (replaces rt_efi.c allocator) ----------
+
+@overflow(wrap)
+@export("nb_rt_bump_alloc")
+pub fn rt_bump_alloc(size: u64, align: u64) -> u64 {
+    provide { std.Unsafe, RtPool } {
+        rt_bump_alloc_impl(size, align)
+    }
+}
+
+@overflow(wrap)
+@export("nb_rt_malloc")
+pub fn rt_malloc(size: u64) -> u64 {
+    provide { std.Unsafe, RtPool } {
+        rt_bump_alloc_impl(size, 16u64)
+    }
+}
+
+@overflow(wrap)
+@export("nb_rt_calloc")
+pub fn rt_calloc(n: u64, size: u64) -> u64 {
+    if size != 0u64 && n > (RT_POOL_BYTES / size) {
+        return 0u64
+    }
+    let total: u64 = n * size
+    provide { std.Unsafe, RtPool, RtMem } {
+        let p: u64 = rt_bump_alloc_impl(total, 16u64)
+        if p != 0u64 && total != 0u64 {
+            let _ = RtMem.memset(p, 0i32, total)
+        }
+        p
+    }
+}
+
+@overflow(wrap)
+@export("nb_rt_free")
+pub fn rt_free(_ptr: u64) {
+}
+
+// ---------- Trap, arena, and jmp handlers (replaces rt_efi.c handlers) ----------
+
+@overflow(wrap)
+@export("nb_rt_trap_index_oob")
+pub fn rt_trap_index_oob(_p: u64, idx: u64, len: u64) {
+    provide { RtHal } {
+        RtHal.serial_write_cstr_raw(RtHal.rt_str(3u32))
+        RtHal.serial_write_hex64(idx)
+        RtHal.serial_write_cstr_raw(RtHal.rt_str(4u32))
+        RtHal.serial_write_hex64(len)
+        RtHal.serial_write_cstr_raw(RtHal.rt_str(2u32))
+        RtHal.halt_forever()
+    }
+}
+
+/// Shared bugcheck handler for all 15 single-argument `__blood_trap_*` aliases in `hal_stubs.S`.
+@overflow(wrap)
+@export("nb_rt_trap_bugcheck")
+pub fn rt_trap_bugcheck(reason_ptr: u64, detail: u64) {
+    provide { RtHal } {
+        rt_bugcheck_raw(reason_ptr, detail)
+    }
+}
+
+@overflow(wrap)
+@export("nb_rt_arena_restore")
+pub fn rt_arena_restore(wm: u64) {
+    provide { std.Unsafe, RtPool } {
+        let p: u64 = RtPool.arena_wm_ptr()
+        if p != 0u64 {
+            let wm_mut: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(p)
+            wm_mut.write(wm)
+        }
+    }
+}
+
+@overflow(wrap)
+@export("nb_rt_longjmp")
+pub fn rt_longjmp(_buf: u64, val: i32) {
+    let detail: u64 = val.to_i64().to_u64()
+    provide { RtHal } {
+        rt_bugcheck_raw(RtHal.rt_str(5u32), detail)
+    }
+}
+
+@overflow(wrap)
+@export("nb_rt_last_trap_code")
+pub fn rt_last_trap_code() -> i32 {
+    provide { std.Unsafe, RtPool } {
+        let p: u64 = RtPool.trap_code_ptr()
+        if p == 0u64 {
+            return 0i32
+        }
+        let tc_ptr: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(p)
+        tc_ptr.read().to_u32().to_i32()
+    }
+}
