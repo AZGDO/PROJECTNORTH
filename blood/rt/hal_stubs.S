@@ -671,22 +671,22 @@ hal_atm_xor_64:
 .bss
 .p2align 12
 g_hal_bss_shims:
-    .space 262144       /* 256 KiB */
+    .space 32768        /* 32 KiB (high-water 0x4040 = 16,448 B) */
 .p2align 12
 g_hal_bss_core_w14:
-    .space 524288       /* 512 KiB */
+    .space 294912       /* 288 KiB (high-water 0x3E2A0 = 254,624 B) */
 .p2align 12
 g_hal_bss_w511:
-    .space 524288       /* 512 KiB */
+    .space 458752       /* 448 KiB (high-water 0x69F00 = 433,920 B) */
 .p2align 12
 g_hal_bss_bulk:
-    .space 524288       /* 512 KiB */
+    .space 294912       /* 288 KiB (high-water 0x41FE0 = 270,304 B) */
 .p2align 12
 g_hal_bss_thunks:
-    .space 2097152      /* 2 MiB */
+    .space 1310720      /* 1280 KiB (high-water 0x134400 = 1,262,592 B) */
 .p2align 12
 g_hal_bss_hal:
-    .space 2097152      /* 2 MiB */
+    .space 2031616      /* 1984 KiB (high-water 0x1EA000 = 2,007,040 B) */
 .p2align 12
 g_hal_bss_rt_pool:
     /* [0..8): bump cursor; [4096..266240): 256 KiB 4096-aligned bump pool */

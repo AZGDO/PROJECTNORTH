@@ -11,7 +11,7 @@ Pipeline (empirically verified on Blood 0.0.22 + LLVM 21/23):
      - Strip all LLVM `thread_local(...)` qualifiers so zero `gs:[0x58]` TEB
        TLS accesses are ever emitted (leaving `GS` free for NT CpuLocalState).
      - Ensure `target-cpu` is `x86-64` and `-mno-avx` is enforced.
-  4. Compile `blood/rt/{rt_efi.c,hal_x64.c,wdm_thunks.c,...,hal_stubs.S}` and
+  4. Compile `blood/rt/{rt_varargs.c,hal_stubs.S,wdm_export_tables.S}` and
      stripped `.ll` shards in parallel using a shared content-addressed object
      cache (`--cache-dir`, default `blood/build/obj_cache`).
      Optional [4b]: Content-hash cached `flex --kernel` IR emission + parallel
@@ -64,6 +64,7 @@ DEDUP_DEFINE_RE = re.compile(r"^define\s+")
 DEDUP_OPEN_BRACE_RE = re.compile(r"\s*\{\s*$")
 DEDUP_LINKAGE_RE = re.compile(r"\b(internal|private|linkonce_odr|weak_odr|weak|available_externally)\s+")
 CSTR_SHIM_RE = re.compile(r'@"([^"]*std\.ffi\.cstr_static\$[0-9a-f]+)"|@(blood\$std\.ffi\.cstr_static\$[0-9a-f]+)')
+CSTR_AS_PTR_RE = re.compile(r'@"(blood\$std\.ffi\.CStr\.as_ptr\$[0-9a-f]+)"|@(blood\$std\.ffi\.CStr\.as_ptr\$[0-9a-f]+)')
 DROP_SHIM_RE = re.compile(r'@(__blood_drop_t_Str_[0-9a-f]+)')
 PTR_NONNULL_RE = re.compile(r'@"(blood\$std\.ffi\.ffi_ptr_nonnull\$[0-9a-f]+)"|@(blood\$std\.ffi\.ffi_ptr_nonnull\$[0-9a-f]+)')
 IR_CSTR_LITERAL_RE = re.compile(r'c"(?:[^"\\]|\\.)*"')
@@ -243,10 +244,12 @@ def emit_uefi_std_shim_from_syms(
     target_triple: str,
     needed_nonnull: list[str] | None = None,
     need_blame_caller: bool = False,
+    needed_cstr_as_ptr: list[str] | None = None,
 ) -> int:
     """Emit minimal freestanding LLVM IR shims for pure static std.ffi helpers."""
     nn = needed_nonnull or []
-    if not needed_cstr and not needed_drop and not nn and not need_blame_caller:
+    cap = needed_cstr_as_ptr or []
+    if not needed_cstr and not needed_drop and not nn and not need_blame_caller and not cap:
         return 0
     lines = [
         'source_filename = "uefi_std_shim"',
@@ -287,8 +290,17 @@ def emit_uefi_std_shim_from_syms(
             '  unreachable',
             '}',
         ])
+    for sym in cap:
+        lines.extend([
+            f'define hidden fastcc noundef i64 @"{sym}"(ptr noalias nonnull readonly nocapture align 8 dereferenceable(16) %arg_0) {{',
+            'entry:',
+            '  %p = getelementptr inbounds i8, ptr %arg_0, i64 8',
+            '  %v = load i64, ptr %p, align 8',
+            '  ret i64 %v',
+            '}',
+        ])
     dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
-    return len(needed_cstr) + len(needed_drop) + len(nn) + (1 if need_blame_caller else 0)
+    return len(needed_cstr) + len(needed_drop) + len(nn) + len(cap) + (1 if need_blame_caller else 0)
 
 
 def strip_ir_text(text: str, target_triple: str) -> tuple[str, int, bool]:
@@ -476,11 +488,11 @@ def _process_north_ll(
     target_triple: str,
     include_std_shards: bool,
     strip_fn_names: bool = False,
-) -> tuple[str, pathlib.Path | None, str, int, list[str], list[str], list[str], bool, bytes | None]:
+) -> tuple[str, pathlib.Path | None, str, int, list[str], list[str], list[str], list[str], bool, bytes | None]:
     """Process one north_boot .ll shard in a worker thread."""
     name = ll.name
     if name.endswith("-rt.ll"):
-        return ("skip", None, name, 0, [], [], [], False, None)
+        return ("skip", None, name, 0, [], [], [], [], False, None)
     if name.endswith("-entry.ll"):
         dst = ir_stripped_dir / f"{ll.stem}_consts.ll"
         text = ll.read_text(encoding="utf-8", errors="strict")
@@ -489,16 +501,17 @@ def _process_north_ll(
             out_bytes = out_text.encode("utf-8")
             dst.write_bytes(out_bytes)
             tag = "folded" if strip_fn_names else "kept"
-            return ("entry", dst, f"{name}({tag} {n_consts} .fn_* consts)", 0, [], [], [], False, hashlib.sha256(out_bytes).digest())
-        return ("skip", None, f"{name}(kept 0 .fn_* consts)", 0, [], [], [], False, None)
+            return ("entry", dst, f"{name}({tag} {n_consts} .fn_* consts)", 0, [], [], [], [], False, hashlib.sha256(out_bytes).digest())
+        return ("skip", None, f"{name}(kept 0 .fn_* consts)", 0, [], [], [], [], False, None)
     if not include_std_shards and "-glue_shard_" in name:
-        return ("skip", None, name, 0, [], [], [], False, None)
+        return ("skip", None, name, 0, [], [], [], [], False, None)
 
     text = ll.read_text(encoding="utf-8", errors="strict")
     if not include_std_shards and is_std_only_shard(ll, text):
-        return ("skip", None, name, 0, [], [], [], False, None)
+        return ("skip", None, name, 0, [], [], [], [], False, None)
 
     cstr_syms: list[str] = []
+    cstr_as_ptr_syms: list[str] = []
     drop_syms: list[str] = []
     nonnull_syms: list[str] = []
     need_blame = False
@@ -508,6 +521,11 @@ def _process_north_ll(
                 sym = m[0] or m[1]
                 if sym and sym not in cstr_syms:
                     cstr_syms.append(sym)
+        if "CStr.as_ptr$" in text:
+            for m in CSTR_AS_PTR_RE.findall(text):
+                sym = m[0] or m[1]
+                if sym and sym not in cstr_as_ptr_syms:
+                    cstr_as_ptr_syms.append(sym)
         if "__blood_drop_t_Str_" in text:
             for sym in DROP_SHIM_RE.findall(text):
                 if sym not in drop_syms:
@@ -524,7 +542,7 @@ def _process_north_ll(
     out_bytes = out_text.encode("utf-8")
     dst = ir_stripped_dir / name
     dst.write_bytes(out_bytes)
-    return ("keep", dst, name, tl_count, cstr_syms, drop_syms, nonnull_syms, need_blame, hashlib.sha256(out_bytes).digest())
+    return ("keep", dst, name, tl_count, cstr_syms, drop_syms, nonnull_syms, cstr_as_ptr_syms, need_blame, hashlib.sha256(out_bytes).digest())
 
 
 def _process_flex_ll(
@@ -765,10 +783,11 @@ def build_efi(
     skipped_ir: list[str] = []
     total_tl_stripped = 0
     needed_cstr: list[str] = []
+    needed_cstr_as_ptr: list[str] = []
     needed_drop: list[str] = []
     needed_nonnull: list[str] = []
     need_blame_caller = False
-    for status, dst, label, tl_count, cstrs, drops, nonnulls, need_blame, digest in north_results:
+    for status, dst, label, tl_count, cstrs, drops, nonnulls, cstr_ptrs, need_blame, digest in north_results:
         total_tl_stripped += tl_count
         if status == "skip":
             skipped_ir.append(label)
@@ -790,6 +809,9 @@ def build_efi(
             for s in nonnulls:
                 if s not in needed_nonnull:
                     needed_nonnull.append(s)
+            for s in cstr_ptrs:
+                if s not in needed_cstr_as_ptr:
+                    needed_cstr_as_ptr.append(s)
             if need_blame:
                 need_blame_caller = True
 
@@ -802,6 +824,7 @@ def build_efi(
             target_triple,
             needed_nonnull=needed_nonnull,
             need_blame_caller=need_blame_caller,
+            needed_cstr_as_ptr=needed_cstr_as_ptr,
         )
         if n_shims > 0:
             kept_ir.append(shim_ll)
@@ -826,17 +849,10 @@ def build_efi(
     else:
         print(f"[3/6] Compiling blood/rt C and asm shims (-O{opt}, target={target_triple})")
     hdr_hash = hashlib.sha256()
-    for hname in ("north_rt.h", "gen_export_index.h"):
-        hp = rt_dir / hname
-        if hp.is_file():
-            hdr_hash.update(hp.read_bytes())
+    hp = rt_dir / "north_rt.h"
+    if hp.is_file():
+        hdr_hash.update(hp.read_bytes())
     hdr_digest = hdr_hash.digest()
-    wdm_extra_hash = hdr_digest
-    if flex_table_hdr is not None:
-        wh = hashlib.sha256(hdr_digest)
-        wh.update(b"\0FLEX\0")
-        wh.update(flex_table_hdr.read_bytes())
-        wdm_extra_hash = wh.digest()
     common_cflags = [
         str(clang_exe),
         f"--target={target_triple}",
@@ -853,45 +869,15 @@ def build_efi(
         "-Wextra",
         "-c",
     ]
-    c_sources = ["rt_efi.c", "hal_x64.c", "wdm_thunks.c"]
-    opt_c_files = (
-        "gen_wdm_shims.c",
-        "wdm_core_drivers.c",
-        "wdm_wave1_drivers.c",
-        "wdm_wave2_sync_ex.c",
-        "wdm_wave3_io_mm.c",
-        "wdm_wave4_io_ob_se.c",
-        "wdm_wave5_greedy.c",
-        "wdm_wave6_greedy.c",
-        "wdm_wave7_fsrtl_cm_ps.c",
-        "wdm_wave8_greedy.c",
-        "wdm_wave9_fsrtl_io_rtl.c",
-        "wdm_wave10_fs_storage.c",
-        "wdm_wave11_core20_finish.c",
-        "gen_wdm_bulk.c",
-        "gen_wdm_bulk2.c",
-    )
-    for opt_c in opt_c_files:
-        if (rt_dir / opt_c).is_file():
-            c_sources.append(opt_c)
+    c_sources = ["rt_varargs.c"]
 
     rt_jobs: list[tuple[list[str], pathlib.Path, pathlib.Path, bytes]] = []
     for src_name in c_sources:
         src = rt_dir / src_name
         obj = obj_dir / f"{src.stem}.obj"
-        flags = common_cflags
-        extra = b"" if src_name in opt_c_files else hdr_digest
-        if src_name == "hal_x64.c" and flex_kernel_dir is not None:
-            flags = common_cflags + ["-DNORTH_WITH_FLEX=1"]
-            extra = hashlib.sha256(hdr_digest + b"\0NORTH_WITH_FLEX=1").digest()
-        elif src_name == "wdm_thunks.c" and flex_kernel_dir is not None:
-            flags = common_cflags + ["-DNORTH_ENABLE_FLEX_KERNEL", f"-I{flex_kernel_dir}"]
-            extra = wdm_extra_hash
-        rt_jobs.append((flags, src, obj, extra))
+        rt_jobs.append((common_cflags, src, obj, hdr_digest))
 
-    asm_src = rt_dir / "hal_stubs.S"
-    asm_obj = obj_dir / "hal_stubs.obj"
-    asm_flags = [
+    asm_base_flags = [
         str(clang_exe),
         f"--target={target_triple}",
         "-ffreestanding",
@@ -900,7 +886,18 @@ def build_efi(
         "-march=x86-64",
         "-c",
     ]
-    rt_jobs.append((asm_flags, asm_src, asm_obj, b""))
+    for asm_name in ("hal_stubs.S", "wdm_export_tables.S"):
+        asm_src = rt_dir / asm_name
+        if not asm_src.is_file():
+            continue
+        asm_obj = obj_dir / f"{asm_src.stem}.obj"
+        if asm_name == "hal_stubs.S" and flex_kernel_dir is not None:
+            asm_flags = asm_base_flags + ["-DNORTH_WITH_FLEX=1"]
+            asm_extra = hashlib.sha256(b"NORTH_WITH_FLEX=1").digest()
+        else:
+            asm_flags = asm_base_flags
+            asm_extra = b""
+        rt_jobs.append((asm_flags, asm_src, asm_obj, asm_extra))
 
     with ThreadPoolExecutor(max_workers=min(workers, len(rt_jobs))) as pool:
         rt_hit_flags = list(
