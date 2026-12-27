@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-14 WDK leaf exports (zero global RVAs):
+//   - FsRtlIsTotalDeviceFailure (0x20bf30, mid_target, ntifs.h)
+//   - FsRtlGetNextBaseMcbEntry  (0x413770, raw_priv, ntifs.h)
+// (Official Microsoft WDK ntifs.h contracts; target-build layout matches
+//  Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const STATUS_CRC_ERROR_U32: u32 = 0xC000_003Fu32
+pub const STATUS_DEVICE_DATA_ERROR_U32: u32 = 0xC000_009Cu32
+pub const STATUS_IO_TIMEOUT_ALT_U32: u32 = 0xC000_0470u32
+
+pub const BASE_MCB_PAIR_COUNT_OFFSET: u64 = 0x04u64
+pub const BASE_MCB_MAPPING_OFFSET: u64 = 0x10u64
+
+@overflow(wrap)
+pub fn fsrtl_is_total_device_failure_pure(status: u32) -> u8 {
+    if (status & 0x8000_0000u32) == 0u32 {
+        return 0u8
+    }
+    if status == STATUS_CRC_ERROR_U32
+        || status == STATUS_DEVICE_DATA_ERROR_U32
+        || status == STATUS_IO_TIMEOUT_ALT_U32
+    {
+        return 0u8
+    }
+    1u8
+}
+
+@export("nb_fast_FsRtlIsTotalDeviceFailure")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_is_total_device_failure(status: u32) -> u8 {
+    fsrtl_is_total_device_failure_pure(status)
+}
+
+@overflow(wrap)
+pub fn mcb_lbn_or_hole(raw_u32: u32) -> i64 {
+    if raw_u32 == 0xFFFF_FFFFu32 { -1i64 } else { 0i64 }
+}
+
+@export("nb_fast_FsRtlGetNextBaseMcbEntry")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_get_next_base_mcb_entry(
+    mcb: u64,
+    run_index: u32,
+    vbn_out: u64,
+    lbn_out: u64,
+    sector_count_out: u64,
+) -> u8 needs { Hal } {
+    let pair_count = Hal.raw_load_u32(mcb + BASE_MCB_PAIR_COUNT_OFFSET)
+    if run_index >= pair_count {
+        return 0u8
+    }
+    let mapping = Hal.raw_load_u64(mcb + BASE_MCB_MAPPING_OFFSET)
+    let prev_vbn: u32 = if run_index == 0u32 {
+        0u32
+    } else {
+        Hal.raw_load_u32(mapping + ((run_index - 1u32).to_u64() << 3u64))
+    }
+    Hal.raw_store_u32(vbn_out, prev_vbn)
+    Hal.raw_store_u32(vbn_out + 4u64, if prev_vbn == 0xFFFF_FFFFu32 { 0xFFFF_FFFFu32 } else { 0u32 })
+
+    let idx_off = (run_index.to_u64() << 3u64)
+    let lbn = Hal.raw_load_u32(mapping + idx_off + 4u64)
+    Hal.raw_store_u32(lbn_out, lbn)
+    Hal.raw_store_u32(lbn_out + 4u64, if lbn == 0xFFFF_FFFFu32 { 0xFFFF_FFFFu32 } else { 0u32 })
+
+    let next_vbn = Hal.raw_load_u32(mapping + idx_off)
+    let count: u64 = (next_vbn - prev_vbn).to_u64()
+    Hal.raw_store_u64(sector_count_out, count)
+    1u8
+}

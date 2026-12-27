@@ -377,6 +377,8 @@ pub fn main() {
     let _ = nb_fast_io_get_requestor_process(0u64)
     let _ = nb_fast_io_is_operation_synchronous(0u64)
     let _ = nb_fast_rtl_query_process_placeholder_compat_mode()
+    let _ = nb_fast_fsrtl_is_total_device_failure(0u32)
+    let _ = nb_fast_fsrtl_get_next_base_mcb_entry(0u64, 0u32, 0u64, 0u64, 0u64)
     }
     }
 }

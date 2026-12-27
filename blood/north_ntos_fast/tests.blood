@@ -151,3 +151,15 @@ test "slice_shift_left_bits word-aligned, unaligned, tail, and full clear" {
     slice_shift_left_bits(mut w2, 66u32, 66u32)
     assert w2[0u64] == 0u32 && w2[1u64] == 0u32 && w2[2u64] == 0u32
 }
+
+test "fsrtl_is_total_device_failure_pure and mcb hole sentinel" {
+    assert fsrtl_is_total_device_failure_pure(0u32) == 0u8
+    assert fsrtl_is_total_device_failure_pure(0x0000_0103u32) == 0u8
+    assert fsrtl_is_total_device_failure_pure(STATUS_CRC_ERROR_U32) == 0u8
+    assert fsrtl_is_total_device_failure_pure(STATUS_DEVICE_DATA_ERROR_U32) == 0u8
+    assert fsrtl_is_total_device_failure_pure(STATUS_IO_TIMEOUT_ALT_U32) == 0u8
+    assert fsrtl_is_total_device_failure_pure(0xC000_0001u32) == 1u8
+    assert fsrtl_is_total_device_failure_pure(0xC000_0010u32) == 1u8
+    assert mcb_lbn_or_hole(0xFFFF_FFFFu32) == -1i64
+    assert mcb_lbn_or_hole(0x1234u32) == 0i64
+}

@@ -5286,7 +5286,10 @@ def build_payload_dll(
 
             if whole_kernel_mode:
                 api_file = sup_dir / "exports.txt"
-                api_syms = sorted(set(REQUIRED_RT_EXPORTS) | set(uniq_exports))
+                api_syms = sorted(
+                    s for s in (set(REQUIRED_RT_EXPORTS) | set(uniq_exports))
+                    if not s.startswith(("nb_fast_", "flex_zw_"))
+                )
                 api_file.write_text("\n".join(api_syms) + "\n", encoding="utf-8")
                 full_bc = sup_dir / "full.bc"
                 full_ll = sup_dir / "full.ll"
