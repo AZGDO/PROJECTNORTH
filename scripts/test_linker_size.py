@@ -1765,6 +1765,69 @@ class TestLinkerSize(unittest.TestCase):
         self.assertNotIn("ptrtoint", dm_out)
         self.assertIn("(ptr %arg_0, i64 0, i64 0, i64 0, i64 0)", dm_out)
 
+    def test_uwop_epilog_sharing(self) -> None:
+        fn_tpl = """.globl fn_{i}
+fn_{i}:
+.seh_proc fn_{i}
+\tpushq\t%rbp
+\t.seh_pushreg %rbp
+\tpushq\t%r15
+\t.seh_pushreg %r15
+\tpushq\t%r14
+\t.seh_pushreg %r14
+\tpushq\t%r13
+\t.seh_pushreg %r13
+\tpushq\t%r12
+\t.seh_pushreg %r12
+\tpushq\t%rbx
+\t.seh_pushreg %rbx
+\tsubq\t$136, %rsp
+\t.seh_stackalloc 136
+\t.seh_endprologue
+\txorl\t%eax, %eax
+\t.seh_startepilogue
+\taddq\t$136, %rsp
+\tpopq\t%rbx
+\tpopq\t%r12
+\tpopq\t%r13
+\tpopq\t%r14
+\tpopq\t%r15
+\tpopq\t%rbp
+\t.seh_endepilogue
+\tretq
+.seh_endproc
+"""
+        asm = "\t.text\n" + "\n".join(fn_tpl.format(i=i) for i in range(6))
+        ol_asm, n_hlp, saved = fpl._outline_seh_safe_asm(asm)
+        self.assertGreaterEqual(n_hlp, 1)
+        self.assertGreater(saved, 40)
+        self.assertIn("__pn_epi_0:", ol_asm)
+        self.assertEqual(ol_asm.count("\tjmp\t__pn_epi_0"), 6)
+        with tempfile.TemporaryDirectory() as td:
+            s_p = pathlib.Path(td) / "epi.S"
+            o_p = pathlib.Path(td) / "epi.obj"
+            d_p = pathlib.Path(td) / "epi.dll"
+            s_p.write_text(ol_asm, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            lld = nt.require_tool("lld-link", nt.find_lld_link(), "install lld-link")
+            readobj = nt.require_tool("llvm-readobj", nt.find_llvm_readobj(), "install llvm-readobj")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-c", str(s_p), "-o", str(o_p),
+            ])
+            subprocess.check_call([
+                str(lld), "/dll", "/noentry", "/merge:.xdata=.rdata",
+                "/export:fn_0", f"/out:{d_p}", str(o_p),
+            ])
+            uw = subprocess.check_output([str(readobj), "--unwind", str(d_p)], text=True)
+            self.assertIn("Version: 2", uw)
+            self.assertIn("UnwindCodeCount: 10", uw)
+            self.assertIn("PUSH_NONVOL reg=RBP", uw)
+            self.assertIn("PUSH_NONVOL reg=RBX", uw)
+            d_raw = d_p.read_bytes()
+            expected_xd = bytes.fromhex("02000a001216000600011100003000c000d000e000f00050")
+            self.assertIn(expected_xd, d_raw)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v68_tbaa_lkf_fix"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v38_tbaa_dm_exact_ol_lkf"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v2_dm_riprel_irout5_seh_ol"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v3_dm_riprel_irout5_seh_ol_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -6672,7 +6672,103 @@ def _outline_seh_safe_asm(
                         for k in range(i, i + plen):
                             u[k] = 0
 
-    if not helpers and not t_helpers and not p2_helpers:
+    # Pass 3 (unwind-exact shared epilogues via Win64 UNWIND_INFO v2 UWOP_EPILOG):
+    # Share repeated `[.seh_startepilogue;] [addq $imm, %rsp;] popq ...; [.seh_endepilogue;] retq`
+    # tails after `.seh_endprologue` into single `.pdata`/`.xdata`-backed stubs. Works with both
+    # Clang 19 (no `.seh_startepilogue`) and Clang 21 (with `.seh_startepilogue`). Each caller
+    # keeps its `.seh_endprologue` UNWIND_INFO intact and executes `jmp __pn_epi_<id>` (5 B).
+    _epi_reg_num = {"rbx": 3, "rbp": 5, "rsi": 6, "rdi": 7, "r12": 12, "r13": 13, "r14": 14, "r15": 15}
+    _epi_add_re = re.compile(r"^addq\s+\$(-?(?:0x[0-9a-fA-F]+|\d+)),\s+%rsp$")
+    _epi_pop_re = re.compile(r"^popq\s+%(rbx|rbp|rsi|rdi|r12|r13|r14|r15)$")
+    epi_sites: list[tuple[list[int], int, tuple[str, ...], int]] = []
+    in_fn = False
+    in_body = False
+    for ridx, rln in enumerate(out_lines):
+        st = rln.strip()
+        if not st or st.startswith("#") or st.startswith("//"):
+            continue
+        if st.startswith(".seh_proc"):
+            in_fn = True; in_body = False; continue
+        if st.startswith(".seh_endproc"):
+            in_fn = False; in_body = False; continue
+        if not in_fn:
+            continue
+        if st.startswith(".seh_endprologue"):
+            in_body = True; continue
+        if not in_body:
+            continue
+        norm = st.split("#", 1)[0].strip()
+        if norm != "retq":
+            continue
+        # Walk backwards strictly across uninterrupted popq + optional addq $imm, %rsp.
+        matched_idxs: list[int] = [ridx]
+        pops_rev: list[str] = []
+        imm_val = 0
+        saw_add = False
+        saw_end_epi = False
+        j = ridx - 1
+        while j >= 0:
+            jst = out_lines[j].strip()
+            if not jst or jst.startswith("#") or jst.startswith("//"):
+                j -= 1
+                continue
+            jnorm = jst.split("#", 1)[0].strip()
+            if jnorm == ".seh_endepilogue" and not saw_end_epi and not pops_rev and not saw_add:
+                saw_end_epi = True
+                matched_idxs.append(j)
+                j -= 1
+                continue
+            if jnorm == ".seh_startepilogue":
+                matched_idxs.append(j)
+                break
+            if jnorm.startswith(".") or jnorm.endswith(":"):
+                break
+            if not saw_add:
+                mp = _epi_pop_re.match(jnorm)
+                if mp is not None and len(pops_rev) < 8:
+                    pops_rev.append(mp.group(1))
+                    matched_idxs.append(j)
+                    j -= 1
+                    continue
+                ma = _epi_add_re.match(jnorm)
+                if ma is not None:
+                    iv = int(ma.group(1), 0)
+                    if iv > 0 and (iv % 8) == 0 and iv <= 524280:
+                        imm_val = iv
+                        saw_add = True
+                        matched_idxs.append(j)
+                        j -= 1
+                        continue
+            break
+        pops = list(reversed(pops_rev))
+        matched_idxs.reverse()
+        if pops or imm_val > 0:
+            epi_len = (0 if imm_val == 0 else (4 if imm_val <= 127 else 7))
+            epi_len += sum(1 if r in ("rbx", "rbp", "rsi", "rdi") else 2 for r in pops)
+            epi_len += 1  # retq
+            if 6 <= epi_len <= 255:
+                epi_sites.append((matched_idxs, imm_val, tuple(pops), epi_len))
+
+    epi_groups: dict[tuple[int, tuple[str, ...], int], list[list[int]]] = {}
+    for idxs, iv, pops_t, elen in epi_sites:
+        epi_groups.setdefault((iv, pops_t, elen), []).append(idxs)
+
+    epi_helpers: list[tuple[int, int, tuple[str, ...], int]] = []
+    for (iv, pops_t, elen), idxs_list in sorted(epi_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][2] - 5)):
+        cnt = len(idxs_list)
+        # Account for 12 B .pdata + ~16 B .xdata + elen B stub text.
+        meta_cost = 12 + (16 if iv > 128 else 12) + elen
+        net = cnt * (elen - 5) - meta_cost
+        if cnt >= 4 and net >= 8:
+            eid = len(epi_helpers)
+            epi_helpers.append((eid, iv, pops_t, elen))
+            est_saved += cnt * (elen - 5) - elen
+            for m_idxs in idxs_list:
+                for p in m_idxs[:-1]:
+                    out_lines[p] = ""
+                out_lines[m_idxs[-1]] = f"\tjmp\t__pn_epi_{eid}"
+
+    if not helpers and not t_helpers and not p2_helpers and not epi_helpers:
         return asm_text, 0, 0
     raw_helpers: list[tuple[str, tuple[str, ...]]] = []
     for hid, pat in enumerate(helpers):
@@ -6688,8 +6784,45 @@ def _outline_seh_safe_asm(
     )
     out_lines.append("\t.text")
     out_lines.extend(folded_lines)
+    if epi_helpers:
+        epi_xdata: list[str] = ['\t.section .xdata,"dr"']
+        epi_pdata: list[str] = ['\t.section .pdata,"dr"']
+        for eid, iv, pops_t, elen in epi_helpers:
+            out_lines.append(f"__pn_epi_{eid}:")
+            out_lines.append(f".Lpn_epi_b_{eid}:")
+            if iv > 0:
+                out_lines.append(f"\taddq\t${iv}, %rsp")
+            for r in pops_t:
+                out_lines.append(f"\tpopq\t%{r}")
+            out_lines.append("\tretq")
+            out_lines.append(f".Lpn_epi_e_{eid}:")
+            alloc_slots = 0 if iv == 0 else (1 if iv <= 128 else 2)
+            ncodes = 2 + alloc_slots + len(pops_t)
+            epi_xdata.append("\t.p2align 2")
+            epi_xdata.append(f".Lpn_epi_xd_{eid}:")
+            epi_xdata.append(f"\t.byte 0x02, 0x00, {ncodes}, 0x00")
+            epi_xdata.append(f"\t.byte {elen}, 0x16")
+            epi_xdata.append("\t.byte 0x00, 0x06")
+            if iv > 0:
+                if iv <= 128:
+                    op_info = (iv // 8) - 1
+                    epi_xdata.append(f"\t.byte 0x00, 0x{(op_info << 4) | 2:02x}")
+                else:
+                    epi_xdata.append("\t.byte 0x00, 0x01")
+                    epi_xdata.append(f"\t.short {iv // 8}")
+            for r in pops_t:
+                epi_xdata.append(f"\t.byte 0x00, 0x{_epi_reg_num[r] << 4:02x}")
+            if ncodes & 1:
+                epi_xdata.append("\t.short 0")
+            epi_pdata.append("\t.p2align 2")
+            epi_pdata.append(f"\t.long .Lpn_epi_b_{eid}@IMGREL")
+            epi_pdata.append(f"\t.long .Lpn_epi_e_{eid}@IMGREL")
+            epi_pdata.append(f"\t.long .Lpn_epi_xd_{eid}@IMGREL")
+        out_lines.extend(epi_xdata)
+        out_lines.extend(epi_pdata)
+        out_lines.append("\t.text")
     _ = (n_ff, n_pf)
-    return "\n".join(out_lines) + "\n", len(helpers) + len(t_helpers) + len(p2_helpers), est_saved
+    return "\n".join(out_lines) + "\n", len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved
 
 
 def _encode_de_mode(rax_mode: int, bkt: int, has_xmm: bool) -> int:
