@@ -1607,6 +1607,39 @@ class TestLinkerSize(unittest.TestCase):
         self.assertIn('call flex_lkf_enter_ra_s16"', out)
         self.assertEqual(out.count('alloca [208 x i8], align 16'), 2)  # 64 + 144
 
+    def test_zw_thunks_scan_and_emit(self) -> None:
+        manifest_path = pathlib.Path("/tmp/flex_native_ntoskrnl_v29b/fear_native_manifest.tsv")
+        if not REAL_NTOSKRNL.is_file() or not manifest_path.is_file():
+            self.skipTest("corpus or v29b manifest missing")
+        entries = fpl.parse_native_manifest(manifest_path)
+        thunks, link_rva, svc_rva = fpl._scan_zw_thunks(REAL_NTOSKRNL, entries)
+        self.assertEqual(len(thunks), 489)
+        self.assertEqual(link_rva, 0x6B0180)
+        self.assertEqual(svc_rva, 0x6C17C0)
+        asm = fpl._emit_zw_thunks_asm(thunks[:2], link_rva, svc_rva)
+        self.assertIn("g_flex_image_base(%rip)", asm)
+        self.assertIn(f"leaq    0x{link_rva:x}(%r10), %r11", asm)
+        self.assertIn(f"addq    $0x{svc_rva:x}, %r10", asm)
+        self.assertNotIn("gs:0x58", asm)
+        self.assertIn(f".global flex_zw_{thunks[0][0]:x}", asm)
+        # Verify E9 bypasses .bthnk for flex_zw_* symbols under ltcg_preserve_regs=True.
+        nt_raw = bytearray(REAL_NTOSKRNL.read_bytes())
+        nt_pe = fpl.parse_pe(nt_raw)
+        rva0, _ssn0, nm0 = thunks[0]
+        sym0 = f"flex_zw_{rva0:x}"
+        ent0 = fpl.ManifestEntry(rva=rva0, size=30, name=nm0, export_sym=sym0, native_sym=sym0, safe=1, reason="zw_thunk", preserve_rax=0)
+        patched, short_c, _, _, ltcg_patches = fpl._patch_manifest_trampolines(
+            nt_raw, nt_pe, [ent0], {sym0: 0x1000}, 0x1000000, set(), set(),
+            export_redirect_short=False, ltcg_preserve_regs=True,
+        )
+        self.assertEqual(patched, 1)
+        self.assertEqual(short_c, 0)
+        self.assertEqual(ltcg_patches, [])
+        foff0 = fpl.rva_to_off(nt_pe["secs"], rva0, len(nt_raw))
+        self.assertIsNotNone(foff0)
+        assert foff0 is not None
+        self.assertEqual(nt_raw[foff0], 0xE9)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

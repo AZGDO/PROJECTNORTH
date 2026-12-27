@@ -4668,6 +4668,84 @@ def _emit_native_blood_shim(kept_ir: list[pathlib.Path], dst_ll: pathlib.Path, w
     return dst_ll
 
 
+_ZW_STUB_PREFIX = bytes.fromhex("488bc4fa4883ec10509c6a10488d05")
+
+
+def _scan_zw_thunks(
+    base_ntoskrnl: pathlib.Path,
+    entries: list[ManifestEntry],
+) -> tuple[list[tuple[int, int, str]], int, int]:
+    """Identify Win11 x64 30-byte `Zw*` kernel service stubs matching the exact dispatch template.
+
+    Returns `(thunks, link_rva, svc_rva)` where each thunk is `(rva, ssn, name)`.
+    Requires every matched stub to agree on a single `KiServiceLinkage` (`retq`) RVA
+    and a single `KiServiceInternal` RVA.
+    """
+    raw = base_ntoskrnl.read_bytes()
+    pe = parse_pe(raw)
+    secs = pe["secs"]
+    hits: list[tuple[int, int, str, int, int]] = []
+    for e in entries:
+        if e.safe != 0 or "tail_to_raw_priv" not in e.reason or e.size != 30:
+            continue
+        off = rva_to_off(secs, e.rva, len(raw))
+        if off is None or off + 30 > len(raw):
+            continue
+        b = raw[off : off + 30]
+        if b[:15] != _ZW_STUB_PREFIX or b[19:21] != b"\x50\xb8" or b[25] != 0xE9:
+            continue
+        link_rel = struct.unpack_from("<i", b, 15)[0]
+        ssn = struct.unpack_from("<I", b, 21)[0]
+        jmp_rel = struct.unpack_from("<i", b, 26)[0]
+        link_rva = e.rva + 19 + link_rel
+        svc_rva = e.rva + 30 + jmp_rel
+        link_off = rva_to_off(secs, link_rva, len(raw))
+        if link_off is None or raw[link_off : link_off + 1] != b"\xC3":
+            continue
+        hits.append((e.rva, ssn, e.name, link_rva, svc_rva))
+    if not hits:
+        return [], 0, 0
+    links = {h[3] for h in hits}
+    svcs = {h[4] for h in hits}
+    if len(links) != 1 or len(svcs) != 1:
+        raise SystemExit(
+            f"ERROR: ambiguous Zw* dispatch targets: links={[hex(x) for x in sorted(links)]} "
+            f"svcs={[hex(x) for x in sorted(svcs)]}"
+        )
+    link_rva = next(iter(links))
+    svc_rva = next(iter(svcs))
+    if not (0 <= link_rva < 0x7FFF_FFFF and 0 <= svc_rva < 0x7FFF_FFFF):
+        raise SystemExit(f"ERROR: Zw* dispatch RVA out of imm32 range: link=0x{link_rva:x} svc=0x{svc_rva:x}")
+    return [(h[0], h[1], h[2]) for h in hits], link_rva, svc_rva
+
+
+def _emit_zw_thunks_asm(thunks: list[tuple[int, int, str]], link_rva: int, svc_rva: int) -> str:
+    """Emit compact 10-byte `flex_zw_<rva>` stubs sharing one KASLR-safe `flex_zw_enter`."""
+    lines = [
+        '.section .text,"xr"',
+        ".p2align 4",
+        "flex_zw_enter:",
+        "    movq    %rsp, %r10",
+        "    cli",
+        "    subq    $0x10, %rsp",
+        "    pushq   %r10",
+        "    pushfq",
+        "    pushq   $0x10",
+        "    movq    g_flex_image_base(%rip), %r10",
+        f"    leaq    0x{link_rva:x}(%r10), %r11",
+        "    pushq   %r11",
+        f"    addq    $0x{svc_rva:x}, %r10",
+        "    jmpq    *%r10",
+    ]
+    for rva, ssn, _name in thunks:
+        sym = f"flex_zw_{rva:x}"
+        lines.append(f".global {sym}")
+        lines.append(f"{sym}:")
+        lines.append(f"    movl    $0x{ssn:x}, %eax")
+        lines.append("    jmp     flex_zw_enter")
+    return "\n".join(lines) + "\n"
+
+
 def build_payload_dll(
     *,
     flex_native_dir: pathlib.Path | None,
@@ -4687,6 +4765,8 @@ def build_payload_dll(
     noname_exports: bool = False,
     base_ntoskrnl: pathlib.Path | None = None,
     extra_objs: list[pathlib.Path] | None = None,
+    zw_thunks: list[tuple[int, int, str]] | None = None,
+    zw_targets: tuple[int, int] = (0, 0),
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -4808,6 +4888,15 @@ def build_payload_dll(
         sp28_s.write_text("\n".join(tbl_lines) + "\n", encoding="utf-8")
         bbe._compile_cached(asm_flags, sp28_s, sp28_o, cache_dir, extra_hash=b"")
         rt_objs.append(sp28_o)
+    zw_export_syms: list[str] = []
+    if zw_thunks and zw_targets[0] > 0 and zw_targets[1] > 0:
+        zw_s = obj_dir / "rt_zw_thunks.S"
+        zw_o = obj_dir / "rt_zw_thunks.obj"
+        zw_s.write_text(_emit_zw_thunks_asm(zw_thunks, zw_targets[0], zw_targets[1]), encoding="utf-8")
+        bbe._compile_cached(asm_flags, zw_s, zw_o, cache_dir, extra_hash=b"")
+        rt_objs.append(zw_o)
+        zw_export_syms = [f"flex_zw_{rva:x}" for rva, _, _ in zw_thunks]
+        print(f"[flex-pe-link] zw_thunks={len(zw_thunks)} (link=0x{zw_targets[0]:x}, svc=0x{zw_targets[1]:x}, est={len(zw_thunks)*10 + 48:,} B)")
 
     # 2. Optional Blood `--native-x64` IR emit + strip + parallel compile (cached with blob dedup).
     ir_objs: list[pathlib.Path] = []
@@ -5399,9 +5488,15 @@ def build_payload_dll(
                 def_lines.append(f"  {sym} @{ord_cur} NONAME")
                 ord_map[sym] = ord_cur
                 ord_cur += 1
+        for sym in zw_export_syms:
+            if sym not in ord_map:
+                def_lines.append(f"  {sym} @{ord_cur} NONAME")
+                ord_map[sym] = ord_cur
+                ord_cur += 1
     else:
         def_lines.extend(f"  {rt_sym} DATA" for rt_sym in REQUIRED_RT_EXPORTS)
         def_lines.extend(f"  {sym}" for sym in uniq_exports if sym not in REQUIRED_RT_EXPORTS)
+        def_lines.extend(f"  {sym}" for sym in zw_export_syms if sym not in uniq_exports and sym not in REQUIRED_RT_EXPORTS)
     def_text = "\n".join(def_lines) + "\n"
 
     ph = hashlib.sha256()
@@ -6738,7 +6833,7 @@ def _patch_manifest_trampolines(
                     raise SystemExit(f"ERROR: original .reloc entry overlaps 5-byte trampoline at RVA 0x{ent.rva:x} ({ent.name})")
                 if b_rva in orig_dvrt_bytes:
                     raise SystemExit(f"ERROR: Win11 DVRT entry overlaps 5-byte trampoline at RVA 0x{ent.rva:x} ({ent.name})")
-            if ltcg_preserve_regs:
+            if ltcg_preserve_regs and not sym.startswith("flex_zw_"):
                 ent_mode = (
                     _encode_de_mode(int(ent.preserve_rax), de_bkt, de_has_xmm)
                     if de_bkt >= 0
@@ -7442,6 +7537,7 @@ def main() -> int:
     parser.add_argument("--rt-dir", type=pathlib.Path, default=DEFAULT_RT_DIR, help="Directory containing flex_native_rt.{c,S}")
     parser.add_argument("--extra-c", type=pathlib.Path, action="append", default=[], help="Optional extra C source(s) to compile into payload.dll")
     parser.add_argument("--fast-dir", type=pathlib.Path, default=None, help="Clean-room north_ntos_fast build dir (manifest.tsv, obj_x64/*.obj, optional prax.txt) overriding matching RVAs")
+    parser.add_argument("--rewrite-zw-thunks", action="store_true", help="Rewrite verified 30-byte Zw* syscall stubs via compact 10-byte KASLR-safe thunks (bypasses .bthnk)")
     parser.add_argument("--payload-dll", type=pathlib.Path, default=None, help="Reuse a prebuilt payload.dll (skips compile/link)")
     parser.add_argument("--link-all-safe", action="store_true", help="Link all safe=1 manifest symbols into payload.dll")
     parser.add_argument("--no-force-boot-export", action="store_true", help="Do not unconditionally root KiInitializeBootStructures in payload.dll")
@@ -7490,6 +7586,29 @@ def main() -> int:
 
     base_entries = parse_native_manifest(manifest_path)
     all_entries = base_entries
+    zw_thunks: list[tuple[int, int, str]] = []
+    zw_targets: tuple[int, int] = (0, 0)
+    if args.rewrite_zw_thunks:
+        zw_thunks, zw_link_rva, zw_svc_rva = _scan_zw_thunks(base_ntos, base_entries)
+        zw_targets = (zw_link_rva, zw_svc_rva)
+        zw_by_rva = {rva: (rva, ssn, nm) for rva, ssn, nm in zw_thunks}
+        if zw_by_rva:
+            all_entries = [
+                ManifestEntry(
+                    rva=e.rva,
+                    size=e.size,
+                    name=e.name,
+                    export_sym=f"flex_zw_{e.rva:x}",
+                    native_sym=f"flex_zw_{e.rva:x}",
+                    safe=1,
+                    reason="zw_thunk",
+                    preserve_rax=0,
+                )
+                if e.rva in zw_by_rva
+                else e
+                for e in all_entries
+            ]
+            print(f"[flex-pe-link] rewrite-zw-thunks: matched {len(zw_by_rva)} stubs (link=0x{zw_link_rva:x}, svc=0x{zw_svc_rva:x})")
     fast_objs: list[pathlib.Path] = []
     fast_prax_rvas: set[int] = set()
     if args.fast_dir is not None:
@@ -7511,7 +7630,7 @@ def main() -> int:
         seen_rvas: set[int] = set()
         n_ovr = 0
         n_res = 0
-        for e in base_entries:
+        for e in all_entries:
             fe = fast_by_rva.get(e.rva)
             if fe is not None:
                 if e.safe == 1:
@@ -7554,7 +7673,11 @@ def main() -> int:
             if args.link_all_safe
             else selected
         )
-        export_syms = [e.native_sym or e.export_sym for e in link_entries if (e.native_sym or e.export_sym)]
+        export_syms = [
+            e.native_sym or e.export_sym
+            for e in link_entries
+            if (e.native_sym or e.export_sym) and not (e.native_sym or "").startswith("flex_zw_")
+        ]
         if not args.no_force_boot_export:
             for e in all_entries:
                 if e.name == "KiInitializeBootStructures" and (e.native_sym or e.export_sym):
@@ -7578,6 +7701,8 @@ def main() -> int:
             noname_exports=args.noname_exports,
             base_ntoskrnl=base_ntos,
             extra_objs=fast_objs,
+            zw_thunks=zw_thunks,
+            zw_targets=zw_targets,
         )
 
     ltcg_rax = set(parse_rva_set(args.ltcg_preserve_rax_rvas) or set())
