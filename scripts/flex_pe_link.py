@@ -36,6 +36,7 @@ import shutil
 import subprocess
 import struct
 import sys
+import tempfile
 import threading
 import time
 
@@ -49,9 +50,9 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v64_home_slack_fix"
+NATIVE_IR_POSTPASS_VERSION = "native_v68_tbaa_lkf_fix"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
-PAYLOAD_CACHE_VERSION = "payload_dll_v36_suffix_fold"
+PAYLOAD_CACHE_VERSION = "payload_dll_v38_tbaa_dm_exact_ol_lkf"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -2551,45 +2552,216 @@ def _scan_safe_sp_tiers(
         (nm, va, vs) for nm, va, vs, _ro, _rs, ch in sec_rows
         if (ch & 0x20000000) != 0 and nm in (".text", "PAGE", "INIT") and vs > 0
     ]
+    # Allow `raw_priv`, `tail_to_raw_priv`, `reads_retaddr`, `stack_args`, and `calls_custom_abi`
+    # because the CFG + unwind verifier below measures exact `entry_rsp` arg offsets directly.
     bad_reasons = (
         "data_not_code",
         "custom_abi_livein",
         "import_thunk",
         "unknown",
         "special_abi",
-        "stack_args",
-        "raw_priv",
-        "tail_to_raw_priv",
-        "calls_custom_abi",
-        "reads_retaddr",
         "invalid_insn",
         "int29_stub",
+        "retpoline_rax",
         "xmm_abi_livein",
         "cfg_helper",
         "cfg_dispatch",
     )
-    term_re = re.compile(r"\t(?:ret\w*|jmp\w*|ud2|int3|iret\w*|sysret\w*|hlt)\b")
+    # Group chained `.pdata` chunks (UNW_FLAG_CHAININFO = 4) by root entry RVA.
+    def _chain_root(b: int) -> int:
+        seen: set[int] = set()
+        cur = b
+        while cur in pdata_by_beg and cur not in seen:
+            seen.add(cur)
+            _ce, cu = pdata_by_beg[cur]
+            uoff = _r2o(cu)
+            if uoff is None or uoff + 4 > len(pe_data):
+                return cur
+            vf, _pr, nc, _fr = struct.unpack_from("<BBBB", pe_data, uoff)
+            if ((vf >> 3) & 4) == 0:
+                return cur
+            ch_off = uoff + 4 + ((nc + 1) & ~1) * 2
+            if ch_off + 12 > len(pe_data):
+                return cur
+            cur = struct.unpack_from("<I", pe_data, ch_off)[0]
+        return cur
+
+    chunks_by_root: dict[int, list[tuple[int, int, int]]] = {}
+    for b, (e, u) in pdata_by_beg.items():
+        chunks_by_root.setdefault(_chain_root(b), []).append((b, e, u))
+
+    mem_alias_re = re.compile(r"(-?(?:0x[0-9a-f]+|\d+))?\(%(rsp|rbp|r11)\b([^)]*)\)")
+    lea_rsp_rbp_re = re.compile(r"\tleaq\t(-?(?:0x[0-9a-f]+|\d+))?\(%rsp\),\s*%rbp\b")
+    sub_rsp_re = re.compile(r"\tsubq\t\$(0x[0-9a-f]+|\d+),\s*%rsp\b")
+    add_rsp_re = re.compile(r"\taddq\t\$(0x[0-9a-f]+|\d+),\s*%rsp\b")
+    push_re = re.compile(r"\tpush[ql]?\t")
+    pop_re = re.compile(r"\tpop[ql]?\t")
+    ret_re = re.compile(r"\t(?:ret\w*|ud2|int3|iret\w*|sysret\w*|hlt)\b")
+    rbp_write_re = re.compile(r",\s*%(?:r|e)?bp[l]?\b|\tpop[ql]?\t%rbp\b|\t(?:inc|dec|neg|not|xchg)\w*\s+%(?:r|e)?bp[l]?\b")
+    r11_write_re = re.compile(r",\s*%r11[dwb]?\b|\tpop[ql]?\t%r11\b|\t(?:inc|dec|neg|not|xchg)\w*\s+%r11[dwb]?\b")
+    xmm_wide_re = re.compile(r"\b(?:mov(?:dqu|dqa|ups|aps|upd|apd|lpd|hpd)|[vp][a-z]+)\b[^\n]*%xmm")
+    ymm_wide_re = re.compile(r"%ymm")
+
+    def _parse_imm(s: str | None) -> int:
+        if not s:
+            return 0
+        return int(s, 16) if "0x" in s else int(s, 10)
+
+    def _extra_width(body: str) -> int:
+        if ymm_wide_re.search(body):
+            return 24
+        if xmm_wide_re.search(body):
+            return 8
+        return 0
+
+    def _eval_fn_max_arg(r: int, fsz: int, pro: int, insns: list[tuple[int, str]]) -> int | None:
+        if not insns or insns[0][0] != r:
+            return None
+        idx_by_addr = {a: i for i, (a, _) in enumerate(insns)}
+        rsp_off = 0
+        aliases: dict[str, int] = {}
+        start_i = 0
+        mx = 0
+        for i, (a, body) in enumerate(insns):
+            if a >= r + pro:
+                start_i = i
+                break
+            if push_re.search(body):
+                rsp_off -= 8
+            elif (sm := sub_rsp_re.search(body)):
+                rsp_off -= _parse_imm(sm.group(1))
+            elif re.search(r"\tmovq\t%rsp,\s*%r11\b", body):
+                aliases["r11"] = rsp_off
+            elif re.search(r"\tmovq\t%rsp,\s*%rbp\b", body):
+                aliases["rbp"] = rsp_off
+            elif (lm := lea_rsp_rbp_re.search(body)):
+                aliases["rbp"] = rsp_off + _parse_imm(lm.group(1))
+            elif "%rsp" in body and (
+                re.search(r"\bmov\w*\s+%rsp,", body)
+                or "\tlea" in body
+                or "\txchg" in body
+                or re.search(r",\s*%rsp\b", body)
+            ):
+                return None
+            xw = _extra_width(body)
+            for mm in mem_alias_re.finditer(body):
+                ds, reg, rest = mm.group(1), mm.group(2), mm.group(3)
+                if reg in aliases and not rest.strip():
+                    eo = aliases[reg] + _parse_imm(ds) + xw
+                    if eo > mx:
+                        mx = eo
+        if rsp_off != -fsz:
+            return None
+        states: dict[int, tuple[int, bool, bool]] = {start_i: (-fsz, "r11" in aliases, "rbp" in aliases)}
+        wl = [start_i]
+        visited = 0
+        while wl:
+            i = wl.pop()
+            _a, body = insns[i]
+            ro, h11, hbp = states[i]
+            visited += 1
+            if visited > 40000:
+                return None
+            if ("\tjmp" in body and "*" in body) or ("rep" in body and "%rsp" in body):
+                return None
+            cur_a: dict[str, int] = {"rsp": ro}
+            if h11:
+                cur_a["r11"] = aliases["r11"]
+            if hbp:
+                cur_a["rbp"] = aliases["rbp"]
+            is_lea = "\tlea" in body
+            xw = _extra_width(body)
+            for mm in mem_alias_re.finditer(body):
+                ds, reg, rest = mm.group(1), mm.group(2), mm.group(3)
+                if reg not in cur_a:
+                    continue
+                if rest.strip():
+                    if reg == "rsp":
+                        return None
+                    continue
+                if reg == "rsp" and ds and ds.startswith("-"):
+                    return None
+                eo = cur_a[reg] + _parse_imm(ds)
+                if eo >= 0 and is_lea:
+                    # Escaping address of return-address slot or caller stack arg area -> reject.
+                    return None
+                if eo > 0 and eo + xw > mx:
+                    mx = eo + xw
+            nro, nh11, nhbp = ro, h11, hbp
+            if "\tpopq\t%rbp" in body:
+                nro += 8
+                nhbp = False
+            elif pop_re.search(body):
+                nro += 8
+            elif push_re.search(body):
+                nro -= 8
+            elif (am := add_rsp_re.search(body)):
+                nro += _parse_imm(am.group(1))
+            elif (sm := sub_rsp_re.search(body)):
+                nro -= _parse_imm(sm.group(1))
+            elif "%rsp" in body and (
+                re.search(r",\s*%rsp\b", body)
+                or "\txchg" in body
+                or re.search(r"\bmov\w*\s+%rsp,", body)
+            ):
+                return None
+            if "\tcall" in body or (nh11 and r11_write_re.search(body)):
+                nh11 = False
+            if nhbp and rbp_write_re.search(body):
+                return None
+            if nro > 0:
+                return None
+            if ret_re.search(body):
+                continue
+            jm = _JCC_TGT_RE.search(body)
+            if jm:
+                mnem, ts = jm.group(1), jm.group(2)
+                tgt = int(ts, 16) - img_base
+                ti = idx_by_addr.get(tgt)
+                if ti is None:
+                    return None
+                succs = [ti] if mnem == "jmp" else [ti, i + 1]
+            else:
+                succs = [i + 1]
+            for si in succs:
+                if si >= len(insns):
+                    return None
+                st = (nro, nh11, nhbp)
+                prev = states.get(si)
+                if prev is None:
+                    states[si] = st
+                    wl.append(si)
+                elif prev[0] != nro:
+                    return None
+                else:
+                    merged = (nro, prev[1] and nh11, prev[2] and nhbp)
+                    if merged != prev:
+                        states[si] = merged
+                        wl.append(si)
+        return mx
+
     max_arg_by_rva: dict[int, int] = {}
     hex_pfx = f"{img_base:x}"[:2]
     for _nm, sva, svs in scan_secs:
-        cands: dict[int, tuple[int, int, int]] = {}
+        wanted: list[tuple[int, list[tuple[int, int, int]], int, int]] = []
         for e in eff_manifest:
             if e.safe or any(b in e.reason for b in bad_reasons):
                 continue
-            if e.rva in chained_targets:
+            if e.rva not in pdata_by_beg:
                 continue
-            pd = pdata_by_beg.get(e.rva)
-            if pd is None:
+            chs = sorted(chunks_by_root.get(e.rva, ()))
+            if not chs or chs[0][0] != e.rva:
                 continue
-            pend, uw = pd
-            if pend in all_begs:
-                continue
-            if sva <= e.rva and pend <= sva + svs:
-                res = _uw_size_prolog(uw)
+            if all(sva <= b and ee <= sva + svs for b, ee, _ in chs):
+                res = _uw_size_prolog(chs[0][2])
                 if res is not None:
-                    cands[e.rva] = (pend, res[0], res[1])
-        if not cands:
+                    wanted.append((e.rva, chs, res[0], res[1]))
+        if not wanted:
             continue
+        chunk_map: dict[int, tuple[int, int]] = {}
+        for r, chs, _, _ in wanted:
+            for b, ee, _ in chs:
+                chunk_map[b] = (r, ee)
         proc = subprocess.Popen(
             [
                 str(objdump), "-d", "--no-show-raw-insn",
@@ -2601,11 +2773,9 @@ def _scan_safe_sp_tiers(
             text=True,
         )
         assert proc.stdout is not None
+        fn_ins: dict[int, list[tuple[int, str]]] = {r: [] for r, _, _, _ in wanted}
         cur_r: int | None = None
-        cur_end = cur_fsz = cur_pro = cur_mx = 0
-        cur_bad = False
-        cur_epilog = False
-        cur_last_term = False
+        cur_ee = 0
         for ln in proc.stdout:
             if not ln.startswith(hex_pfx):
                 continue
@@ -2613,79 +2783,17 @@ def _scan_safe_sp_tiers(
             if colon < 0:
                 continue
             addr = int(ln[:colon], 16) - img_base
-            if cur_r is not None and addr >= cur_end:
-                if not cur_bad and cur_last_term:
-                    max_arg_by_rva[cur_r] = cur_mx
+            if cur_r is not None and addr >= cur_ee:
                 cur_r = None
-            if cur_r is None and addr in cands:
-                cur_end, cur_fsz, cur_pro = cands[addr]
-                cur_r = addr
-                cur_mx = 0
-                cur_bad = False
-                cur_epilog = False
-                cur_last_term = False
-            if cur_r is None or cur_bad:
-                continue
-            body = ln[colon + 1 :]
-            cur_last_term = term_re.search(body) is not None
-            if addr < cur_r + cur_pro:
-                # Never allow prologue aliases of %rsp (e.g. `mov %rsp, %r11` or `lea -0x1f0(%rsp), %rbp`)
-                # because the body can read caller stack args through that alias invisible to (%rsp) scans.
-                if "%rsp" in body and (
-                    re.search(r"\bmov\w*\s+%rsp,", body)
-                    or "\tlea" in body
-                    or "\txchg" in body
-                ):
-                    cur_bad = True
-                continue
-            if "\tjmp" in body and "*" in body:
-                cur_bad = True
-                continue
-            if "rep" in body and "%rsp" in body:
-                cur_bad = True
-                continue
-            if "%rsp" in body:
-                if "\tpop" in body or re.search(r"\baddq\t\$0x[0-9a-f]+,\s*%rsp\b", body):
-                    cur_epilog = True
-                    continue
-                if cur_epilog:
-                    cur_bad = True
-                    continue
-                if (
-                    "\tpush" in body
-                    or "\txchg" in body
-                    or re.search(r",\s*%rsp\b", body)
-                    or re.search(r"\bmov\w*\s+%rsp,", body)
-                ):
-                    cur_bad = True
-                    continue
-                is_lea = "\tlea" in body
-                for mm in _RSP_MEM_OP_RE.finditer(body):
-                    tok = mm.group(0)
-                    if "," in tok:
-                        cur_bad = True
-                        break
-                    disp_s = mm.group(1)
-                    if disp_s and disp_s.startswith("-"):
-                        cur_bad = True
-                        break
-                    disp = int(disp_s, 16) if disp_s else 0
-                    if disp >= cur_fsz:
-                        if is_lea:
-                            # Escaping address of caller stack arg area -> conservative reject.
-                            cur_bad = True
-                            break
-                        ao = disp - cur_fsz
-                        if ao > cur_mx:
-                            cur_mx = ao
-            jm = _JCC_TGT_RE.search(body)
-            if jm:
-                tgt = int(jm.group(2), 16) - img_base
-                if not (cur_r <= tgt < cur_end):
-                    cur_bad = True
-        if cur_r is not None and not cur_bad and cur_last_term:
-            max_arg_by_rva[cur_r] = cur_mx
+            if cur_r is None and addr in chunk_map:
+                cur_r, cur_ee = chunk_map[addr]
+            if cur_r is not None:
+                fn_ins[cur_r].append((addr, ln[colon + 1 :]))
         proc.wait()
+        for r, _chs, fsz, pro in wanted:
+            mx = _eval_fn_max_arg(r, fsz, pro, fn_ins[r])
+            if mx is not None:
+                max_arg_by_rva[r] = mx
     return max_arg_by_rva
 
 
@@ -3460,10 +3568,17 @@ def _build_exact_own_lkf(
             elif op == 2:
                 sz += info * 8 + 8
                 i += 1
+            elif op == 3:
+                # UWOP_SET_FPREG: 1 slot, sets frame pointer, adds 0 to stack allocation.
+                i += 1
             elif op in (4, 8):
                 i += 2
             elif op in (5, 9):
                 i += 3
+            elif op == 10:
+                # UWOP_PUSH_MACHFRAME: 1 slot, 48 B with error code else 40 B.
+                sz += 48 if info else 40
+                i += 1
             else:
                 return -1
         if (vf >> 3) & 4:
@@ -3486,7 +3601,7 @@ def _build_exact_own_lkf(
         "f_sub_1406aee40": 48,
     }
     for e in eff_manifest:
-        if not e.safe:
+        if not e.safe and e.reason != "mid_target":
             continue
         nm = f"f_{e.name}"
         ur = pdata_by_beg.get(e.rva)
@@ -3649,6 +3764,628 @@ def _rewrite_f_to_sysv5(text: str) -> str:
         if "fastcc" in ln and "@blood$fear_out_fear_out.f_" in ln and not _F_SM_CHUNK_RE.search(ln):
             raise SystemExit(f"VERIFY FAILED: leftover fastcc @blood$...f_ after sysv5 rewrite:\n  {ln[:220]}")
     return out
+
+
+_TBAA_DEF_RE = re.compile(
+    r'^(define [^\n]*?@("[^"]+"|[\w.$]+)\(([^\n]*)\)[^\{\n]*\{\n)(.*?)(^\})',
+    re.MULTILINE | re.DOTALL,
+)
+_TBAA_META_ID_RE = re.compile(r"^!(\d+)\s*=", re.MULTILINE)
+_TBAA_GEP_ARG0_RE = re.compile(r"^\s*(%[\w.$-]+) = getelementptr inbounds (?:nuw )?i8, ptr %arg_0\b")
+_TBAA_ITP_RE = re.compile(r"^\s*(%[\w.$-]+) = inttoptr i64 ")
+_TBAA_LD_NV_RE = re.compile(r"^\s*%[\w.$-]+ = load (?!volatile )[^\n]*?, ptr (%[\w.$-]+)(?:,[^\n]*?)?$")
+_TBAA_ST_NV_RE = re.compile(r"^\s*store (?!volatile )[^\n]*?, ptr (%[\w.$-]+)(?:,[^\n]*?)?$")
+_TBAA_LD_V_RE = re.compile(r"^\s*%[\w.$-]+ = load volatile [^\n]*?, ptr (%[\w.$-]+)(?:,[^\n]*?)?$")
+_TBAA_ST_V_RE = re.compile(r"^\s*store volatile [^\n]*?, ptr (%[\w.$-]+)(?:,[^\n]*?)?$")
+_TBAA_PTR_ARG0_RE = re.compile(r"\bptr\b[^,]*%arg_0(?![\w.$-])")
+
+
+def _extract_ptr_operand(ln: str) -> str | None:
+    """Fast extraction of the final `ptr %reg` operand from a load/store line."""
+    p = ln.find(", ptr %")
+    if p < 0:
+        return None
+    s = p + 6
+    e = ln.find(",", s)
+    return ln[s:] if e < 0 else ln[s:e]
+
+
+def _annotate_disjoint_tbaa(text: str) -> tuple[str, int, int]:
+    """Tag `Mem` (`%arg_0` non-volatile) and guest (`inttoptr` volatile) accesses with disjoint `!tbaa`.
+
+    Soundness: `%arg_0` (entry-thunk `Mem` struct) never escapes to guest memory (`ptr_escapes=0`)
+    and `mem.sp`/`mem.xmm_ptr` point to disjoint stack buffers outside `Mem`.
+    """
+    if "load volatile " not in text and "store volatile " not in text:
+        return text, 0, 0
+    nxt = 0
+    if "\n!" in text:
+        for ln in text.splitlines():
+            if len(ln) > 2 and ln[0] == "!" and ln[1].isdigit():
+                eq = ln.find(" =")
+                if eq > 1:
+                    try:
+                        v = int(ln[1:eq]) + 1
+                        if v > nxt:
+                            nxt = v
+                    except ValueError:
+                        pass
+    n_root, n_mem_t, n_guest_t, n_mem_m, n_guest_m = nxt, nxt + 1, nxt + 2, nxt + 3, nxt + 4
+    mem_suf = f", !tbaa !{n_mem_m}"
+    guest_suf = f", !tbaa !{n_guest_m}"
+    n_mem = 0
+    n_guest = 0
+
+    lines = text.splitlines()
+    n_lines = len(lines)
+    i = 0
+    while i < n_lines:
+        ln = lines[i]
+        if not ln.startswith("define "):
+            i += 1
+            continue
+        is_mem_fn = "%arg_0" in ln and "ptr " in ln and bool(_TBAA_PTR_ARG0_RE.search(ln))
+        # Find closing `}` of function body.
+        j = i + 1
+        while j < n_lines and lines[j] != "}":
+            j += 1
+        if j >= n_lines:
+            break
+        mem_ptrs = {"%arg_0"} if is_mem_fn else set()
+        guest_ptrs: set[str] = set()
+        has_vol = False
+        for k in range(i + 1, j):
+            bl = lines[k]
+            if is_mem_fn and " = getelementptr inbounds " in bl and "ptr %arg_0" in bl:
+                if "i8, ptr %arg_0" in bl:
+                    eq = bl.find(" = ")
+                    if eq > 0:
+                        mem_ptrs.add(bl[:eq].strip())
+            elif " = inttoptr i64 " in bl:
+                eq = bl.find(" = ")
+                if eq > 0:
+                    guest_ptrs.add(bl[:eq].strip())
+            if not has_vol and "volatile " in bl:
+                has_vol = True
+        if mem_ptrs or (has_vol and guest_ptrs):
+            for k in range(i + 1, j):
+                bl = lines[k]
+                if "!tbaa" in bl:
+                    continue
+                if "volatile " in bl:
+                    if not guest_ptrs:
+                        continue
+                    s = bl.lstrip()
+                    if s.startswith("store volatile ") or " = load volatile " in s:
+                        op = _extract_ptr_operand(s)
+                        if op is not None and op in guest_ptrs:
+                            lines[k] = bl + guest_suf
+                            n_guest += 1
+                elif is_mem_fn and ("store " in bl or " = load " in bl):
+                    s = bl.lstrip()
+                    if s.startswith("store ") or " = load " in s:
+                        op = _extract_ptr_operand(s)
+                        if op is not None and op in mem_ptrs:
+                            lines[k] = bl + mem_suf
+                            n_mem += 1
+        i = j + 1
+
+    if n_mem == 0 and n_guest == 0:
+        return text, 0, 0
+    meta = (
+        f'\n!{n_root} = !{{!"pn_tbaa_root"}}\n'
+        f'!{n_mem_t} = !{{!"pn_mem", !{n_root}, i64 0}}\n'
+        f'!{n_guest_t} = !{{!"pn_guest", !{n_root}, i64 0}}\n'
+        f'!{n_mem_m} = !{{!{n_mem_t}, !{n_mem_t}, i64 0}}\n'
+        f'!{n_guest_m} = !{{!{n_guest_t}, !{n_guest_t}, i64 0}}\n'
+    )
+    out = "\n".join(lines) + ("\n" if text.endswith("\n") else "")
+    return out + meta, n_mem, n_guest
+
+
+_DM_FIELDS = (8, 16, 24, 32, 40, 48)
+_DM_EXT_READS: dict[str, set[int]] = {
+    "flex_sysv_call_x64_sp_mem": {8, 16, 48},
+    "flex_sysv_call_x64_sp8_mem": {8, 16, 48},
+    "flex_sysv_call_x64_sp0_mem": {8, 16, 48},
+    "flex_sysv_call_x64_sp14_mem": {8, 16, 48},
+    "flex_sysv_call_x64_sp_mem28": {8, 16, 48},
+    "flex_memset_6c3a40": set(),
+}
+_DM_EXT_MUST_KILL: dict[str, set[int]] = {
+    "flex_memset_6c3a40": {8, 24, 48},
+}
+
+
+def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
+    """Whole-kernel interprocedural dead call-site arg scrubber and dead `Mem` store eliminator.
+
+    Replaces non-constant internal call arguments targeting provably dead `i64 %arg_1..4` slots
+    with `0` (preserving every function signature and alias), then runs an exact backward
+    may-liveness least fixpoint over `Mem` shadow offsets `{8, 16, 24, 32, 40, 48}` (treating
+    entry-thunk exits as dead, `mem_bridge` as reading `{8, 16, 48}`, `flex_memset_6c3a40` as
+    killing `{8, 24, 48}`, and conservatively pinning any unknown pointer escape).
+    """
+    ext_decls = set(re.findall(r'^declare [^\n]*?@("[^"]+"|[\w.$]+)\(', text, re.MULTILINE))
+    call_re = re.compile(
+        r'^(\s*(?:%[\w.$-]+ = )?(?:tail |musttail )?call [^\n]*?@("[^"]+"|[\w.$]+)\()([^\n]*)(\)[^\n]*)$'
+    )
+    label_re = re.compile(r'^("[^"]+"|[\w.$-]+):(?:\s*;.*)?$')
+    br_lbl_re = re.compile(r'label %("[^"]+"|[\w.$-]+)')
+    def_lhs_re = re.compile(r"^\s*(%[\w.$-]+) = (.*)")
+    tok_re = re.compile(r"%[\w.$-]+")
+    arg_pats = [re.compile(rf"%arg_{i}(?![\w.$-])") for i in range(1, 5)]
+    ld_re = re.compile(r"^\s*(%[\w.$-]+) = load i64, ptr (%[\w.$-]+)(?:[,\s]|$)")
+    st_re = re.compile(r"^\s*store i64 (%[\w.$-]+|-?\d+|undef|poison), ptr (%[\w.$-]+)(?:[,\s]|$)")
+    memset_re = re.compile(
+        r"^\s*call void @llvm\.memset\.p0\.i64\([^)]*ptr[^%]*?(%[\w.$-]+),\s*i8\s+\d+,\s*i64\s+(\d+),\s*i1\s+false\)"
+    )
+    phi_ptr_re = re.compile(r"^\s*(%[\w.$-]+) = phi ptr (.*)$")
+    sel_i64_re = re.compile(r"^\s*(%[\w.$-]+) = select i1 [^,]+, i64 (\d+), i64 (\d+)\s*$")
+    phi_i64_re = re.compile(r"^\s*(%[\w.$-]+) = phi i64 (.*)$")
+
+    fns: dict[str, str] = {}
+    fn_p0: dict[str, str] = {}
+    fn_hdr: dict[str, str] = {}
+    eligible_callees: set[str] = set()
+    all_defs_body: dict[str, tuple[str, str]] = {}
+    for m in _TBAA_DEF_RE.finditer(text):
+        hdr, name, params, body = m.group(1), m.group(2), m.group(3), m.group(4)
+        all_defs_body[name] = (params, body)
+        if not name.startswith('"blood$fear_out_fear_out.'):
+            continue
+        p0_s = params.split(",", 1)[0].strip()
+        if not p0_s.startswith("ptr ") or "dereferenceable(32)" in p0_s or "sret(" in p0_s:
+            continue
+        if "dereferenceable(64)" not in p0_s and "x86_64_sysvcc" not in hdr:
+            continue
+        p0 = p0_s.rsplit(None, 1)[-1]
+        if p0 not in ("%arg_0", "%0"):
+            continue
+        fns[name] = body
+        fn_p0[name] = p0
+        fn_hdr[name] = p0_s
+        ps = [p.strip() for p in params.split(",")]
+        if len(ps) == 5 and all(ps[i].startswith("i64 ") and ps[i].endswith(f" %arg_{i}") for i in range(1, 5)):
+            eligible_callees.add(name)
+
+    if not fns:
+        return text, 0, 0
+
+    ext_reads: dict[str, set[int]] = {k: set(v) for k, v in _DM_EXT_READS.items()}
+    # Auto-classify pure `readnone` internal helpers (e.g. `fear_sys_port_in`/`out`) taking `ptr %arg_0`.
+    for name, body in fns.items():
+        p0 = fn_p0[name]
+        for ln in body.splitlines():
+            if "call " in ln and p0 in ln:
+                cm = call_re.match(ln)
+                if cm:
+                    cal = cm.group(2)
+                    if cal not in fns and cal not in ext_decls and cal not in ext_reads:
+                        info = all_defs_body.get(cal)
+                        if info is not None:
+                            cp, cb = info
+                            cp0 = cp.split(",", 1)[0].strip()
+                            if (
+                                "readnone" in cp0
+                                and "getelementptr" not in cb
+                                and "load " not in cb
+                                and "store " not in cb
+                                and "call " not in cb.replace("asm sideeffect", "")
+                            ):
+                                ext_reads[cal] = set()
+
+    # Step 1: exact dead-arg least fixpoint over `i64 %arg_1..4`.
+    direct_use: dict[str, int] = {}
+    arg_edges: dict[str, list[tuple[int, str, int]]] = {}
+    for name, body in fns.items():
+        du = 0
+        edges: list[tuple[int, str, int]] = []
+        for ln in body.splitlines():
+            if "%arg_" not in ln:
+                continue
+            s = ln.strip()
+            cm = call_re.match(ln)
+            if cm and cm.group(2) in eligible_callees:
+                parts = [p.strip() for p in cm.group(3).split(",")]
+                if len(parts) == 5:
+                    for ci in range(1, 5):
+                        for ai in range(4):
+                            if arg_pats[ai].search(parts[ci]):
+                                edges.append((ai, cm.group(2), ci - 1))
+                    for ai in range(4):
+                        if arg_pats[ai].search(parts[0]):
+                            du |= 1 << ai
+                    continue
+            for ai in range(4):
+                if arg_pats[ai].search(s):
+                    du |= 1 << ai
+        direct_use[name] = du
+        if edges:
+            arg_edges[name] = edges
+
+    live_arg = dict(direct_use)
+    changed = True
+    while changed:
+        changed = False
+        for name, edges in arg_edges.items():
+            lm = live_arg[name]
+            for ab, cal, cb in edges:
+                if (live_arg[cal] >> cb) & 1:
+                    lm |= 1 << ab
+            if lm != live_arg[name]:
+                live_arg[name] = lm
+                changed = True
+
+    n_dead_args = 0
+
+    def _scrub_args(m: re.Match[str]) -> str:
+        nonlocal n_dead_args
+        name = m.group(2)
+        if name not in fns:
+            return m.group(0)
+        lines = m.group(4).splitlines()
+        out_ln: list[str] = []
+        mod = False
+        for ln in lines:
+            cm = call_re.match(ln)
+            if cm and cm.group(2) in eligible_callees:
+                lm = live_arg[cm.group(2)]
+                if lm != 0b1111:
+                    parts = cm.group(3).split(",")
+                    if len(parts) == 5:
+                        pc = False
+                        for ci in range(1, 5):
+                            if not ((lm >> (ci - 1)) & 1):
+                                sp = parts[ci].rsplit(None, 1)
+                                if (
+                                    len(sp) == 2
+                                    and sp[1] not in ("0", "undef", "poison")
+                                    and not sp[1].lstrip("-").isdigit()
+                                ):
+                                    parts[ci] = f"{sp[0]} 0"
+                                    n_dead_args += 1
+                                    pc = True
+                        if pc:
+                            ln = f"{cm.group(1)}{','.join(parts)}{cm.group(4)}"
+                            mod = True
+            out_ln.append(ln)
+        if mod:
+            nb = "\n".join(out_ln)
+            fns[name] = nb
+            return m.group(1) + nb + "\n" + m.group(5)
+        return m.group(0)
+
+    out_text = _TBAA_DEF_RE.sub(_scrub_args, text)
+
+    # Step 2: per-field backward may-liveness least fixpoint over `Mem` shadow offsets.
+    fn_data: dict[str, tuple[list[tuple[list[tuple[int, int | str, int]], list[int], bool]], dict[int, set[int]], dict[tuple[int, int], set[int]]]] = {}
+    pinned_field: dict[int, set[str]] = {f: set() for f in _DM_FIELDS}
+    pinned_all: set[str] = set()
+    store_line_idx: dict[str, dict[tuple[int, int], int]] = {}
+
+    for name, body in fns.items():
+        p0 = fn_p0[name]
+        ep0 = re.escape(p0)
+        gep_re = re.compile(rf"^\s*(%[\w.$-]+) = getelementptr inbounds (?:nuw )?i8, ptr {ep0}, i64 (8|16|24|32|40|48)\b")
+        gep_56_re = re.compile(rf"^\s*(%[\w.$-]+) = getelementptr inbounds (?:nuw )?i8, ptr {ep0}, i64 56\b")
+        gep_var_re = re.compile(rf"^\s*(%[\w.$-]+) = getelementptr inbounds (?:nuw )?i8, ptr {ep0}, i64 (%[\w.$-]+)\b")
+        p0_tok = re.compile(rf"{ep0}(?![\w.$-])")
+        lines = body.splitlines()
+        g2off = {gm.group(1): int(gm.group(2)) for ln in lines if (gm := gep_re.match(ln))}
+        i64_sets: dict[str, set[int]] = {}
+        for ln in lines:
+            sm = sel_i64_re.match(ln)
+            if sm:
+                i64_sets[sm.group(1)] = {int(sm.group(2)), int(sm.group(3))}
+            else:
+                pm = phi_i64_re.match(ln)
+                if pm:
+                    vals = re.findall(r"\[\s*([^,\s]+)\s*,", pm.group(2))
+                    if vals and all(v.isdigit() for v in vals):
+                        i64_sets[pm.group(1)] = {int(v) for v in vals}
+        var_g_offs: dict[str, set[int]] = {}
+        for ln in lines:
+            vm = gep_var_re.match(ln)
+            if vm:
+                if vm.group(2) in i64_sets:
+                    var_g_offs[vm.group(1)] = i64_sets[vm.group(2)]
+                else:
+                    pinned_all.add(name)
+        phi_ptrs: set[str] = set()
+        p_chg = True
+        while p_chg:
+            p_chg = False
+            for ln in lines:
+                pm = phi_ptr_re.match(ln)
+                if pm and pm.group(1) not in g2off:
+                    incs = re.findall(r"\[\s*(%[\w.$-]+)\s*,", pm.group(2))
+                    if incs and all(t in g2off for t in incs) and len({g2off[t] for t in incs}) == 1:
+                        g2off[pm.group(1)] = g2off[incs[0]]
+                        phi_ptrs.add(pm.group(1))
+                        p_chg = True
+        for ln in lines:
+            if gep_56_re.match(ln):
+                continue
+            mm = memset_re.match(ln)
+            if mm and mm.group(1) in g2off:
+                continue
+            vm = gep_var_re.match(ln)
+            if vm and vm.group(1) in var_g_offs:
+                continue
+            if var_g_offs:
+                ldm = ld_re.match(ln)
+                if ldm and ldm.group(2) in var_g_offs:
+                    for o in var_g_offs[ldm.group(2)]:
+                        if o in pinned_field:
+                            pinned_field[o].add(name)
+                    continue
+                stm = st_re.match(ln)
+                if stm and stm.group(2) in var_g_offs:
+                    for o in var_g_offs[stm.group(2)]:
+                        if o in pinned_field:
+                            pinned_field[o].add(name)
+                    continue
+                for t in tok_re.findall(ln):
+                    if t in var_g_offs:
+                        for o in var_g_offs[t]:
+                            if o in pinned_field:
+                                pinned_field[o].add(name)
+            if g2off and not ld_re.match(ln) and not st_re.match(ln) and not gep_re.match(ln) and not phi_ptr_re.match(ln):
+                for t in tok_re.findall(ln):
+                    if t in g2off:
+                        pinned_field[g2off[t]].add(name)
+            elif phi_ptr_re.match(ln):
+                pm = phi_ptr_re.match(ln)
+                if pm and pm.group(1) not in phi_ptrs:
+                    for t in tok_re.findall(pm.group(2)):
+                        if t in g2off:
+                            pinned_field[g2off[t]].add(name)
+            if p0 in ln:
+                if 'asm sideeffect "call flex_lkf_enter"' in ln or 'asm sideeffect "call flex_lxmm_enter"' in ln:
+                    continue
+                cm = call_re.match(ln)
+                if cm:
+                    cal, args = cm.group(2), cm.group(3)
+                    if cal in ext_reads:
+                        continue
+                    if cal in ext_decls or cal not in fns:
+                        pinned_all.add(name)
+                    elif not re.search(rf"^\s*ptr\b[^,]*{ep0}(?![\w.$-])", args):
+                        pinned_all.add(name)
+                elif not gep_re.match(ln) and not ld_re.match(ln) and not st_re.match(ln):
+                    if p0_tok.search(ln):
+                        pinned_all.add(name)
+
+        bb_name = "entry"
+        bbs: list[tuple[list[tuple[int, int | str, int]], list[str], bool]] = []
+        bb_map: dict[str, int] = {}
+        cur_events: list[tuple[int, int | str, int]] = []
+        cur_succs: list[str] = []
+        cur_is_ret = False
+        store_info: dict[tuple[int, int], str] = {}
+        load_info: dict[tuple[int, int], str] = {}
+        loads_by_reg: dict[str, tuple[int, int]] = {}
+        uses_of: dict[str, list[tuple[str, int | str, int]]] = {}
+        phi_sel_deps: dict[str, list[str]] = {}
+        first_blk = True
+        sid_ctr: dict[int, int] = {}
+        lid_ctr: dict[int, int] = {}
+        sli: dict[tuple[int, int], int] = {}
+        has_g = bool(g2off) and (name not in pinned_all)
+
+        def _flush_bb() -> None:
+            nonlocal cur_events, cur_succs, cur_is_ret
+            bb_map[bb_name] = len(bbs)
+            bbs.append((cur_events, cur_succs, cur_is_ret))
+            cur_events = []
+            cur_succs = []
+            cur_is_ret = False
+
+        for lidx, ln in enumerate(lines):
+            lm = label_re.match(ln)
+            if lm:
+                if not first_blk or cur_events or cur_is_ret or cur_succs:
+                    _flush_bb()
+                first_blk = False
+                bb_name = lm.group(1)
+                continue
+            s = ln.strip()
+            if not s or s.startswith(";"):
+                continue
+            if has_g:
+                ldm = ld_re.match(ln)
+                if ldm and ldm.group(2) in g2off:
+                    f = g2off[ldm.group(2)]
+                    dest = ldm.group(1)
+                    lid = lid_ctr.get(f, 0)
+                    lid_ctr[f] = lid + 1
+                    load_info[(f, lid)] = dest
+                    loads_by_reg[dest] = (f, lid)
+                    cur_events.append((0, f, lid))
+                    continue
+                stm = st_re.match(ln)
+                if stm and stm.group(2) in g2off:
+                    f = g2off[stm.group(2)]
+                    val = stm.group(1)
+                    sid = sid_ctr.get(f, 0)
+                    sid_ctr[f] = sid + 1
+                    store_info[(f, sid)] = val
+                    sli[(f, sid)] = lidx
+                    cur_events.append((1, f, sid))
+                    if val.startswith("%"):
+                        uses_of.setdefault(val, []).append(("st", f, sid))
+                    continue
+            if "call " in s and p0 in s:
+                cm = call_re.match(ln)
+                if cm and (cm.group(2) in ext_reads or cm.group(2) in fns):
+                    cur_events.append((2, cm.group(2), 0))
+            if s.startswith("ret "):
+                cur_is_ret = True
+            elif s.startswith(("br ", "switch ", "indirectbr ")):
+                cur_succs.extend(br_lbl_re.findall(s))
+            if has_g:
+                dm = def_lhs_re.match(ln)
+                if dm:
+                    lhs, rhs = dm.group(1), dm.group(2)
+                    if rhs.startswith(("phi ", "select ", "freeze ")):
+                        rhs_regs = [t for t in tok_re.findall(rhs) if t != lhs]
+                        phi_sel_deps[lhs] = rhs_regs
+                        for t in rhs_regs:
+                            uses_of.setdefault(t, []).append(("def", lhs, 0))
+                    else:
+                        for t in tok_re.findall(rhs):
+                            uses_of.setdefault(t, []).append(("real", 0, 0))
+                else:
+                    for t in tok_re.findall(s):
+                        uses_of.setdefault(t, []).append(("real", 0, 0))
+        _flush_bb()
+        store_line_idx[name] = sli
+        rbbs = [(evs, [bb_map[sn] for sn in succs if sn in bb_map], is_ret) for evs, succs, is_ret in bbs]
+        real_loads: dict[int, set[int]] = {}
+        store_load_deps: dict[tuple[int, int], set[int]] = {}
+        if has_g:
+            for (f, lid), dest in load_info.items():
+                seen: set[str] = set()
+                stack = [dest]
+                is_real = False
+                while stack and not is_real:
+                    r = stack.pop()
+                    if r in seen:
+                        continue
+                    seen.add(r)
+                    for u in uses_of.get(r, ()):
+                        if u[0] == "real" or (u[0] == "st" and u[1] != f):
+                            is_real = True
+                            break
+                        if u[0] == "def":
+                            stack.append(str(u[1]))
+                if is_real:
+                    real_loads.setdefault(f, set()).add(lid)
+            for (f, sid), val in store_info.items():
+                if val.startswith("%"):
+                    seen = set()
+                    stack = [val]
+                    deps: set[int] = set()
+                    while stack:
+                        r = stack.pop()
+                        if r in seen:
+                            continue
+                        seen.add(r)
+                        if r in loads_by_reg:
+                            lf, lid = loads_by_reg[r]
+                            if lf == f:
+                                deps.add(lid)
+                        elif r in phi_sel_deps:
+                            stack.extend(phi_sel_deps[r])
+                    if deps:
+                        store_load_deps[(f, sid)] = deps
+        fn_data[name] = (rbbs, real_loads, store_load_deps)
+
+    callers_of: dict[str, set[str]] = {n: set() for n in fn_data}
+    for name, (rbbs, _, _) in fn_data.items():
+        for evs, _, _ in rbbs:
+            for k, a, _ in evs:
+                if k == 2 and isinstance(a, str) and a in callers_of:
+                    callers_of[a].add(name)
+
+    dead_lines_by_fn: dict[str, set[int]] = {}
+    n_dead_stores = 0
+    for f in _DM_FIELDS:
+        pf = pinned_all | pinned_field[f]
+        live_out_fn: set[str] = set()
+        live_in_fn: set[str] = set(pf)
+        live_stores: dict[str, set[int]] = {}
+        live_loads: dict[str, set[int]] = {}
+        for name, (_, rl, _) in fn_data.items():
+            if f in rl:
+                live_loads[name] = set(rl[f])
+        work = set(fn_data.keys())
+        while work:
+            name = work.pop()
+            rbbs, _, sld = fn_data[name]
+            n = len(rbbs)
+            lo_seed = name in live_out_fn
+            cur_ll = live_loads.get(name)
+            cur_ls = live_stores.get(name)
+            in_live = [False] * n
+            out_live = [False] * n
+            new_live_callees: set[str] = set()
+            changed_intra = True
+            while changed_intra:
+                changed_intra = False
+                for bi in range(n - 1, -1, -1):
+                    evs, succs, is_ret = rbbs[bi]
+                    lv = lo_seed if is_ret else False
+                    for s in succs:
+                        if in_live[s]:
+                            lv = True
+                            break
+                    if lv != out_live[bi]:
+                        out_live[bi] = lv
+                        changed_intra = True
+                    for k, a, b in reversed(evs):
+                        if k == 0:
+                            if a == f and cur_ll and b in cur_ll:
+                                lv = True
+                        elif k == 1:
+                            if a == f and lv:
+                                if cur_ls is None:
+                                    cur_ls = set()
+                                    live_stores[name] = cur_ls
+                                if b not in cur_ls:
+                                    cur_ls.add(b)
+                                    deps = sld.get((f, b))
+                                    if deps:
+                                        if cur_ll is None:
+                                            cur_ll = set()
+                                            live_loads[name] = cur_ll
+                                        for dl in deps:
+                                            if dl not in cur_ll:
+                                                cur_ll.add(dl)
+                                                changed_intra = True
+                                lv = False
+                        else:
+                            if a in ext_reads:
+                                if f in ext_reads[str(a)]:
+                                    lv = True
+                                elif str(a) in _DM_EXT_MUST_KILL and f in _DM_EXT_MUST_KILL[str(a)]:
+                                    lv = False
+                            else:
+                                if lv:
+                                    new_live_callees.add(str(a))
+                                if str(a) in live_in_fn:
+                                    lv = True
+                    if lv != in_live[bi]:
+                        in_live[bi] = lv
+                        changed_intra = True
+            if n > 0 and in_live[0] and name not in live_in_fn:
+                live_in_fn.add(name)
+                work.update(callers_of[name])
+            for cal in new_live_callees:
+                if cal not in live_out_fn:
+                    live_out_fn.add(cal)
+                    work.add(cal)
+        for name, sli in store_line_idx.items():
+            if name in pf:
+                continue
+            ls = live_stores.get(name, ())
+            for (sf, sid), lidx in sli.items():
+                if sf == f and sid not in ls:
+                    dead_lines_by_fn.setdefault(name, set()).add(lidx)
+                    n_dead_stores += 1
+
+    if not dead_lines_by_fn:
+        return out_text, n_dead_args, 0
+
+    def _drop_stores(m: re.Match[str]) -> str:
+        dl = dead_lines_by_fn.get(m.group(2))
+        if not dl:
+            return m.group(0)
+        lines = m.group(4).splitlines()
+        return m.group(1) + "\n".join(ln for i, ln in enumerate(lines) if i not in dl) + "\n" + m.group(5)
+
+    return _TBAA_DEF_RE.sub(_drop_stores, out_text), n_dead_args, n_dead_stores
 
 
 def _inject_direct_enter_aliases(
@@ -3814,6 +4551,7 @@ def _process_native_ll(
         if local_kf:
             stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack)
     stripped, _ = _mark_invariant_image_base(stripped)
+    stripped, _, _ = _annotate_disjoint_tbaa(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
     return ("keep", name, len(out_bytes), tl_c, hashlib.sha256(out_bytes).hexdigest(), de_aliases)
@@ -3952,6 +4690,7 @@ def build_payload_dll(
         "kframe_overflow",
         "sect:",
     )
+    proven_arg_off: dict[int, int] = {}
     if native_rt_s.is_file():
         eff_m_sp = manifest_entries
         if eff_m_sp is None and flex_native_dir is not None and (flex_native_dir / "fear_native_manifest.tsv").is_file():
@@ -3961,10 +4700,17 @@ def build_payload_dll(
             if not e.safe and any(b in e.reason for b in unsafe_sp8_reasons)
         })
         if eff_m_sp and base_ntoskrnl is not None:
+            proven_arg_off = _scan_safe_sp_tiers(base_ntoskrnl, eff_m_sp)
             leaf_sp8 = _scan_leaf_sp8_rvas(base_ntoskrnl, eff_m_sp, sp28_rvas)
-            if leaf_sp8:
-                sp28_rvas = [r for r in sp28_rvas if r not in leaf_sp8]
-                print(f"[flex-pe-link] leaf_sp8={len(leaf_sp8)} routed from sp28 -> sp8 (72 B vs 264 B)")
+            proved_sp8 = {r for r, mx in proven_arg_off.items() if mx <= 0x40}
+            drop_sp28 = leaf_sp8 | proved_sp8
+            if drop_sp28:
+                before_sp28 = len(sp28_rvas)
+                sp28_rvas = [r for r in sp28_rvas if r not in drop_sp28]
+                print(
+                    f"[flex-pe-link] sp28_shrink={before_sp28}->{len(sp28_rvas)} "
+                    f"(leaf_sp8={len(leaf_sp8)}, cfg_sp8={len(proved_sp8)}, dropped={before_sp28 - len(sp28_rvas)})"
+                )
         tbl_lines = [
             '.section .rdata,"dr"',
             ".p2align 2",
@@ -4001,23 +4747,17 @@ def build_payload_dll(
                 or "xmm" in e.reason
             )
         )
-        # Conservatively prove max `entry_rsp` arg offset across `.text`/`PAGE`/`INIT` so
-        # non-stack-arg targets use `sp0` (40 B) / `sp0_mem` (56 B) and <=14-arg targets use `sp14`/`sp14_mem`.
-        proven_arg_off = _scan_safe_sp_tiers(base_ntoskrnl, eff_manifest) if (eff_manifest and base_ntoskrnl) else {}
+        # Reuse CFG+chained `.pdata` proof already computed for `g_flex_sp28_rvas`.
         bad_tier_reasons = (
-            "stack_args",
-            "raw_priv",
-            "tail_to_raw_priv",
-            "calls_custom_abi",
             "data_not_code",
             "custom_abi_livein",
             "import_thunk",
             "dvrt_in_first5",
             "unknown",
             "special_abi",
-            "reads_retaddr",
             "invalid_insn",
             "int29_stub",
+            "retpoline_rax",
             "xmm_abi_livein",
             "cfg_helper",
             "cfg_dispatch",
@@ -4363,11 +5103,21 @@ def build_payload_dll(
                 api_syms = sorted(set(REQUIRED_RT_EXPORTS) | set(uniq_exports))
                 api_file.write_text("\n".join(api_syms) + "\n", encoding="utf-8")
                 full_bc = sup_dir / "full.bc"
+                full_ll = sup_dir / "full.ll"
+                full_dm_ll = sup_dir / "full_dm.ll"
                 full_opt_bc = sup_dir / "full_opt.bc"
                 full_s = sup_dir / "full.s"
                 full_ol_s = sup_dir / "full_ol.s"
                 full_obj = sup_dir / "full.obj"
+                llvm_dis_exe = shutil.which("llvm-dis") or "/opt/homebrew/opt/llvm/bin/llvm-dis"
                 bbe.run([llvm_link_exe, *[str(p) for p in s1_bcs], "-o", str(full_bc)])
+                opt_in = full_bc
+                if pathlib.Path(llvm_dis_exe).is_file():
+                    bbe.run([llvm_dis_exe, str(full_bc), "-o", str(full_ll)])
+                    dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
+                    full_dm_ll.write_text(dm_txt, encoding="utf-8")
+                    opt_in = full_dm_ll
+                    print(f"  dead-mem/arg pass: scrubbed_args={n_da:,} dead_mem_stores={n_ds:,}")
                 bbe.run([
                     opt_exe,
                     f"-internalize-public-api-file={api_file}",
@@ -4378,11 +5128,14 @@ def build_payload_dll(
                     "-enable-linkonceodr-ir-outlining",
                     "-outliner-benefit-threshold=1",
                     f"-passes=internalize,globaldce,default<O{flex_opt}>,function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,mergefunc,globaldce,function(adce),mergefunc,globaldce",
-                    str(full_bc), "-o", str(full_opt_bc),
+                    str(opt_in), "-o", str(full_opt_bc),
                 ])
                 sup_asm_flags = [f for f in sup_cflags if f != "-c"]
                 bbe.run([*sup_asm_flags, "-S", str(full_opt_bc), "-o", str(full_s)])
-                ol_txt, ol_helpers, ol_saved = _outline_seh_safe_asm(full_s.read_text(encoding="utf-8"))
+                ol_txt, ol_helpers, ol_saved = _outline_seh_safe_asm(
+                    full_s.read_text(encoding="utf-8"),
+                    clang_exe=clang_exe,
+                )
                 full_ol_s.write_text(ol_txt, encoding="utf-8")
                 bbe.run([*sup_cflags, str(full_ol_s), "-o", str(full_obj)])
                 print(
@@ -4392,6 +5145,8 @@ def build_payload_dll(
                     for p in s1_bcs:
                         p.unlink(missing_ok=True)
                     full_bc.unlink(missing_ok=True)
+                    full_ll.unlink(missing_ok=True)
+                    full_dm_ll.unlink(missing_ok=True)
                     full_opt_bc.unlink(missing_ok=True)
                     full_s.unlink(missing_ok=True)
                     full_ol_s.unlink(missing_ok=True)
@@ -4704,10 +5459,94 @@ def _estimate_x64_insn_bytes(ins: str) -> int:
     return n
 
 
+def _measure_x64_insn_bytes(
+    insns: set[str],
+    clang_exe: pathlib.Path | None,
+) -> dict[str, int]:
+    """Assemble unique x86-64 instructions once to obtain exact encoded byte lengths.
+
+    Falls back to `_estimate_x64_insn_bytes` for `(%rip)` operands or if `clang` is absent.
+    """
+    out: dict[str, int] = {}
+    to_meas = sorted(ins for ins in insns if "(%rip)" not in ins and ins != "retq" and not ins.startswith("jmp\t"))
+    for ins in insns:
+        if ins == "retq":
+            out[ins] = 1
+        elif ins.startswith("jmp\t"):
+            out[ins] = 5
+        elif "(%rip)" in ins:
+            out[ins] = _estimate_x64_insn_bytes(ins)
+    if not to_meas or clang_exe is None:
+        for ins in to_meas:
+            out[ins] = _estimate_x64_insn_bytes(ins)
+        return out
+    clang_p = pathlib.Path(clang_exe)
+    nm_exe = clang_p.with_name("llvm-nm")
+    if not nm_exe.is_file():
+        found = shutil.which("llvm-nm") or "/opt/homebrew/opt/llvm/bin/llvm-nm"
+        nm_exe = pathlib.Path(found)
+    if not nm_exe.is_file():
+        for ins in to_meas:
+            out[ins] = _estimate_x64_insn_bytes(ins)
+        return out
+    try:
+        with tempfile.TemporaryDirectory() as td:
+            sp = pathlib.Path(td) / "m.s"
+            op = pathlib.Path(td) / "m.obj"
+            asm_lines = [".text"]
+            for i, ins in enumerate(to_meas):
+                asm_lines.append(f".globl _pm{i}")
+                asm_lines.append(f"_pm{i}:")
+                asm_lines.append(f"\t{ins}")
+            asm_lines.append(".globl _pm_end")
+            asm_lines.append("_pm_end:")
+            sp.write_text("\n".join(asm_lines) + "\n", encoding="utf-8")
+            r = subprocess.run(
+                [str(clang_exe), f"--target={TARGET_TRIPLE}", "-march=x86-64", "-mno-avx", "-mno-sse", "-c", str(sp), "-o", str(op)],
+                capture_output=True, text=True,
+            )
+            if r.returncode != 0:
+                for ins in to_meas:
+                    out[ins] = _estimate_x64_insn_bytes(ins)
+                return out
+            nm = subprocess.run([str(nm_exe), "-n", str(op)], capture_output=True, text=True)
+            if nm.returncode != 0:
+                for ins in to_meas:
+                    out[ins] = _estimate_x64_insn_bytes(ins)
+                return out
+            addrs: dict[int, int] = {}
+            end_addr: int | None = None
+            for ln in nm.stdout.splitlines():
+                parts = ln.split()
+                if len(parts) < 3:
+                    continue
+                sym = parts[2]
+                if sym == "_pm_end":
+                    end_addr = int(parts[0], 16)
+                elif sym.startswith("_pm"):
+                    try:
+                        addrs[int(sym[3:])] = int(parts[0], 16)
+                    except ValueError:
+                        pass
+            if end_addr is None or len(addrs) != len(to_meas):
+                for ins in to_meas:
+                    out[ins] = _estimate_x64_insn_bytes(ins)
+                return out
+            for i, ins in enumerate(to_meas):
+                nxt_a = addrs[i + 1] if i + 1 < len(to_meas) else end_addr
+                d = nxt_a - addrs[i]
+                out[ins] = d if d > 0 else _estimate_x64_insn_bytes(ins)
+    except OSError:
+        for ins in to_meas:
+            out[ins] = _estimate_x64_insn_bytes(ins)
+    return out
+
+
 def _suffix_fold_helpers(
     helpers: list[tuple[str, tuple[str, ...]]],
     *,
     min_jmp_save: int = 1,
+    insn_sizes: dict[str, int] | None = None,
 ) -> tuple[list[str], int, int]:
     """Fold identical helper suffixes via label aliasing (0 runtime cost) and
     longer shared suffixes via `jmp` (`suf_bytes - 5 >= min_jmp_save`, conservative 5 B jmp).
@@ -4719,6 +5558,8 @@ def _suffix_fold_helpers(
         return [], 0, 0
 
     def _ins_sz(s: str) -> int:
+        if insn_sizes is not None and s in insn_sizes:
+            return insn_sizes[s]
         if s == "retq":
             return 1
         if s.startswith("jmp\t"):
@@ -4778,7 +5619,11 @@ def _suffix_fold_helpers(
     return out_lines, full_fold, part_fold
 
 
-def _outline_seh_safe_asm(asm_text: str) -> tuple[str, int, int]:
+def _outline_seh_safe_asm(
+    asm_text: str,
+    *,
+    clang_exe: pathlib.Path | None = None,
+) -> tuple[str, int, int]:
     """Outline repeated pure-body sequences strictly between `.seh_endprologue` and
     `.seh_startepilogue` into pure Win64 leaf helpers ending in `retq`.
 
@@ -4858,7 +5703,20 @@ def _outline_seh_safe_asm(asm_text: str) -> tuple[str, int, int]:
         rw = _rewrite_ol_rsp_ins(norm)
         if rw is None:
             cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
-        cur_li.append(idx); cur_ins.append(rw); cur_bsz.append(_estimate_x64_insn_bytes(rw))
+        cur_li.append(idx); cur_ins.append(rw); cur_bsz.append(0)
+
+    # Measure exact encoded x86-64 lengths once across all unique Pass-1 instructions.
+    exact_sizes: dict[str, int] = {}
+    if clang_exe is not None and t_sites:
+        uniq_t = {x for _, ins, _, _, _ in t_sites for x in ins}
+        exact_sizes = _measure_x64_insn_bytes(uniq_t, clang_exe)
+        for _, ins, bsz, _, _ in t_sites:
+            for k, x in enumerate(ins):
+                bsz[k] = exact_sizes[x]
+    else:
+        for _, ins, bsz, _, _ in t_sites:
+            for k, x in enumerate(ins):
+                bsz[k] = _estimate_x64_insn_bytes(x)
 
     t_freq: dict[tuple[str, tuple[str, ...]], int] = {}
     t_pb: dict[tuple[str, tuple[str, ...]], int] = {}
@@ -4994,8 +5852,20 @@ def _outline_seh_safe_asm(asm_text: str) -> tuple[str, int, int]:
             continue
         cur_li.append(idx)
         cur_ins.append(rw)
-        cur_bsz.append(_estimate_x64_insn_bytes(rw))
+        cur_bsz.append(0)
     _flush()
+
+    if clang_exe is not None and runs:
+        missing_p2 = {x for _, ins, _ in runs for x in ins if x not in exact_sizes}
+        if missing_p2:
+            exact_sizes.update(_measure_x64_insn_bytes(missing_p2, clang_exe))
+        for _, ins, bsz in runs:
+            for k, x in enumerate(ins):
+                bsz[k] = exact_sizes[x]
+    else:
+        for _, ins, bsz in runs:
+            for k, x in enumerate(ins):
+                bsz[k] = _estimate_x64_insn_bytes(x)
 
     helpers: list[tuple[str, ...]] = []
     if runs:
@@ -5181,7 +6051,11 @@ def _outline_seh_safe_asm(asm_text: str) -> tuple[str, int, int]:
         raw_helpers.append((f"__pn_ol_t_{tid}", pat + (f"jmp\t{tgt}",)))
     for h2, pat in enumerate(p2_helpers):
         raw_helpers.append((f"__pn_ol2_{h2}", tuple(f"callq\t{tgt}" for tgt in pat[:-1]) + (f"jmp\t{pat[-1]}",)))
-    folded_lines, n_ff, n_pf = _suffix_fold_helpers(raw_helpers, min_jmp_save=1)
+    folded_lines, n_ff, n_pf = _suffix_fold_helpers(
+        raw_helpers,
+        min_jmp_save=1,
+        insn_sizes=exact_sizes if exact_sizes else None,
+    )
     out_lines.append("\t.text")
     out_lines.extend(folded_lines)
     _ = (n_ff, n_pf)

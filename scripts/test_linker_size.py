@@ -6,6 +6,7 @@ build_blood_efi, and win11_parallel_probe."""
 from __future__ import annotations
 
 import pathlib
+import shutil
 import struct
 import subprocess
 import sys
@@ -1446,6 +1447,114 @@ class TestLinkerSize(unittest.TestCase):
                     capture_output=True, text=True,
                 )
                 self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_annotate_disjoint_tbaa(self) -> None:
+        ll = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_a$1"(ptr %arg_0, i64 %arg_1) {\n'
+            'entry:\n'
+            '  %slot = alloca i64, align 8\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %g = getelementptr inbounds i8, ptr %arg_0, i64 24\n'
+            '  store i64 %arg_1, ptr %g, align 8\n'
+            '  %p = inttoptr i64 %arg_1 to ptr\n'
+            '  %v = load volatile i32, ptr %p, align 1\n'
+            '  store volatile i32 %v, ptr %p, align 1\n'
+            '  store i64 %sp, ptr %slot, align 8\n'
+            '  %r = load i64, ptr %slot, align 8\n'
+            '  ret i64 %r\n'
+            '}\n'
+            '!0 = !{}\n'
+        )
+        out, n_mem, n_guest = fpl._annotate_disjoint_tbaa(ll)
+        self.assertEqual(n_mem, 2)
+        self.assertEqual(n_guest, 2)
+        self.assertIn('!1 = !{!"pn_tbaa_root"}', out)
+        self.assertIn("!tbaa !4", out)
+        self.assertIn("!tbaa !5", out)
+        self.assertNotIn("ptr %slot, align 8, !tbaa", out)
+        opt = shutil.which("opt") or "/opt/homebrew/opt/llvm/bin/opt"
+        if pathlib.Path(opt).is_file():
+            with tempfile.TemporaryDirectory() as td:
+                ip = pathlib.Path(td) / "t.ll"
+                op = pathlib.Path(td) / "t.bc"
+                ip.write_text(out, encoding="utf-8")
+                r = subprocess.run([opt, "-passes=verify", str(ip), "-o", str(op)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_eliminate_dead_mem_and_args(self) -> None:
+        ll = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            'declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp_mem(i64, i64, i64, i64, i64, ptr)\n'
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_leaf$1"(ptr noalias align 8 dereferenceable(64) %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n'
+            'entry:\n'
+            '  %g24 = getelementptr inbounds i8, ptr %arg_0, i64 24\n'
+            '  store i64 %arg_1, ptr %g24, align 8\n'
+            '  %g40 = getelementptr inbounds i8, ptr %arg_0, i64 40\n'
+            '  store i64 7, ptr %g40, align 8\n'
+            '  ret i64 %arg_1\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_pass$2"(ptr noalias align 8 dereferenceable(64) %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n'
+            'entry:\n'
+            '  %g24 = getelementptr inbounds i8, ptr %arg_0, i64 24\n'
+            '  %x = load i64, ptr %g24, align 8\n'
+            '  %r = call x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_leaf$1"(ptr %arg_0, i64 %arg_1, i64 %x, i64 0, i64 0)\n'
+            '  store i64 %x, ptr %g24, align 8\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_bridge_caller$3"(ptr noalias align 8 dereferenceable(64) %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n'
+            'entry:\n'
+            '  %g48 = getelementptr inbounds i8, ptr %arg_0, i64 48\n'
+            '  store i64 %arg_1, ptr %g48, align 8\n'
+            '  %r = call x86_64_sysvcc i64 @flex_sysv_call_x64_sp_mem(i64 4096, i64 0, i64 0, i64 0, i64 0, ptr %arg_0)\n'
+            '  ret i64 %r\n'
+            '}\n'
+        )
+        out, n_da, n_ds = fpl._eliminate_dead_mem_and_args(ll)
+        self.assertEqual(n_da, 1)  # %x passed to unused %arg_2 of f_leaf -> 0
+        self.assertEqual(n_ds, 3)  # dead rdx in f_leaf, dead r11 in f_leaf, dead rdx passthrough in f_pass
+        self.assertIn("i64 %arg_1, i64 0, i64 0, i64 0)", out)
+        self.assertIn("store i64 %arg_1, ptr %g48, align 8", out)  # live into sp_mem!
+        self.assertNotIn("store i64 7, ptr %g40", out)
+        self.assertNotIn("store i64 %x, ptr %g24", out)
+        opt = shutil.which("opt") or "/opt/homebrew/opt/llvm/bin/opt"
+        if pathlib.Path(opt).is_file():
+            with tempfile.TemporaryDirectory() as td:
+                ip = pathlib.Path(td) / "dm.ll"
+                op = pathlib.Path(td) / "dm.bc"
+                ip.write_text(out, encoding="utf-8")
+                r = subprocess.run([opt, "-passes=verify", str(ip), "-o", str(op)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_measure_x64_insn_bytes(self) -> None:
+        clang = nt.find_clang()
+        if not clang:
+            return
+        szs = fpl._measure_x64_insn_bytes(
+            {"testl\t$32, 500(%r12)", "movl\t$4294967295, %r9d", "retq", "jmp\tfoo"},
+            pathlib.Path(clang),
+        )
+        self.assertEqual(szs["testl\t$32, 500(%r12)"], 12)
+        self.assertEqual(szs["movl\t$4294967295, %r9d"], 6)
+        self.assertEqual(szs["retq"], 1)
+        self.assertEqual(szs["jmp\tfoo"], 5)
+
+    def test_build_exact_own_lkf_set_fpreg_and_mid_target(self) -> None:
+        ntos = pathlib.Path("/tmp/flex-corpus/ntoskrnl.exe")
+        man_p = pathlib.Path("/tmp/flex_native_ntoskrnl_v24b/fear_native_manifest.tsv")
+        if not ntos.is_file() or not man_p.is_file():
+            return
+        man = fpl.parse_native_manifest(man_p)
+        lkf = fpl._build_exact_own_lkf(ntos, man, {})
+        # safe=1 with UWOP_SET_FPREG (op=3)
+        self.assertIn("f_sub_140bed000", lkf)
+        self.assertGreaterEqual(lkf["f_sub_140bed000"], 80)
+        # mid_target callees that write below entry mem.sp
+        self.assertIn("f_sub_140a7d37c", lkf)
+        self.assertGreaterEqual(lkf["f_sub_140a7d37c"], 352)
+        self.assertIn("f_sub_140205060", lkf)
+        self.assertIn("f_sub_140ba7ae4", lkf)
+        self.assertIn("f_sub_140c45124", lkf)
 
 
 if __name__ == "__main__":
