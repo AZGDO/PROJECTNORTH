@@ -996,6 +996,20 @@ def _fear_inline_body(
             f"  ret i8 0\n"
             f"}}"
         )
+    if kind == "fear_sys_rflags_rd" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  %r = call i64 asm sideeffect "pushfq; popq $0", "=r,~{{memory}}"()\n'
+            f"  ret i64 %r\n"
+            f"}}"
+        )
+    if kind == "fear_sys_rflags_wr_if" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %val) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "testq $$0x200, $0; jz 1f; sti; jmp 2f; 1: cli; 2:", "r,~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"(i64 %val)\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
     if kind == "fear_atomic_cmpxchg" and ret_ty == "i64":
         return (
             f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %bw, i64 %addr, i64 %exp, i64 %des) alwaysinline nounwind {{\n"
