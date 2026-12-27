@@ -379,6 +379,11 @@ pub fn main() {
     let _ = nb_fast_rtl_query_process_placeholder_compat_mode()
     let _ = nb_fast_fsrtl_is_total_device_failure(0u32)
     let _ = nb_fast_fsrtl_get_next_base_mcb_entry(0u64, 0u32, 0u64, 0u64, 0u64)
+    let _ = nb_fast_io_set_thread_hard_error_mode(0u8)
+    let _ = nb_fast_fsrtl_get_next_ecp(0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_fsrtl_oplock_is_fast_io_possible(0u64)
+    nb_fast_io_remove_link_share_access_ex(0u64, 0u64, 0u64, 0u8)
+    nb_fast_rtl_interlocked_set_bit_run_ex(0u64, 0u64, 0u64)
     }
     }
 }

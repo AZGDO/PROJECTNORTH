@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-15 WDK leaf exports (zero global RVAs):
+//   - IoSetThreadHardErrorMode          (0x467580, calls_custom_abi,raw_priv, ntddk.h)
+//   - FsRtlGetNextExtraCreateParameter  (0xa4f700, calls_custom_abi,raw_priv, ntifs.h)
+//   - FsRtlOplockIsFastIoPossible       (0x9fd2a0, unknowns>0,raw_priv, ntifs.h)
+//   - IoRemoveLinkShareAccessEx         (0x9b52b0, unknowns>0, ntifs.h)
+//   - RtlInterlockedSetBitRunEx         (0x431090, calls_custom_abi,raw_priv, wdm.h)
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts; target-build
+//  opaque offsets apply to Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const STATUS_NOT_FOUND_U32: u32 = 0xC000_0225u32
+
+pub const ECP_LIST_HEAD_OFFSET: u64 = 0x08u64
+pub const ECP_HEADER_SIZE: u64 = 0x48u64
+pub const ECP_HEADER_LIST_OFFSET: u64 = 0x08u64
+pub const ECP_HEADER_GUID_OFFSET: u64 = 0x18u64
+pub const ECP_HEADER_SIZE_OFFSET: u64 = 0x34u64
+
+pub const OPLOCK_FLAGS_OFFSET: u64 = 0x90u64
+pub const OPLOCK_FLAG_LEVEL_NONE: u32 = 0x0000_0001u32
+pub const OPLOCK_FLAG_FAST_IO_ALLOWED: u32 = 0x0000_0040u32
+pub const OPLOCK_FLAG_BREAK_MASK: u32 = 0x01F0_0F00u32
+
+pub const FILE_OBJ_READ_ACCESS_OFFSET: u64 = 0x4Au64
+pub const FILE_OBJ_WRITE_ACCESS_OFFSET: u64 = 0x4Bu64
+pub const FILE_OBJ_DELETE_ACCESS_OFFSET: u64 = 0x4Cu64
+pub const FILE_OBJ_SHARED_READ_OFFSET: u64 = 0x4Du64
+pub const FILE_OBJ_SHARED_WRITE_OFFSET: u64 = 0x4Eu64
+pub const FILE_OBJ_SHARED_DELETE_OFFSET: u64 = 0x4Fu64
+pub const FILE_OBJ_TXN_PARAM_OFFSET: u64 = 0xD0u64
+
+@export("nb_fast_IoSetThreadHardErrorMode")
+@overflow(wrap)
+pub fn nb_fast_io_set_thread_hard_error_mode(enable: u8) -> u8 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    let addr = thr + ETHREAD_CROSS_THREAD_FLAGS_OFFSET
+    let old = if enable != 0u8 {
+        Hal.atomic_rmw_u32(ATOMIC_RMW_AND, addr, 0xFFFF_FFFFu32 ^ CROSS_THREAD_HARD_ERRORS_DISABLED_BIT)
+    } else {
+        Hal.atomic_rmw_u32(ATOMIC_RMW_OR, addr, CROSS_THREAD_HARD_ERRORS_DISABLED_BIT)
+    }
+    if (old & CROSS_THREAD_HARD_ERRORS_DISABLED_BIT) == 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_FsRtlGetNextExtraCreateParameter")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_get_next_ecp(
+    ecp_list: u64,
+    cur_ecp_ctx: u64,
+    next_ecp_type_out: u64,
+    next_ecp_ctx_out: u64,
+    next_ecp_size_out: u64,
+) -> u32 needs { Hal } {
+    let head = ecp_list + ECP_LIST_HEAD_OFFSET
+    let next_hdr: u64 = if cur_ecp_ctx == 0u64 {
+        let flink = Hal.raw_load_u64(head)
+        if flink == head { 0u64 } else { flink - ECP_HEADER_LIST_OFFSET }
+    } else {
+        let flink = Hal.raw_load_u64(cur_ecp_ctx - (ECP_HEADER_SIZE - ECP_HEADER_LIST_OFFSET))
+        if flink == head { 0u64 } else { flink - ECP_HEADER_LIST_OFFSET }
+    }
+    if next_hdr == 0u64 {
+        if next_ecp_ctx_out != 0u64 {
+            Hal.raw_store_u64(next_ecp_ctx_out, 0u64)
+        }
+        if next_ecp_size_out != 0u64 {
+            Hal.raw_store_u32(next_ecp_size_out, 0u32)
+        }
+        if next_ecp_type_out != 0u64 {
+            Hal.raw_store_u64(next_ecp_type_out, 0u64)
+            Hal.raw_store_u64(next_ecp_type_out + 8u64, 0u64)
+        }
+        return STATUS_NOT_FOUND_U32
+    }
+    if next_ecp_ctx_out != 0u64 {
+        Hal.raw_store_u64(next_ecp_ctx_out, next_hdr + ECP_HEADER_SIZE)
+    }
+    if next_ecp_size_out != 0u64 {
+        let total_sz = Hal.raw_load_u32(next_hdr + ECP_HEADER_SIZE_OFFSET)
+        Hal.raw_store_u32(next_ecp_size_out, total_sz - ECP_HEADER_SIZE.to_u32())
+    }
+    if next_ecp_type_out != 0u64 {
+        let g0 = Hal.raw_load_u64(next_hdr + ECP_HEADER_GUID_OFFSET)
+        let g1 = Hal.raw_load_u64(next_hdr + ECP_HEADER_GUID_OFFSET + 8u64)
+        Hal.raw_store_u64(next_ecp_type_out, g0)
+        Hal.raw_store_u64(next_ecp_type_out + 8u64, g1)
+    }
+    0u32
+}
+
+@overflow(wrap)
+pub fn fsrtl_oplock_flags_fast_io(flags: u32) -> u8 {
+    if flags == OPLOCK_FLAG_LEVEL_NONE {
+        return 1u8
+    }
+    if (flags & OPLOCK_FLAG_FAST_IO_ALLOWED) == 0u32 {
+        return 0u8
+    }
+    if (flags & OPLOCK_FLAG_BREAK_MASK) == 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_FsRtlOplockIsFastIoPossible")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_oplock_is_fast_io_possible(oplock_ptr: u64) -> u8 needs { Hal } {
+    let op = Hal.raw_load_u64(oplock_ptr)
+    if op == 0u64 {
+        return 1u8
+    }
+    fsrtl_oplock_flags_fast_io(Hal.raw_load_u32(op + OPLOCK_FLAGS_OFFSET))
+}
+
+@export("nb_fast_IoRemoveLinkShareAccessEx")
+@overflow(wrap)
+pub fn nb_fast_io_remove_link_share_access_ex(
+    file_obj: u64,
+    share_access: u64,
+    link_share_access: u64,
+    flags: u8,
+) needs { Hal } {
+    let txn = Hal.raw_load_u64(file_obj + FILE_OBJ_TXN_PARAM_OFFSET)
+    if txn != 0u64 && (Hal.raw_load_u32(txn) & 1u32) != 0u32 {
+        return
+    }
+    let rd = Hal.raw_load_u8(file_obj + FILE_OBJ_READ_ACCESS_OFFSET)
+    let wr = Hal.raw_load_u8(file_obj + FILE_OBJ_WRITE_ACCESS_OFFSET)
+    let dl = Hal.raw_load_u8(file_obj + FILE_OBJ_DELETE_ACCESS_OFFSET)
+    if rd == 0u8 && wr == 0u8 && dl == 0u8 {
+        return
+    }
+    Hal.raw_store_u32(share_access, Hal.raw_load_u32(share_access) - 1u32)
+    if rd != 0u8 {
+        Hal.raw_store_u32(share_access + 4u64, Hal.raw_load_u32(share_access + 4u64) - 1u32)
+    }
+    if wr != 0u8 {
+        Hal.raw_store_u32(share_access + 8u64, Hal.raw_load_u32(share_access + 8u64) - 1u32)
+    }
+    if Hal.raw_load_u8(file_obj + FILE_OBJ_SHARED_READ_OFFSET) != 0u8 {
+        Hal.raw_store_u32(share_access + 0x10u64, Hal.raw_load_u32(share_access + 0x10u64) - 1u32)
+    }
+    if Hal.raw_load_u8(file_obj + FILE_OBJ_SHARED_WRITE_OFFSET) != 0u8 {
+        Hal.raw_store_u32(share_access + 0x14u64, Hal.raw_load_u32(share_access + 0x14u64) - 1u32)
+    }
+    if dl != 0u8 {
+        Hal.raw_store_u32(share_access + 0x0Cu64, Hal.raw_load_u32(share_access + 0x0Cu64) - 1u32)
+    }
+    let sd = Hal.raw_load_u8(file_obj + FILE_OBJ_SHARED_DELETE_OFFSET)
+    if sd != 0u8 {
+        Hal.raw_store_u32(share_access + 0x18u64, Hal.raw_load_u32(share_access + 0x18u64) - 1u32)
+    }
+    if link_share_access == 0u64 {
+        return
+    }
+    Hal.raw_store_u32(link_share_access, Hal.raw_load_u32(link_share_access) - 1u32)
+    if (flags & 0x80u8) == 0u8 && dl != 0u8 {
+        Hal.raw_store_u32(link_share_access + 4u64, Hal.raw_load_u32(link_share_access + 4u64) - 1u32)
+    }
+    if sd != 0u8 {
+        Hal.raw_store_u32(link_share_access + 8u64, Hal.raw_load_u32(link_share_access + 8u64) - 1u32)
+    }
+}
+
+@export("nb_fast_RtlInterlockedSetBitRunEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_interlocked_set_bit_run_ex(
+    bitmap: u64,
+    start_idx: u64,
+    count: u64,
+) needs { Hal } {
+    let buf = Hal.raw_load_u64(bitmap + 8u64)
+    let word_addr = buf + ((start_idx >> 5u64) << 2u64)
+    let bit_off = (start_idx & 31u64).to_u32()
+    let rem = count
+    if bit_off.to_u64() + rem <= 32u64 {
+        if rem == 0u64 {
+            return
+        }
+        if rem == 32u64 {
+            Hal.raw_store_u32(word_addr, 0xFFFF_FFFFu32)
+            return
+        }
+        let mask = ((1u32 << rem.to_u32()) - 1u32) << bit_off
+        let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, word_addr, mask)
+        return
+    }
+    if bit_off != 0u32 {
+        let head_bits = 32u32 - bit_off
+        let mask = ((1u32 << head_bits) - 1u32) << bit_off
+        let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, word_addr, mask)
+        rem = rem - head_bits.to_u64()
+        word_addr = word_addr + 4u64
+    }
+    while rem >= 32u64 {
+        Hal.raw_store_u32(word_addr, 0xFFFF_FFFFu32)
+        word_addr = word_addr + 4u64
+        rem = rem - 32u64
+    }
+    if rem != 0u64 {
+        let mask = (1u32 << rem.to_u32()) - 1u32
+        let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, word_addr, mask)
+    }
+}

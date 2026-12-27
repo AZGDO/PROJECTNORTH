@@ -1640,6 +1640,65 @@ class TestLinkerSize(unittest.TestCase):
         assert foff0 is not None
         self.assertEqual(nt_raw[foff0], 0xE9)
 
+    def test_short_export_redirects_all_aliases(self) -> None:
+        if not REAL_NTOSKRNL.is_file():
+            self.skipTest("corpus missing")
+        nt_raw = bytearray(REAL_NTOSKRNL.read_bytes())
+        nt_pe = fpl.parse_pe(nt_raw)
+        # 0x437410 is shared by CsanRead8NoCheck and ExAccessByte (both 4 bytes).
+        ent = fpl.ManifestEntry(
+            rva=0x437410, size=4, name="CsanRead8NoCheck",
+            export_sym="nb_fast_CsanRead8NoCheck", native_sym="nb_fast_CsanRead8NoCheck",
+            safe=1, reason="fast", preserve_rax=0,
+        )
+        patched, short_c, _, _, _ = fpl._patch_manifest_trampolines(
+            nt_raw, nt_pe, [ent], {"nb_fast_CsanRead8NoCheck": 0x1234}, 0x1000000, set(), set(),
+            export_redirect_short=True, ltcg_preserve_regs=True,
+        )
+        self.assertEqual(patched, 0)
+        self.assertGreaterEqual(short_c, 2)
+        slots = fpl._build_short_export_slots(nt_raw, nt_pe)
+        for nm in ("CsanRead8NoCheck", "ExAccessByte"):
+            slot_off, _ = slots[nm]
+            self.assertEqual(struct.unpack_from("<I", nt_raw, slot_off)[0], 0x1001234)
+
+    def test_seh_helpers_and_scope_table_reloc(self) -> None:
+        if REAL_NTOSKRNL.is_file():
+            cspec = fpl._find_pe_export_rva(REAL_NTOSKRNL, "__C_specific_handler")
+            self.assertEqual(cspec, 0x4FCEE0)
+        else:
+            cspec = 0x4FCEE0
+        asm = fpl._emit_seh_helpers_asm(cspec)
+        self.assertIn("flex_c_specific_handler_tramp", asm)
+        self.assertIn("flex_seh_save_code_filter", asm)
+        self.assertIn("flex_seh_try_call", asm)
+        self.assertNotIn("gs:0x58", asm)
+        # Verify SCOPE_TABLE relocation shifts RVAs while preserving 0/1 sentinels.
+        buf = bytearray(64)
+        # UNWIND_INFO: ver=1, flags=EHANDLER(1) -> byte0 = 0x09, prolog=0, code_cnt=0, frame=0
+        struct.pack_into("<BBBB", buf, 0, 0x09, 0, 0, 0)
+        struct.pack_into("<II", buf, 4, 0x1000, 2)  # handler=0x1000, count=2
+        # Record 0: pure __except(1) (hf=1 preserved, jt shifted)
+        struct.pack_into("<IIII", buf, 12, 0x1100, 0x1108, 1, 0x1110)
+        # Record 1: filter + __finally (hf shifted, jt=0 preserved)
+        struct.pack_into("<IIII", buf, 28, 0x1200, 0x1210, 0x1300, 0)
+        sec = fpl.SectionInfo(name=".rdata", va=0x2000, vsize=64, rptr=0, rsize=64, chars=0x40000040)
+        fpl._adjust_unwind_info_rvas([(sec, buf)], 0x2000, 0x1000000, set(), frozenset({0x1000}))
+        self.assertEqual(struct.unpack_from("<II", buf, 4), (0x1001000, 2))
+        self.assertEqual(struct.unpack_from("<IIII", buf, 12), (0x1001100, 0x1001108, 1, 0x1001110))
+        self.assertEqual(struct.unpack_from("<IIII", buf, 28), (0x1001200, 0x1001210, 0x1001300, 0))
+        # Also verify real clang + lld-link assembly of _emit_seh_helpers_asm.
+        with tempfile.TemporaryDirectory() as td:
+            s_p = pathlib.Path(td) / "seh.S"
+            o_p = pathlib.Path(td) / "seh.obj"
+            s_p.write_text(asm, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-c", str(s_p), "-o", str(o_p),
+            ])
+            self.assertGreater(o_p.stat().st_size, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

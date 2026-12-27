@@ -4719,6 +4719,191 @@ def _scan_zw_thunks(
     return [(h[0], h[1], h[2]) for h in hits], link_rva, svc_rva
 
 
+def _find_pe_export_rva(base_ntoskrnl: pathlib.Path, sym_name: str) -> int:
+    """Resolve an exported symbol's RVA from `base_ntoskrnl`'s EAT (0 if absent)."""
+    raw = base_ntoskrnl.read_bytes()
+    pe = parse_pe(raw)
+    exp_rva, _ = _data_dir(pe, DATA_DIR_EXPORT)
+    if exp_rva == 0:
+        return 0
+    exp_off = rva_to_off(pe["secs"], exp_rva, len(raw))
+    if exp_off is None:
+        return 0
+    num_funcs, num_names, funcs_rva, names_rva, ords_rva = struct.unpack_from("<IIIII", raw, exp_off + 20)
+    funcs_off = rva_to_off(pe["secs"], funcs_rva, len(raw))
+    names_off = rva_to_off(pe["secs"], names_rva, len(raw))
+    ords_off = rva_to_off(pe["secs"], ords_rva, len(raw))
+    if funcs_off is None or names_off is None or ords_off is None:
+        return 0
+    target = sym_name.encode("ascii")
+    for i in range(num_names):
+        nrva = struct.unpack_from("<I", raw, names_off + i * 4)[0]
+        noff = rva_to_off(pe["secs"], nrva, len(raw))
+        if noff is None:
+            continue
+        end = raw.find(b"\x00", noff)
+        if end != -1 and raw[noff:end] == target:
+            ord_idx = struct.unpack_from("<H", raw, ords_off + i * 2)[0]
+            if ord_idx < num_funcs:
+                return struct.unpack_from("<I", raw, funcs_off + ord_idx * 4)[0]
+    return 0
+
+
+def _emit_seh_helpers_asm(cspec_rva: int) -> str:
+    """Emit KASLR-safe Win64 `__C_specific_handler` trampoline and `.pdata`/`.xdata` SEH primitives."""
+    lines = [
+        '.section .text,"xr"',
+        ".p2align 4",
+        ".global flex_c_specific_handler_tramp",
+        ".def flex_c_specific_handler_tramp; .scl 2; .type 32; .endef",
+        "flex_c_specific_handler_tramp:",
+        "    movq    g_flex_image_base(%rip), %rax",
+        f"    addq    $0x{cspec_rva:x}, %rax",
+        "    jmpq    *%rax",
+        "",
+        "/* Win64 SEH filter: saves ExceptionRecord->ExceptionCode to *(u32**)(EstablisherFrame + 0x28). */",
+        ".p2align 4",
+        "flex_seh_save_code_filter:",
+        "    movq    (%rcx), %rax",
+        "    movl    (%rax), %eax",
+        "    movq    0x28(%rdx), %r8",
+        "    testq   %r8, %r8",
+        "    je      .Lseh_scf_done",
+        "    movl    %eax, (%r8)",
+        ".Lseh_scf_done:",
+        "    movl    $1, %eax",
+        "    ret",
+    ]
+    for bits, ld_ins, dst_reg in (
+        (8, "movb    (%rcx), %al", "%al"),
+        (16, "movw    (%rcx), %ax", "%ax"),
+        (32, "movl    (%rcx), %eax", "%eax"),
+        (64, "movq    (%rcx), %rax", "%rax"),
+    ):
+        st_out = {"%al": "movb    %al, (%rdx)", "%ax": "movw    %ax, (%rdx)", "%eax": "movl    %eax, (%rdx)", "%rax": "movq    %rax, (%rdx)"}[dst_reg]
+        nm = f"flex_seh_try_load_u{bits}"
+        lines.extend([
+            "",
+            ".p2align 4",
+            f".global {nm}",
+            f".def {nm}; .scl 2; .type 32; .endef",
+            f".seh_proc {nm}",
+            f"{nm}:",
+            "    .seh_endprologue",
+            f".Lld{bits}_beg:",
+            f"    {ld_ins}",
+            f".Lld{bits}_end:",
+            f"    {st_out}",
+            "    movl    $1, %eax",
+            "    ret",
+            f".Lld{bits}_exc:",
+            "    xorl    %eax, %eax",
+            "    ret",
+            "    .seh_handler flex_c_specific_handler_tramp, @except",
+            "    .seh_handlerdata",
+            "    .long 1",
+            f"    .long .Lld{bits}_beg@IMGREL",
+            f"    .long .Lld{bits}_end@IMGREL",
+            "    .long 1",
+            f"    .long .Lld{bits}_exc@IMGREL",
+            "    .text",
+            ".seh_endproc",
+        ])
+    for bits, st_ins in (
+        (8, "movb    %dl, (%rcx)"),
+        (16, "movw    %dx, (%rcx)"),
+        (32, "movl    %edx, (%rcx)"),
+        (64, "movq    %rdx, (%rcx)"),
+    ):
+        nm = f"flex_seh_try_store_u{bits}"
+        lines.extend([
+            "",
+            ".p2align 4",
+            f".global {nm}",
+            f".def {nm}; .scl 2; .type 32; .endef",
+            f".seh_proc {nm}",
+            f"{nm}:",
+            "    .seh_endprologue",
+            f".Lst{bits}_beg:",
+            f"    {st_ins}",
+            f".Lst{bits}_end:",
+            "    movl    $1, %eax",
+            "    ret",
+            f".Lst{bits}_exc:",
+            "    xorl    %eax, %eax",
+            "    ret",
+            "    .seh_handler flex_c_specific_handler_tramp, @except",
+            "    .seh_handlerdata",
+            "    .long 1",
+            f"    .long .Lst{bits}_beg@IMGREL",
+            f"    .long .Lst{bits}_end@IMGREL",
+            "    .long 1",
+            f"    .long .Lst{bits}_exc@IMGREL",
+            "    .text",
+            ".seh_endproc",
+        ])
+    lines.extend([
+        "",
+        "/* u32 flex_seh_try_call(fn, a0, a1, a2, a3, out_val, out_exc) */",
+        ".p2align 4",
+        ".global flex_seh_try_call",
+        ".def flex_seh_try_call; .scl 2; .type 32; .endef",
+        ".seh_proc flex_seh_try_call",
+        "flex_seh_try_call:",
+        "    subq    $0x48, %rsp",
+        "    .seh_stackalloc 0x48",
+        "    .seh_endprologue",
+        "    movq    0x78(%rsp), %r10",
+        "    movq    %r10, 0x20(%rsp)",
+        "    movq    0x80(%rsp), %r11",
+        "    movq    %r11, 0x28(%rsp)",
+        "    movq    %rcx, %rax",
+        "    movq    %rdx, %rcx",
+        "    movq    %r8, %rdx",
+        "    movq    %r9, %r8",
+        "    movq    0x70(%rsp), %r9",
+        ".Ltc_beg:",
+        "    callq   *%rax",
+        ".Ltc_end:",
+        "    movq    0x20(%rsp), %r10",
+        "    testq   %r10, %r10",
+        "    je      .Ltc_ok",
+        "    movq    %rax, (%r10)",
+        ".Ltc_ok:",
+        "    movl    $1, %eax",
+        "    addq    $0x48, %rsp",
+        "    ret",
+        ".Ltc_exc:",
+        "    xorl    %eax, %eax",
+        "    addq    $0x48, %rsp",
+        "    ret",
+        "    .seh_handler flex_c_specific_handler_tramp, @except",
+        "    .seh_handlerdata",
+        "    .long 1",
+        "    .long .Ltc_beg@IMGREL",
+        "    .long .Ltc_end@IMGREL",
+        "    .long flex_seh_save_code_filter@IMGREL",
+        "    .long .Ltc_exc@IMGREL",
+        "    .text",
+        ".seh_endproc",
+    ])
+    return "\n".join(lines) + "\n"
+
+
+_SEH_HELPER_EXPORTS = (
+    "flex_c_specific_handler_tramp",
+    "flex_seh_try_load_u8",
+    "flex_seh_try_load_u16",
+    "flex_seh_try_load_u32",
+    "flex_seh_try_load_u64",
+    "flex_seh_try_store_u8",
+    "flex_seh_try_store_u16",
+    "flex_seh_try_store_u32",
+    "flex_seh_try_store_u64",
+    "flex_seh_try_call",
+)
+
+
 def _emit_zw_thunks_asm(thunks: list[tuple[int, int, str]], link_rva: int, svc_rva: int) -> str:
     """Emit compact 10-byte `flex_zw_<rva>` stubs sharing one KASLR-safe `flex_zw_enter`."""
     lines = [
@@ -4767,6 +4952,7 @@ def build_payload_dll(
     extra_objs: list[pathlib.Path] | None = None,
     zw_thunks: list[tuple[int, int, str]] | None = None,
     zw_targets: tuple[int, int] = (0, 0),
+    seh_cspec_rva: int = 0,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -4897,6 +5083,15 @@ def build_payload_dll(
         rt_objs.append(zw_o)
         zw_export_syms = [f"flex_zw_{rva:x}" for rva, _, _ in zw_thunks]
         print(f"[flex-pe-link] zw_thunks={len(zw_thunks)} (link=0x{zw_targets[0]:x}, svc=0x{zw_targets[1]:x}, est={len(zw_thunks)*10 + 48:,} B)")
+    seh_export_syms: list[str] = []
+    if seh_cspec_rva > 0:
+        seh_s = obj_dir / "rt_seh_helpers.S"
+        seh_o = obj_dir / "rt_seh_helpers.obj"
+        seh_s.write_text(_emit_seh_helpers_asm(seh_cspec_rva), encoding="utf-8")
+        bbe._compile_cached(asm_flags, seh_s, seh_o, cache_dir, extra_hash=b"")
+        rt_objs.append(seh_o)
+        seh_export_syms = list(_SEH_HELPER_EXPORTS)
+        print(f"[flex-pe-link] seh_helpers={len(seh_export_syms)} (__C_specific_handler=0x{seh_cspec_rva:x})")
 
     # 2. Optional Blood `--native-x64` IR emit + strip + parallel compile (cached with blob dedup).
     ir_objs: list[pathlib.Path] = []
@@ -5288,7 +5483,8 @@ def build_payload_dll(
                 api_file = sup_dir / "exports.txt"
                 api_syms = sorted(
                     s for s in (set(REQUIRED_RT_EXPORTS) | set(uniq_exports))
-                    if not s.startswith(("nb_fast_", "flex_zw_"))
+                    if not s.startswith(("nb_fast_", "flex_zw_", "flex_seh_"))
+                    and s != "flex_c_specific_handler_tramp"
                 )
                 api_file.write_text("\n".join(api_syms) + "\n", encoding="utf-8")
                 full_bc = sup_dir / "full.bc"
@@ -5496,10 +5692,16 @@ def build_payload_dll(
                 def_lines.append(f"  {sym} @{ord_cur} NONAME")
                 ord_map[sym] = ord_cur
                 ord_cur += 1
+        for sym in seh_export_syms:
+            if sym not in ord_map:
+                def_lines.append(f"  {sym} @{ord_cur} NONAME")
+                ord_map[sym] = ord_cur
+                ord_cur += 1
     else:
         def_lines.extend(f"  {rt_sym} DATA" for rt_sym in REQUIRED_RT_EXPORTS)
         def_lines.extend(f"  {sym}" for sym in uniq_exports if sym not in REQUIRED_RT_EXPORTS)
         def_lines.extend(f"  {sym}" for sym in zw_export_syms if sym not in uniq_exports and sym not in REQUIRED_RT_EXPORTS)
+        def_lines.extend(f"  {sym}" for sym in seh_export_syms if sym not in uniq_exports and sym not in REQUIRED_RT_EXPORTS and sym not in zw_export_syms)
     def_text = "\n".join(def_lines) + "\n"
 
     ph = hashlib.sha256()
@@ -5573,8 +5775,9 @@ def _adjust_unwind_info_rvas(
     unwind_old_rva: int,
     delta_rva: int,
     visited: set[int],
+    scope_handler_rvas: frozenset[int] = frozenset(),
 ) -> None:
-    """Shift any exception handler RVA or chained RUNTIME_FUNCTION inside UNWIND_INFO by +delta_rva."""
+    """Shift any exception handler RVA, SCOPE_TABLE RVAs, or chained RUNTIME_FUNCTION inside UNWIND_INFO by +delta_rva."""
     if unwind_old_rva in visited:
         return
     visited.add(unwind_old_rva)
@@ -5594,12 +5797,28 @@ def _adjust_unwind_info_rvas(
         if codes_end + 12 <= len(target_buf):
             cb, ce, cu = struct.unpack_from("<III", target_buf, codes_end)
             struct.pack_into("<III", target_buf, codes_end, cb + delta_rva, ce + delta_rva, cu + delta_rva)
-            _adjust_unwind_info_rvas(sec_buffers, cu, delta_rva, visited)
+            _adjust_unwind_info_rvas(sec_buffers, cu, delta_rva, visited, scope_handler_rvas)
     elif flags & 0x3:  # UNW_FLAG_EHANDLER | UNW_FLAG_UHANDLER
         if codes_end + 4 <= len(target_buf):
             handler_rva = struct.unpack_from("<I", target_buf, codes_end)[0]
             if handler_rva != 0:
                 struct.pack_into("<I", target_buf, codes_end, handler_rva + delta_rva)
+                if handler_rva in scope_handler_rvas and codes_end + 8 <= len(target_buf):
+                    sc_cnt = struct.unpack_from("<I", target_buf, codes_end + 4)[0]
+                    for k in range(sc_cnt):
+                        rec_off = codes_end + 8 + k * 16
+                        if rec_off + 16 > len(target_buf):
+                            raise SystemExit(f"ERROR: truncated SCOPE_TABLE in UNWIND_INFO 0x{unwind_old_rva:x}")
+                        sb, se, hf, jt = struct.unpack_from("<IIII", target_buf, rec_off)
+                        if sb != 0:
+                            sb += delta_rva
+                        if se != 0:
+                            se += delta_rva
+                        if hf not in (0, 1):
+                            hf += delta_rva
+                        if jt != 0:
+                            jt += delta_rva
+                        struct.pack_into("<IIII", target_buf, rec_off, sb, se, hf, jt)
 
 
 def _map_payload_sec_name(name: str, used: set[str]) -> str:
@@ -6720,6 +6939,7 @@ def _build_merged_pdata(
     pay_sec_bufs: list[tuple[SectionInfo, bytearray]],
     first_pay_rva: int,
     delta_rva: int,
+    scope_handler_rvas: frozenset[int] = frozenset(),
 ) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, int]]]:
     """Shift payload UNWIND_INFO chains/handlers and merge with stock `.pdata`."""
     shifted: list[tuple[int, int, int]] = []
@@ -6727,7 +6947,7 @@ def _build_merged_pdata(
     for b, e, u in pay_pdata:
         if b < first_pay_rva or e <= b:
             continue
-        _adjust_unwind_info_rvas(pay_sec_bufs, u, delta_rva, visited)
+        _adjust_unwind_info_rvas(pay_sec_bufs, u, delta_rva, visited, scope_handler_rvas)
         shifted.append((b + delta_rva, e + delta_rva, u + delta_rva))
     merged = sorted(orig_pdata + shifted, key=lambda x: (x[0], x[1]))
     prev_begin = -1
@@ -6776,6 +6996,42 @@ def _build_short_export_slots(out: bytearray, nt_pe: dict) -> dict[str, tuple[in
     return slots
 
 
+def _build_short_export_slots_by_rva(out: bytearray, nt_pe: dict) -> dict[int, list[tuple[int, str]]]:
+    """Map each original exported RVA to all EAT slot file offsets sharing that RVA."""
+    exp_rva, _ = _data_dir(nt_pe, DATA_DIR_EXPORT)
+    if exp_rva == 0:
+        return {}
+    exp_off = rva_to_off(nt_pe["secs"], exp_rva, len(out))
+    if exp_off is None:
+        return {}
+    num_funcs, num_names, funcs_rva, names_rva, ords_rva = struct.unpack_from("<IIIII", out, exp_off + 20)
+    funcs_off = rva_to_off(nt_pe["secs"], funcs_rva, len(out))
+    names_off = rva_to_off(nt_pe["secs"], names_rva, len(out))
+    ords_off = rva_to_off(nt_pe["secs"], ords_rva, len(out))
+    if funcs_off is None or names_off is None or ords_off is None:
+        return {}
+    by_rva: dict[int, list[tuple[int, str]]] = {}
+    seen_slots: set[int] = set()
+    for i in range(num_names):
+        nrva = struct.unpack_from("<I", out, names_off + i * 4)[0]
+        ord_idx = struct.unpack_from("<H", out, ords_off + i * 2)[0]
+        if ord_idx >= num_funcs:
+            continue
+        slot_off = funcs_off + ord_idx * 4
+        if slot_off in seen_slots:
+            continue
+        seen_slots.add(slot_off)
+        frva = struct.unpack_from("<I", out, slot_off)[0]
+        noff = rva_to_off(nt_pe["secs"], nrva, len(out))
+        nm = ""
+        if noff is not None:
+            end = out.find(b"\x00", noff)
+            if end != -1:
+                nm = out[noff:end].decode("ascii", errors="ignore")
+        by_rva.setdefault(frva, []).append((slot_off, nm))
+    return by_rva
+
+
 def _patch_manifest_trampolines(
     out: bytearray,
     nt_pe: dict,
@@ -6789,8 +7045,10 @@ def _patch_manifest_trampolines(
     ltcg_preserve_regs: bool,
 ) -> tuple[int, int, int, int, list[tuple[int, int, int, bool]]]:
     nt_exports_map = _build_short_export_slots(out, nt_pe) if export_redirect_short else {}
+    nt_exports_by_rva = _build_short_export_slots_by_rva(out, nt_pe) if export_redirect_short else {}
     patched_count = 0
     short_redirect_count = 0
+    redirected_slots: set[int] = set()
     rva_first_blood_fn = 0
     rva_ki_init_boot_structs = 0
     patched_rvas: set[int] = set()
@@ -6848,10 +7106,15 @@ def _patch_manifest_trampolines(
                 out[foff : foff + 5] = b"\xE9" + struct.pack("<i", rel32)
             patched_rvas.add(ent.rva)
             patched_count += 1
-        elif export_redirect_short and ent.name in nt_exports_map:
-            slot_off, _ = nt_exports_map[ent.name]
-            struct.pack_into("<I", out, slot_off, target_new_rva)
-            short_redirect_count += 1
+        elif export_redirect_short:
+            slots = nt_exports_by_rva.get(ent.rva, [])
+            if not slots and ent.name in nt_exports_map:
+                slots = [(nt_exports_map[ent.name][0], ent.name)]
+            for slot_off, _nm in slots:
+                if slot_off not in redirected_slots:
+                    struct.pack_into("<I", out, slot_off, target_new_rva)
+                    redirected_slots.add(slot_off)
+                    short_redirect_count += 1
 
     if rva_ki_init_boot_structs == 0 and "flex_nt_KiInitializeBootStructures" in pay_exports:
         rva_ki_init_boot_structs = pay_exports["flex_nt_KiInitializeBootStructures"] + delta_rva
@@ -7006,8 +7269,11 @@ def merge_pe_dropin(
         pay_sec_bufs, pay_relocs, pay_exports, pay_base, nt_base, first_pay_rva, delta_rva
     )
     orig_pdata = parse_pe_pdata(nt_raw, nt_pe)
+    scope_handler_rvas = frozenset(
+        r for n, r in pay_exports.items() if n == "flex_c_specific_handler_tramp"
+    )
     merged_pdata, shifted_pay_pdata = _build_merged_pdata(
-        orig_pdata, pay_pdata, pay_sec_bufs, first_pay_rva, delta_rva
+        orig_pdata, pay_pdata, pay_sec_bufs, first_pay_rva, delta_rva, scope_handler_rvas
     )
 
     stock_dd3_sum: int | None = None
@@ -7541,6 +7807,7 @@ def main() -> int:
     parser.add_argument("--extra-c", type=pathlib.Path, action="append", default=[], help="Optional extra C source(s) to compile into payload.dll")
     parser.add_argument("--fast-dir", type=pathlib.Path, default=None, help="Clean-room north_ntos_fast build dir (manifest.tsv, obj_x64/*.obj, optional prax.txt) overriding matching RVAs")
     parser.add_argument("--rewrite-zw-thunks", action="store_true", help="Rewrite verified 30-byte Zw* syscall stubs via compact 10-byte KASLR-safe thunks (bypasses .bthnk)")
+    parser.add_argument("--enable-seh-helpers", action="store_true", help="Emit KASLR-safe flex_c_specific_handler_tramp + Win64 SEH try/load/store/call helpers with SCOPE_TABLE relocation")
     parser.add_argument("--payload-dll", type=pathlib.Path, default=None, help="Reuse a prebuilt payload.dll (skips compile/link)")
     parser.add_argument("--link-all-safe", action="store_true", help="Link all safe=1 manifest symbols into payload.dll")
     parser.add_argument("--no-force-boot-export", action="store_true", help="Do not unconditionally root KiInitializeBootStructures in payload.dll")
@@ -7686,6 +7953,9 @@ def main() -> int:
                 if e.name == "KiInitializeBootStructures" and (e.native_sym or e.export_sym):
                     export_syms.append(e.native_sym or e.export_sym)
         args.build_dir.mkdir(parents=True, exist_ok=True)
+        seh_cspec_rva = _find_pe_export_rva(base_ntos, "__C_specific_handler") if args.enable_seh_helpers else 0
+        if args.enable_seh_helpers and seh_cspec_rva == 0:
+            raise SystemExit("ERROR: --enable-seh-helpers requested but __C_specific_handler not found in base ntoskrnl EAT")
         payload_dll, _, _ = build_payload_dll(
             flex_native_dir=args.flex_native_dir,
             rt_dir=args.rt_dir.resolve(),
@@ -7706,6 +7976,7 @@ def main() -> int:
             extra_objs=fast_objs,
             zw_thunks=zw_thunks,
             zw_targets=zw_targets,
+            seh_cspec_rva=seh_cspec_rva,
         )
 
     ltcg_rax = set(parse_rva_set(args.ltcg_preserve_rax_rvas) or set())

@@ -163,3 +163,12 @@ test "fsrtl_is_total_device_failure_pure and mcb hole sentinel" {
     assert mcb_lbn_or_hole(0xFFFF_FFFFu32) == -1i64
     assert mcb_lbn_or_hole(0x1234u32) == 0i64
 }
+
+test "fsrtl_oplock_flags_fast_io decision matrix" {
+    assert fsrtl_oplock_flags_fast_io(0x0000_0001u32) == 1u8
+    assert fsrtl_oplock_flags_fast_io(0x0000_0000u32) == 0u8
+    assert fsrtl_oplock_flags_fast_io(0x0000_0040u32) == 1u8
+    assert fsrtl_oplock_flags_fast_io(0x0000_0140u32) == 0u8
+    assert fsrtl_oplock_flags_fast_io(0x0010_0040u32) == 0u8
+    assert fsrtl_oplock_flags_fast_io(0x0000_0042u32) == 1u8
+}
