@@ -1877,6 +1877,41 @@ fn_{i}:
         self.assertNotIn("arr_hdr_1:", out)
         self.assertIn("arr_hdr_2:", out)
 
+    def test_eliminate_dead_lkf_sp_pairs(self) -> None:
+        ll = (
+            'define hidden x86_64_sysvcc i64 @blood$fear_out_fear_out.f_callee$111(ptr %arg_0, i64 %arg_1) {\n'
+            "entry_alloca:\n"
+            "  %__lkf_0 = alloca [128 x i8], align 16\n"
+            "  %__lkf_orig_0 = load i64, ptr %arg_0, align 8\n"
+            "  %__lkf_base_0 = ptrtoint ptr %__lkf_0 to i64\n"
+            "  %__lkf_nsp_0 = add i64 %__lkf_base_0, 136\n"
+            "  store i64 %__lkf_nsp_0, ptr %arg_0, align 8\n"
+            "  store i64 %__lkf_orig_0, ptr %arg_0, align 8\n"
+            "  ret i64 %arg_1\n"
+            "}\n"
+            'define hidden x86_64_sysvcc i64 @blood$fear_out_fear_out.f_caller$222(ptr %arg_0, i64 %arg_1) {\n'
+            "entry_alloca:\n"
+            "  %slot_1 = alloca i64, align 8\n"
+            "  %r_old = load i64, ptr %arg_0, align 8\n"
+            "  store i64 %r_old, ptr %slot_1, align 8\n"
+            "  %r_new = add i64 %r_old, -48\n"
+            "  store i64 %r_new, ptr %arg_0, align 8\n"
+            "  %r_c = call x86_64_sysvcc i64 @blood$fear_out_fear_out.f_callee$111(ptr %arg_0, i64 %arg_1)\n"
+            "  %r_rest = load i64, ptr %slot_1, align 8\n"
+            "  store i64 %r_rest, ptr %arg_0, align 8\n"
+            "  ret i64 %r_c\n"
+            "}\n"
+        )
+        good, bad = fpl._find_lkf_preserves_arg0(ll)
+        self.assertEqual(good, {"blood$fear_out_fear_out.f_callee$111"})
+        self.assertIn("blood$fear_out_fear_out.f_caller$222", bad)
+        out, n = fpl._eliminate_dead_lkf_sp_pairs(ll, good - bad)
+        self.assertEqual(n, 2)
+        self.assertNotIn("store i64 %r_new, ptr %arg_0", out)
+        self.assertNotIn("store i64 %r_rest, ptr %arg_0", out)
+        self.assertIn("store i64 %__lkf_nsp_0, ptr %arg_0", out)
+        self.assertIn("store i64 %__lkf_orig_0, ptr %arg_0", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

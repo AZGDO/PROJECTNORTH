@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v69_tbaa_lkf_small_memset"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v38_tbaa_dm_exact_ol_lkf"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v3_dm_riprel_irout5_seh_ol_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v4_dm_riprel_lkfsp_irout5_seh_ol_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -4541,6 +4541,182 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
     return _TBAA_DEF_RE.sub(_drop_stores, out_text), n_dead_args, n_dead_stores
 
 
+_LKF_FN_DEF_RE = re.compile(
+    r'^(define [^\n]*?@("?blood\$fear_out_fear_out\.[^"\s(]+"?)\([^\n]*\{\n)([\s\S]*?)^\}',
+    re.MULTILINE,
+)
+_LKF_SAFE_CAL_RE = re.compile(
+    r'@"?blood\$fear_out_fear_out\.(fear_(?:add|sub|mul|and|or|xor|neg|not|shl|shr|sar|trunc|zext|sext'
+    r'|mask|eq|ne|ult|ule|ugt|uge|slt|sle|sgt|sge|select|undef|img_va|load_u\d+|store_u\d+'
+    r'|gs_load_u\d+|gs_store_u\d+|rol|ror|rol_w|ror_w|shl_w|shr_w|sar_w|bswap|popcnt|parity'
+    r'|ctz|clz|add_carry|sub_borrow|add_overflow|sub_overflow|mulhi_\w+|div_\w+|rem_\w+|signed_lt))\b'
+)
+_LKF_ST_ARG0_RE = re.compile(r"^\s*store i64 (%[\w.$-]+|-?\d+), ptr %arg_0, align 8(?:, !tbaa !\d+)?\s*$")
+_LKF_LD_ARG0_RE = re.compile(r"^\s*(%[\w.$-]+) = load i64, ptr %arg_0, align 8(?:, !tbaa !\d+)?\s*$")
+_LKF_ST_SLOT_RE = re.compile(r"^\s*store i64 (%[\w.$-]+|-?\d+), ptr (%slot_\d+), align 8\s*$")
+_LKF_LD_SLOT_RE = re.compile(r"^\s*(%[\w.$-]+) = load i64, ptr (%slot_\d+), align 8\s*$")
+_LKF_ALLOCA_SLOT_RE = re.compile(r"^\s*(%slot_\d+) = alloca i64, align 8\s*$")
+_LKF_SLOT_TOK_RE = re.compile(r"%slot_\d+")
+_LKF_CALL_ARG0_RE = re.compile(
+    r'^\s*(?:%[\w.$-]+ = )?(?:tail )?call [^\n]*?@("?blood\$fear_out_fear_out\.[^"\s(]+"?)\(ptr [^,)]*%arg_0(?![\w.$-])'
+)
+
+
+def _find_lkf_preserves_arg0(text: str) -> tuple[set[str], set[str]]:
+    """Return `(good, bad)` callee names that ignore incoming `(%arg_0)` and restore it on every `ret`."""
+    good: set[str] = set()
+    bad: set[str] = set()
+    for m in _LKF_FN_DEF_RE.finditer(text):
+        hdr, nm, body = m.group(1), m.group(2), m.group(3)
+        if "%arg_0" not in hdr or "musttail" in body:
+            bad.add(nm)
+            continue
+        lines = body.splitlines()
+        idx = 0
+        while idx < len(lines) and (
+            not lines[idx].strip() or lines[idx].strip().endswith(":") or " = alloca " in lines[idx]
+        ):
+            idx += 1
+        if idx + 3 >= len(lines):
+            bad.add(nm)
+            continue
+        om = re.match(r"^\s*(%__lkf_orig_\d+) = load i64, ptr %arg_0, align 8(?:, !tbaa !\d+)?\s*$", lines[idx])
+        if om is None:
+            bad.add(nm)
+            continue
+        orig = om.group(1)
+        if (
+            not re.match(r"^\s*%__lkf_base_\d+ = ptrtoint ptr %__lkf_\d+ to i64\s*$", lines[idx + 1])
+            or not re.match(r"^\s*%__lkf_nsp_\d+ = add i64 %__lkf_base_\d+, \d+\s*$", lines[idx + 2])
+            or not re.match(r"^\s*store i64 %__lkf_nsp_\d+, ptr %arg_0, align 8(?:, !tbaa !\d+)?\s*$", lines[idx + 3])
+        ):
+            bad.add(nm)
+            continue
+        ok = True
+        oret = re.compile(rf"{re.escape(orig)}(?![\w.$-])")
+        restore_re = re.compile(rf"^\s*store i64 {re.escape(orig)}, ptr %arg_0, align 8(?:, !tbaa !\d+)?\s*$")
+        for j in range(idx + 4, len(lines)):
+            ln = lines[j]
+            if oret.search(ln) and not restore_re.match(ln):
+                ok = False
+                break
+            if ln.strip().startswith("ret ") and (j == idx + 4 or not restore_re.match(lines[j - 1])):
+                ok = False
+                break
+        if ok:
+            good.add(nm)
+        else:
+            bad.add(nm)
+    return good, bad
+
+
+def _eliminate_dead_lkf_sp_pairs(text: str, lkf_names: frozenset[str] | set[str]) -> tuple[str, int]:
+    """Delete dead `store new_sp, (%arg_0); call G; store old_sp, (%arg_0)` pairs for `G in lkf_names`.
+
+    Soundness: every `G` in `lkf_names` strictly ignores incoming `(%arg_0)` (immediately overwrites
+    it with its own stack-local kframe top) and restores the saved incoming value on every `ret`.
+    When `(%arg_0)` holds value epoch `E` before `store new_sp`, deleting both stores leaves
+    `(%arg_0)` identically equal to `E` before, after `G` returns, and at `store old_sp`.
+    """
+    if not lkf_names or ", ptr %arg_0" not in text:
+        return text, 0
+    tot_del = 0
+
+    def _proc_fn(m: re.Match[str]) -> str:
+        nonlocal tot_del
+        hdr, body = m.group(1), m.group(3)
+        if "%arg_0" not in hdr or ", ptr %arg_0" not in body:
+            return m.group(0)
+        lines = body.splitlines()
+        escaped_slots: set[str] = set()
+        for ln in lines:
+            if "%slot_" not in ln:
+                continue
+            if (
+                _LKF_ALLOCA_SLOT_RE.match(ln)
+                or _LKF_LD_SLOT_RE.match(ln)
+                or _LKF_ST_SLOT_RE.match(ln)
+            ):
+                continue
+            for tok in _LKF_SLOT_TOK_RE.findall(ln):
+                escaped_slots.add(tok)
+        kill: set[int] = set()
+        epoch = 1
+        reg_ep: dict[str, int] = {}
+        slot_ep: dict[str, int] = {}
+        pend: tuple[int, int, bool] | None = None
+        for i, ln in enumerate(lines):
+            s = ln.strip()
+            if not s:
+                continue
+            if s.endswith(":"):
+                epoch += 1
+                reg_ep.clear()
+                slot_ep.clear()
+                pend = None
+                continue
+            lm = _LKF_LD_ARG0_RE.match(ln)
+            if lm is not None:
+                if pend is not None:
+                    pend = None
+                reg_ep[lm.group(1)] = epoch
+                continue
+            lsm = _LKF_LD_SLOT_RE.match(ln)
+            if lsm is not None:
+                reg, sl = lsm.group(1), lsm.group(2)
+                if sl not in escaped_slots and sl in slot_ep:
+                    reg_ep[reg] = slot_ep[sl]
+                else:
+                    reg_ep.pop(reg, None)
+                continue
+            ssm = _LKF_ST_SLOT_RE.match(ln)
+            if ssm is not None:
+                val, sl = ssm.group(1), ssm.group(2)
+                if sl not in escaped_slots and val in reg_ep:
+                    slot_ep[sl] = reg_ep[val]
+                else:
+                    slot_ep.pop(sl, None)
+                continue
+            sm = _LKF_ST_ARG0_RE.match(ln)
+            if sm is not None:
+                val = sm.group(1)
+                if pend is not None and pend[2] and reg_ep.get(val) == pend[1]:
+                    kill.add(pend[0])
+                    kill.add(i)
+                    epoch = pend[1]
+                    pend = None
+                    continue
+                pend = (i, epoch, False)
+                epoch += 1
+                reg_ep[val] = epoch
+                continue
+            cm = _LKF_CALL_ARG0_RE.match(ln)
+            if cm is not None:
+                if cm.group(1) in lkf_names:
+                    if pend is not None and not pend[2]:
+                        pend = (pend[0], pend[1], True)
+                    continue
+                if _LKF_SAFE_CAL_RE.search(ln):
+                    continue
+                epoch += 1
+                pend = None
+                continue
+            if "%arg_0" in ln:
+                epoch += 1
+                pend = None
+            elif s.startswith(("br ", "ret ", "switch ")):
+                epoch += 1
+                reg_ep.clear()
+                slot_ep.clear()
+                pend = None
+        if not kill:
+            return m.group(0)
+        tot_del += len(kill)
+        return hdr + "\n".join(ln for i, ln in enumerate(lines) if i not in kill) + "\n}"
+
+    return _LKF_FN_DEF_RE.sub(_proc_fn, text), tot_del
+
+
 def _inject_direct_enter_aliases(
     text: str,
     direct_targets: dict[str, list[tuple[int, int]]],
@@ -5644,22 +5820,33 @@ def build_payload_dll(
             t_cc = time.perf_counter()
             sup_cache_hit = False
 
-            def _opt_stage1(idx_and_lls: tuple[int, list[pathlib.Path]]) -> pathlib.Path:
+            def _opt_stage1(idx_and_lls: tuple[int, list[pathlib.Path]]) -> tuple[pathlib.Path, int]:
                 idx, group = idx_and_lls
                 bc_raw = sup_dir / f"s{idx}.bc"
                 bc_opt = sup_dir / f"s{idx}_opt.bc"
                 cleaned: list[str] = []
                 tmp_lls: list[pathlib.Path] = []
+                n_lkf_del = 0
                 for llp in group:
+                    src_txt: str | None = None
+                    mod_txt: str | None = None
                     if rip_rel_nt:
                         src_txt = llp.read_text(encoding="utf-8")
                         rw_txt, n_rw = _rewrite_img_va_to_rip_rel(src_txt, nt_size_of_image)
                         if n_rw > 0:
-                            tll = sup_dir / f"rr_{idx}_{llp.name}"
-                            tll.write_text(rw_txt, encoding="utf-8")
-                            cleaned.append(str(tll))
-                            tmp_lls.append(tll)
-                            continue
+                            mod_txt = rw_txt
+                    if lkf_preserves_arg0:
+                        base_txt = mod_txt if mod_txt is not None else (src_txt if src_txt is not None else llp.read_text(encoding="utf-8"))
+                        el_txt, n_el = _eliminate_dead_lkf_sp_pairs(base_txt, lkf_preserves_arg0)
+                        if n_el > 0:
+                            mod_txt = el_txt
+                            n_lkf_del += n_el
+                    if mod_txt is not None:
+                        tll = sup_dir / f"rr_{idx}_{llp.name}"
+                        tll.write_text(mod_txt, encoding="utf-8")
+                        cleaned.append(str(tll))
+                        tmp_lls.append(tll)
+                        continue
                     cleaned.append(str(llp))
                 bbe.run([llvm_link_exe, *cleaned, "-o", str(bc_raw)])
                 for tll in tmp_lls:
@@ -5671,7 +5858,9 @@ def build_payload_dll(
                     str(bc_raw), "-o", str(bc_opt),
                 ])
                 bc_raw.unlink(missing_ok=True)
-                return bc_opt
+                return bc_opt, n_lkf_del
+
+            lkf_preserves_arg0: frozenset[str] = frozenset()
 
             if whole_kernel_mode:
                 api_file = sup_dir / "exports.txt"
@@ -5710,6 +5899,8 @@ def build_payload_dll(
                         sh_key.update(f"{_tp}:missing|".encode("utf-8"))
                 sh_key.update(b"\0CODE\0")
                 sh_key.update(inspect.getsource(_eliminate_dead_mem_and_args).encode("utf-8"))
+                sh_key.update(inspect.getsource(_find_lkf_preserves_arg0).encode("utf-8"))
+                sh_key.update(inspect.getsource(_eliminate_dead_lkf_sp_pairs).encode("utf-8"))
                 sh_key.update(inspect.getsource(_rewrite_img_va_to_rip_rel).encode("utf-8"))
                 sh_key.update(inspect.getsource(_outline_seh_safe_asm).encode("utf-8"))
                 sh_key.update(b"\0API\0")
@@ -5746,8 +5937,19 @@ def build_payload_dll(
                         f"ol_helpers={sup_meta.get('ol_helpers', 0)} est_saved={sup_meta.get('ol_saved', 0):,} B"
                     )
                 else:
+                    lkf_good: set[str] = set()
+                    lkf_bad: set[str] = set()
+                    for _lp in kept_ir:
+                        if "-shard_" in _lp.name:
+                            _g, _b = _find_lkf_preserves_arg0(_lp.read_text(encoding="utf-8", errors="ignore"))
+                            lkf_good.update(_g)
+                            lkf_bad.update(_b)
+                    lkf_preserves_arg0 = frozenset(lkf_good - lkf_bad)
                     with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
-                        s1_bcs = list(pool.map(_opt_stage1, list(enumerate(bins))))
+                        s1_res = list(pool.map(_opt_stage1, list(enumerate(bins))))
+                    s1_bcs = [p for p, _ in s1_res]
+                    n_lkf_sp = sum(c for _, c in s1_res)
+                    print(f"  dead lkf mem->sp pass: callees={len(lkf_preserves_arg0):,} deleted_stores={n_lkf_sp:,}")
                     bbe.run([llvm_link_exe, *[str(p) for p in s1_bcs], "-o", str(full_bc)])
                     opt_in = full_bc
                     n_da = 0
@@ -5815,7 +6017,7 @@ def build_payload_dll(
                 ir_objs = [full_obj]
             else:
                 with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
-                    s1_bcs = list(pool.map(_opt_stage1, list(enumerate(bins))))
+                    s1_bcs = [p for p, _ in pool.map(_opt_stage1, list(enumerate(bins)))]
 
                 def _compile_s1(bc_opt: pathlib.Path) -> pathlib.Path:
                     obj_out = bc_opt.with_suffix(".obj")
