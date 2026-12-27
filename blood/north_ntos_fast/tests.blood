@@ -127,3 +127,27 @@ test "mulhu64 exact high product" {
     assert mulhu64(0x8000_0000_0000_0000u64, 2u64) == 1u64
     assert mulhu64(0x1_0000_0000u64, 0x1_0000_0000u64) == 1u64
 }
+
+test "slice_shift_left_bits word-aligned, unaligned, tail, and full clear" {
+    let w0: [u32; 3] = [0x8000_0005u32, 0x0000_000Fu32, 0x0000_0003u32]
+    slice_shift_left_bits(mut w0, 66u32, 0u32)
+    assert w0[0u64] == 0x8000_0005u32 && w0[1u64] == 0x0000_000Fu32 && w0[2u64] == 0x0000_0003u32
+
+    // Shift by 5 across 3 words (66 bits -> keep = 61 bits).
+    let w1: [u32; 3] = [0x8000_0020u32, 0x0000_000Fu32, 0x0000_0003u32]
+    slice_shift_left_bits(mut w1, 66u32, 5u32)
+    assert w1[0u64] == 0x7C00_0001u32
+    assert w1[1u64] == 0x1800_0000u32
+    assert w1[2u64] == 0u32
+
+    // Word-aligned shift by 32.
+    let w2: [u32; 3] = [0xAAAA_AAAAu32, 0x5555_5555u32, 0xFFFF_FFF3u32]
+    slice_shift_left_bits(mut w2, 66u32, 32u32)
+    assert w2[0u64] == 0x5555_5555u32
+    assert w2[1u64] == 0x0000_0003u32
+    assert w2[2u64] == 0u32
+
+    // Shift >= size clears all words.
+    slice_shift_left_bits(mut w2, 66u32, 66u32)
+    assert w2[0u64] == 0u32 && w2[1u64] == 0u32 && w2[2u64] == 0u32
+}

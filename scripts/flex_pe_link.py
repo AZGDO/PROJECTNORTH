@@ -28,6 +28,7 @@ import array
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
+import inspect
 import json
 import os
 import pathlib
@@ -53,6 +54,8 @@ DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 NATIVE_IR_POSTPASS_VERSION = "native_v68_tbaa_lkf_fix"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v38_tbaa_dm_exact_ol_lkf"
+# Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
+SUP_OBJ_CACHE_VERSION = "sup_obj_v1_dm_irout5_seh_ol"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -5173,6 +5176,7 @@ def build_payload_dll(
             sup_dir = obj_dir / f"sup_{outline_super_shards}"
             sup_dir.mkdir(parents=True, exist_ok=True)
             t_cc = time.perf_counter()
+            sup_cache_hit = False
 
             def _opt_stage1(idx_and_lls: tuple[int, list[pathlib.Path]]) -> pathlib.Path:
                 idx, group = idx_and_lls
@@ -5191,9 +5195,6 @@ def build_payload_dll(
                 bc_raw.unlink(missing_ok=True)
                 return bc_opt
 
-            with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
-                s1_bcs = list(pool.map(_opt_stage1, list(enumerate(bins))))
-
             if whole_kernel_mode:
                 api_file = sup_dir / "exports.txt"
                 api_syms = sorted(set(REQUIRED_RT_EXPORTS) | set(uniq_exports))
@@ -5206,48 +5207,131 @@ def build_payload_dll(
                 full_ol_s = sup_dir / "full_ol.s"
                 full_obj = sup_dir / "full.obj"
                 llvm_dis_exe = shutil.which("llvm-dis") or "/opt/homebrew/opt/llvm/bin/llvm-dis"
-                bbe.run([llvm_link_exe, *[str(p) for p in s1_bcs], "-o", str(full_bc)])
-                opt_in = full_bc
-                if pathlib.Path(llvm_dis_exe).is_file():
-                    bbe.run([llvm_dis_exe, str(full_bc), "-o", str(full_ll)])
-                    dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
-                    full_dm_ll.write_text(dm_txt, encoding="utf-8")
-                    opt_in = full_dm_ll
-                    print(f"  dead-mem/arg pass: scrubbed_args={n_da:,} dead_mem_stores={n_ds:,}")
-                bbe.run([
-                    opt_exe,
-                    f"-internalize-public-api-file={api_file}",
-                    "-inlinehint-threshold=0",
-                    "-inline-threshold=0",
-                    "-mergefunc-use-aliases",
-                    "-outliner-leaf-descendants",
-                    "-enable-linkonceodr-ir-outlining",
-                    "-outliner-benefit-threshold=1",
-                    f"-passes=internalize,globaldce,default<O{flex_opt}>,function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,mergefunc,globaldce,function(adce),mergefunc,globaldce",
-                    str(opt_in), "-o", str(full_opt_bc),
-                ])
-                sup_asm_flags = [f for f in sup_cflags if f != "-c"]
-                bbe.run([*sup_asm_flags, "-S", str(full_opt_bc), "-o", str(full_s)])
-                ol_txt, ol_helpers, ol_saved = _outline_seh_safe_asm(
-                    full_s.read_text(encoding="utf-8"),
-                    clang_exe=clang_exe,
+                sup_opt_passes = (
+                    f"internalize,globaldce,default<O{flex_opt}>,"
+                    "function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),"
+                    "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
+                    "mergefunc,globaldce,function(adce),mergefunc,globaldce"
                 )
-                full_ol_s.write_text(ol_txt, encoding="utf-8")
-                bbe.run([*sup_cflags, str(full_ol_s), "-o", str(full_obj)])
-                print(
-                    f"  .seh-safe body outliner: {ol_helpers} leaf helpers, est_saved={ol_saved:,} B"
-                )
-                if os.environ.get("PN_KEEP_IR") != "1":
-                    for p in s1_bcs:
-                        p.unlink(missing_ok=True)
-                    full_bc.unlink(missing_ok=True)
-                    full_ll.unlink(missing_ok=True)
-                    full_dm_ll.unlink(missing_ok=True)
-                    full_opt_bc.unlink(missing_ok=True)
-                    full_s.unlink(missing_ok=True)
-                    full_ol_s.unlink(missing_ok=True)
+                sh_key = hashlib.sha256()
+                sh_key.update(f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|".encode("utf-8"))
+                sh_key.update("|".join(sup_cflags).encode("utf-8"))
+                sh_key.update(b"\0TOOLS\0")
+                for _tp in (llvm_link_exe, opt_exe, llvm_dis_exe, str(clang_exe)):
+                    _pp = pathlib.Path(_tp)
+                    if _pp.is_file():
+                        _st = _pp.stat()
+                        sh_key.update(f"{_tp}:{_st.st_size}:{_st.st_mtime_ns}|".encode("utf-8"))
+                    else:
+                        sh_key.update(f"{_tp}:missing|".encode("utf-8"))
+                sh_key.update(b"\0CODE\0")
+                sh_key.update(inspect.getsource(_eliminate_dead_mem_and_args).encode("utf-8"))
+                sh_key.update(inspect.getsource(_outline_seh_safe_asm).encode("utf-8"))
+                sh_key.update(b"\0API\0")
+                for _asym in api_syms:
+                    sh_key.update(_asym.encode("utf-8") + b"\n")
+                sh_key.update(b"\0SHARDS\0")
+                for _lp in sorted(kept_ir, key=lambda p: p.name):
+                    _dig = kept_hashes.get(_lp)
+                    if _dig is None:
+                        _dig = hashlib.sha256(_lp.read_bytes()).digest()
+                    sh_key.update(_lp.name.encode("utf-8") + b":" + _dig + b"\n")
+                sup_key = sh_key.hexdigest()
+                sup_cache_root = cache_dir / "sup_obj_cache"
+                sup_cache_dir = sup_cache_root / sup_key
+                sup_meta_path = sup_cache_dir / "meta.json"
+                sup_cached_obj = sup_cache_dir / "full.obj"
+                if (
+                    not no_ir_cache
+                    and os.environ.get("PN_KEEP_IR") != "1"
+                    and sup_cached_obj.is_file()
+                    and sup_meta_path.is_file()
+                ):
+                    if full_obj.exists():
+                        full_obj.unlink()
+                    try:
+                        os.link(sup_cached_obj, full_obj)
+                    except OSError:
+                        shutil.copy2(sup_cached_obj, full_obj)
+                    sup_meta = json.loads(sup_meta_path.read_text(encoding="utf-8"))
+                    sup_cache_hit = True
+                    print(
+                        f"  sup_1 whole-kernel obj cache HIT ({sup_key[:12]}): "
+                        f"scrubbed_args={sup_meta.get('n_da', 0):,} dead_mem_stores={sup_meta.get('n_ds', 0):,} "
+                        f"ol_helpers={sup_meta.get('ol_helpers', 0)} est_saved={sup_meta.get('ol_saved', 0):,} B"
+                    )
+                else:
+                    with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
+                        s1_bcs = list(pool.map(_opt_stage1, list(enumerate(bins))))
+                    bbe.run([llvm_link_exe, *[str(p) for p in s1_bcs], "-o", str(full_bc)])
+                    opt_in = full_bc
+                    n_da = 0
+                    n_ds = 0
+                    if pathlib.Path(llvm_dis_exe).is_file():
+                        bbe.run([llvm_dis_exe, str(full_bc), "-o", str(full_ll)])
+                        dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
+                        full_dm_ll.write_text(dm_txt, encoding="utf-8")
+                        opt_in = full_dm_ll
+                        print(f"  dead-mem/arg pass: scrubbed_args={n_da:,} dead_mem_stores={n_ds:,}")
+                    bbe.run([
+                        opt_exe,
+                        f"-internalize-public-api-file={api_file}",
+                        "-inlinehint-threshold=0",
+                        "-inline-threshold=0",
+                        "-mergefunc-use-aliases",
+                        "-outliner-leaf-descendants",
+                        "-enable-linkonceodr-ir-outlining",
+                        "-outliner-benefit-threshold=1",
+                        f"-passes={sup_opt_passes}",
+                        str(opt_in), "-o", str(full_opt_bc),
+                    ])
+                    sup_asm_flags = [f for f in sup_cflags if f != "-c"]
+                    bbe.run([*sup_asm_flags, "-S", str(full_opt_bc), "-o", str(full_s)])
+                    ol_txt, ol_helpers, ol_saved = _outline_seh_safe_asm(
+                        full_s.read_text(encoding="utf-8"),
+                        clang_exe=clang_exe,
+                    )
+                    full_ol_s.write_text(ol_txt, encoding="utf-8")
+                    bbe.run([*sup_cflags, str(full_ol_s), "-o", str(full_obj)])
+                    print(
+                        f"  .seh-safe body outliner: {ol_helpers} leaf helpers, est_saved={ol_saved:,} B"
+                    )
+                    if not no_ir_cache:
+                        sup_cache_root.mkdir(parents=True, exist_ok=True)
+                        sup_tmp = sup_cache_root / f".{sup_key}.{os.getpid()}.{threading.get_ident()}.tmp"
+                        if sup_tmp.exists():
+                            shutil.rmtree(sup_tmp)
+                        sup_tmp.mkdir(parents=True, exist_ok=True)
+                        try:
+                            os.link(full_obj, sup_tmp / "full.obj")
+                        except OSError:
+                            shutil.copy2(full_obj, sup_tmp / "full.obj")
+                        (sup_tmp / "meta.json").write_text(
+                            json.dumps({
+                                "version": SUP_OBJ_CACHE_VERSION,
+                                "sup_key": sup_key,
+                                "n_da": n_da,
+                                "n_ds": n_ds,
+                                "ol_helpers": ol_helpers,
+                                "ol_saved": ol_saved,
+                            }),
+                            encoding="utf-8",
+                        )
+                        bbe._publish_dir_atomic(sup_tmp, sup_cache_dir, "meta.json")
+                    if os.environ.get("PN_KEEP_IR") != "1":
+                        for p in s1_bcs:
+                            p.unlink(missing_ok=True)
+                        full_bc.unlink(missing_ok=True)
+                        full_ll.unlink(missing_ok=True)
+                        full_dm_ll.unlink(missing_ok=True)
+                        full_opt_bc.unlink(missing_ok=True)
+                        full_s.unlink(missing_ok=True)
+                        full_ol_s.unlink(missing_ok=True)
                 ir_objs = [full_obj]
             else:
+                with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
+                    s1_bcs = list(pool.map(_opt_stage1, list(enumerate(bins))))
+
                 def _compile_s1(bc_opt: pathlib.Path) -> pathlib.Path:
                     obj_out = bc_opt.with_suffix(".obj")
                     bbe.run([*sup_cflags, str(bc_opt), "-o", str(obj_out)])
@@ -5257,7 +5341,7 @@ def build_payload_dll(
                 with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
                     ir_objs = list(pool.map(_compile_s1, s1_bcs))
 
-            ir_hits = 0
+            ir_hits = 1 if sup_cache_hit else 0
             shim_ll = _emit_native_blood_shim(kept_ir, build_dir / "native_blood_shim.ll", workers=workers)
             if shim_ll is not None:
                 shim_obj = obj_dir / "nb_native_blood_shim.obj"

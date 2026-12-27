@@ -213,3 +213,38 @@ pub fn slice_find_bits(words: [u32], size_bits: u32, count: u32, hint: u32, want
     }
     RTL_BITMAP_NOT_FOUND
 }
+
+@overflow(wrap)
+pub fn slice_shift_left_bits(mut words: [u32], size_bits: u32, shift: u32) {
+    if shift == 0u32 || size_bits == 0u32 { return }
+    let nw = word_count_for_bits(size_bits)
+    if shift >= size_bits {
+        let i: u64 = 0u64
+        while i < nw {
+            words[i] = 0u32
+            i = i + 1u64
+        }
+        return
+    }
+    let keep = size_bits - shift
+    let dst_nw = word_count_for_bits(keep)
+    let wshift = (shift >> 5u32).to_u64()
+    let bshift = shift & 31u32
+    let i: u64 = 0u64
+    while i < dst_nw {
+        let lo = words[i + wshift]
+        let v = if bshift == 0u32 {
+            lo
+        } else {
+            let hi = if i + wshift + 1u64 < nw { words[i + wshift + 1u64] } else { 0u32 }
+            (lo >> bshift) | (hi << (32u32 - bshift))
+        }
+        let out_v = if i + 1u64 == dst_nw { v & tail_mask_for_bits(keep) } else { v }
+        words[i] = out_v
+        i = i + 1u64
+    }
+    while i < nw {
+        words[i] = 0u32
+        i = i + 1u64
+    }
+}

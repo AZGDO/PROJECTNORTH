@@ -356,12 +356,33 @@
 | `PsGetProcessWow64Process` | `0x42d080` | 17 B | Dereferences `EPROCESS.WoW64Process` (`+0x310`) if non-zero. Target-build offset (`26100.9457`). |
 | `PsGetSiloContainerId` | `0xac06d0` | 17 B | Returns `0` for `NULL`, else `silo + 0x5C0`. Target-build offset (`26100.9457`). |
 | `IoGetTransactionParameterBlock` | `0x41e210` | 18 B | Dereferences `*(file_object + 0xD0) -> +0x08` if non-zero. Target-build offset (`26100.9457`). |
+| `CsanRead8NoCheck` | `0x437410` | 4 B | Reads `u8` at `*ptr` (`size<5`, `target-binary-fact`). |
+| `CsanReadNoCheck` | `0x5aeb10` | 3 B | Reads `u32` at `*ptr` (`size<5`, `target-binary-fact`). |
+| `CsanRead64NoCheck` | `0x4ca3e0` | 4 B | Reads `u64` at `*ptr` (`size<5`, `target-binary-fact`). |
+| `CsanWrite8NoCheck` | `0x5621c0` | 3 B | Writes `u8` to `*ptr` (`size<5`, `prax=1`, `target-binary-fact`). |
+| `CsanWrite16NoCheck` | `0x5aeb20` | 4 B | Writes `u16` to `*ptr` (`size<5`, `prax=1`, `target-binary-fact`). |
+| `CsanWriteNoCheck` | `0x5aeb30` | 3 B | Writes `u32` to `*ptr` (`size<5`, `prax=1`, `target-binary-fact`). |
+| `CsanWrite64NoCheck` | `0x4fce50` | 4 B | Writes `u64` to `*ptr` (`size<5`, `prax=1`, `target-binary-fact`). |
+| `HalAdjustResourceList` | `0x490960` | 3 B | Returns `STATUS_SUCCESS` (`0`) (`official` WDK stub / `target-binary-fact`). |
+| `HalFlushCommonBuffer` | `0x543780` | 3 B | Returns `TRUE` (`1`) (`official` WDK stub / `target-binary-fact`). |
+| `ExCleanupRundownProtectionCacheAware` | `0x4a10c0` | 3 B | No-op return (`prax=1`, `target-binary-fact` `26100.9457`). |
+| `FsRtlInitializeOplock` | `0xa68c80` | 3 B | No-op return (`prax=1`, `target-binary-fact` `26100.9457`). |
+| `FsRtlSyncVolumes` | `0xa9b6e0` | 3 B | Returns `STATUS_SUCCESS` (`0`) (`target-binary-fact` `26100.9457`). |
+| `IoGetDriverProxyFeatures` | `0x5afd00` | 4 B | Writes `0u32` to `*flags_out` (`prax=1`, `target-binary-fact` `26100.9457`). |
+| `PsGetSiloMonitorContextSlot` | `0xa74470` | 4 B | Reads `u32` at `monitor + 0x14` (`target-binary-fact` `26100.9457`). |
+| `CcIsCacheManagerCallbackNeeded` | `0x44bde0` | 17 B | Returns `1` iff `status == 0xC000A008` (`mid_target`, `target-binary-fact`). |
+| `PsSetThreadHardErrorsAreDisabled` | `0x4c4d50` | 22 B | Atomically clears/sets bit `0x10` in `ETHREAD.CrossThreadFlags` (`+0x5A0`, `prax=1`, `mid_target`, `official`/`target-binary-fact` `26100.9457`). |
+| `IoSetStartIoAttributes` | `0x597600` | 34 B | Sets bits `0x100`/`0x200` in `DEVICE_OBJECT.DeviceObjectExtension (+0x138) + 0x40` (`prax=1`, `mid_target`, `official`/`target-binary-fact` `26100.9457`). |
+| `RtlShiftLeftBitMap` | `0x5e50c0` | 101 B | Shifts `RTL_BITMAP` left by `shift` bits, zero-filling shifted-out positions and tail padding (`mid_target`, `official` WDK). |
+| `IoGetRequestorProcess` | `0x40b080` | 46 B | Resolves originating `EPROCESS` from `IRP.Flags (+0x10)`, `IRP+0x58 & ~6`, `IRP.Tail.Overlay.Thread (+0x98)`, `IRP.ApcEnvironment (+0x46)` (`official`/`target-binary-fact` `26100.9457`). |
+| `IoIsOperationSynchronous` | `0x42e890` | 50 B | Returns `1`/`0` from `IRP.Flags (+0x10)` bits `{0x02, 0x04, 0x40}` and `IO_STACK_LOCATION.FileObject (+0x30) + 0x50` bit `0x02` (`official`/`target-binary-fact` `26100.9457`). |
+| `RtlQueryProcessPlaceholderCompatibilityMode` | `0x7917c0` | 31 B | Reads `PEB+0x7B0` via `%gs:0x188 -> +0xB8 -> +0x2E0`, returning `-3` (`0xFD`) if `PEB` is null (`official`/`target-binary-fact` `26100.9457`). |
 
 ## Explicit Non-Claims & Open Verification
 
 - Aliases sharing covered RVAs (including Batch-12 `PsGetCurrentThread`, `PsGetCurrentThreadPreviousMode`, `PsGetCurrentProcess`, and `PsGetCurrentThreadProcessId`, Batch-11 `IoIsSystemThread`/`PsIsSystemThread` at `0x459050`, Batch-10 `IoThreadToProcess` at `0x4492b0`, Batch-9 stub aliases at `0x4e5a70`, `0x4fc0d0`, `0x705290`, `0xa88410`, and `0xb90cc0`, plus earlier groups at `0x6c3640`, `0x4700a0`, `0x5046b0`, `0x5049b0`, `0x5e41f0`, `0x457670`, `0x45f570`, `0x43af60`, and `0x4c0f90`) give **344 unique RVAs covering 379 named Win11 PE exports plus internal `KeZeroPages`**.
 - `KeClearEvent`/`KeResetEvent` (`0x300f60`, 184 B dispatcher-locked op), `RtlGetNtProductType` (silo-aware + `ProductTypeIsValid`), `RtlGetSuiteMask` (silo-aware), and `ExIsProcessorFeaturePresent` (calls internal helper) are intentionally deferred until their locking/silo contracts are specced cleanly.
-- Verified live on Win11 26H2 (`10.0.26100.9457`) KVM desktop boot (`pure344`, SHA-256 `3737e753fad2b45cda8157756c72063025ae4c57d427226a3490731a93a57297`, `56,130 ms`, `WIN11_DESKTOP_READY`, `payload.dll = 49,152 B / 48.0 KiB`, `0` imports/`gs:0x58`/`xmm`/`rdgsbase`, `gs_ops=25`, `336` `E9` + `8` short `.edata` redirects). Previous checkpoints: `pure312` SHA-256 `73abdab4ca37a9acae83b14e78b7265f87a0033ff053d45194d91481a81f326a` (`45,337 ms`, `46.0 KiB`, Batch-11 `35/35` checks PASS); `pure276` SHA-256 `50c740bd13c23637fbe6cd79f9ddae18f270de98ae4ebd78a478f53986174dd3` (`50,690 ms`, `42.5 KiB`, Batch-10 `22/22 PASS`). This covers only those 379 exports + `KeZeroPages`, not full `ntoskrnl.exe` parity.
+- Verified live on Win11 26H2 (`10.0.26100.9457`) KVM desktop boot (`v76b_fast`, `12/12` `smp=2` `WIN11_DESKTOP_READY`, SHA-256 `54b4d8673b34fd314775208a3f2081935e1ec8d980f66df2581f2405440e0bf6`, combined `payload.dll = 9,764,352 B` / `9.31 MiB`, `27,332 / 34,745` RVAs = `78.66%`, `2,685 / 3,276` code PE exports = `81.96%`, `north_ntos_fast` `365` RVAs / `418` named PE exports + `KeZeroPages`, `27,310` `E9` + `22` short `.edata` redirects). Previous checkpoints: `pure344`, SHA-256 `3737e753fad2b45cda8157756c72063025ae4c57d427226a3490731a93a57297`, `56,130 ms`, `WIN11_DESKTOP_READY`, `payload.dll = 49,152 B / 48.0 KiB`, `0` imports/`gs:0x58`/`xmm`/`rdgsbase`, `gs_ops=25`, `336` `E9` + `8` short `.edata` redirects; `pure312` SHA-256 `73abdab4ca37a9acae83b14e78b7265f87a0033ff053d45194d91481a81f326a` (`45,337 ms`, `46.0 KiB`, Batch-11 `35/35` checks PASS); `pure276` SHA-256 `50c740bd13c23637fbe6cd79f9ddae18f270de98ae4ebd78a478f53986174dd3` (`50,690 ms`, `42.5 KiB`, Batch-10 `22/22 PASS`). This covers only those `418` clean-room exports + `KeZeroPages` (plus `26,967` `flex`-lifted RVAs in `v76b_fast`), not full `ntoskrnl.exe` parity.
 - `RtlInit*String`, `RtlCopy*String`, `RtlAppend*String`, SID, and SD routines assume valid readable/writable caller buffers matching the WDK contract (no SEH probing).
 - `ExQueryDepthSList` is read-only and matches x64 `SLIST_HEADER.Alignment` low 16 bits.
 - `RtlSetBits` / `RtlClearBits` / `RtlSetBitsEx` / `RtlClearBitsEx` callers must supply valid ranges within `SizeOfBitMap` per WDK contract.

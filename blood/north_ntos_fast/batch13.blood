@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-13 WDK leaf exports (zero global RVAs):
+//   - Rescued `size<5` leaves / no-ops (14 new RVAs):
+//     CsanRead8NoCheck, CsanReadNoCheck, CsanRead64NoCheck,
+//     CsanWrite8NoCheck, CsanWrite16NoCheck, CsanWriteNoCheck, CsanWrite64NoCheck,
+//     HalAdjustResourceList, HalFlushCommonBuffer,
+//     ExCleanupRundownProtectionCacheAware, FsRtlInitializeOplock,
+//     FsRtlSyncVolumes, IoGetDriverProxyFeatures, PsGetSiloMonitorContextSlot
+//   - Rescued `mid_target` leaves (4 new RVAs):
+//     CcIsCacheManagerCallbackNeeded, PsSetThreadHardErrorsAreDisabled,
+//     IoSetStartIoAttributes, RtlShiftLeftBitMap
+//   - Rescued `calls_custom_abi` leaves (3 new RVAs):
+//     IoGetRequestorProcess, IoIsOperationSynchronous,
+//     RtlQueryProcessPlaceholderCompatibilityMode
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts; target-build
+//  opaque offsets apply to Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const IRP_PAGING_IO_FLAG: u32 = 0x0000_0002u32
+pub const IRP_SYNCHRONOUS_API_FLAG: u32 = 0x0000_0004u32
+pub const IRP_SYNCHRONOUS_PAGING_IO_FLAG: u32 = 0x0000_0040u32
+pub const IRP_CREATE_REQ_PROC_FLAG: u32 = 0x0000_2000u32
+pub const IRP_REQ_PROC_MASK: u64 = 0xFFFF_FFFF_FFFF_FFF9u64
+
+pub const IRP_FLAGS_U32_OFFSET: u64 = 0x10u64
+pub const IRP_APC_ENV_OFFSET: u64 = 0x46u64
+pub const IRP_MASTER_OR_PROC_OFFSET: u64 = 0x58u64
+pub const IRP_TAIL_THREAD_OFFSET: u64 = 0x98u64
+pub const IRP_CUR_STACK_LOC_OFFSET: u64 = 0xB8u64
+pub const IO_STACK_FILE_OBJ_OFFSET: u64 = 0x30u64
+pub const FILE_OBJ_FLAGS_BYTE_OFFSET: u64 = 0x50u64
+pub const KTHREAD_ORIG_PROCESS_OFFSET: u64 = 0x220u64
+
+pub const DEV_OBJ_EXT_OFFSET: u64 = 0x138u64
+pub const DEV_OBJ_EXT_STARTIO_FLAGS_OFFSET: u64 = 0x40u64
+pub const DEV_STARTIO_DEFERRED_BIT: u32 = 0x0000_0100u32
+pub const DEV_STARTIO_NON_CANCELABLE_BIT: u32 = 0x0000_0200u32
+
+pub const CROSS_THREAD_HARD_ERRORS_DISABLED_BIT: u32 = 0x0000_0010u32
+pub const PEB_PLACEHOLDER_COMPAT_MODE_OFFSET: u64 = 0x7B0u64
+pub const PHCM_ERROR_NO_PEB_BYTE: u8 = 0xFDu8
+pub const SILO_MONITOR_CONTEXT_SLOT_OFFSET: u64 = 0x14u64
+pub const CC_CALLBACK_NEEDED_STATUS: u32 = 0xC000_A008u32
+
+pub const ATOMIC_RMW_AND: u32 = 2u32
+pub const ATOMIC_RMW_OR: u32 = 3u32
+
+// --- size<5 leaves ---
+
+@export("nb_fast_CsanRead8NoCheck")
+pub fn nb_fast_csan_read8_no_check(ptr: u64) -> u8 needs { Hal } {
+    Hal.raw_load_u8(ptr)
+}
+
+@export("nb_fast_CsanReadNoCheck")
+pub fn nb_fast_csan_read_no_check(ptr: u64) -> u32 needs { Hal } {
+    Hal.raw_load_u32(ptr)
+}
+
+@export("nb_fast_CsanRead64NoCheck")
+pub fn nb_fast_csan_read64_no_check(ptr: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(ptr)
+}
+
+@export("nb_fast_CsanWrite8NoCheck")
+pub fn nb_fast_csan_write8_no_check(ptr: u64, val: u8) needs { Hal } {
+    Hal.raw_store_u8(ptr, val)
+}
+
+@export("nb_fast_CsanWrite16NoCheck")
+pub fn nb_fast_csan_write16_no_check(ptr: u64, val: u16) needs { Hal } {
+    Hal.raw_store_u16(ptr, val)
+}
+
+@export("nb_fast_CsanWriteNoCheck")
+pub fn nb_fast_csan_write_no_check(ptr: u64, val: u32) needs { Hal } {
+    Hal.raw_store_u32(ptr, val)
+}
+
+@export("nb_fast_CsanWrite64NoCheck")
+pub fn nb_fast_csan_write64_no_check(ptr: u64, val: u64) needs { Hal } {
+    Hal.raw_store_u64(ptr, val)
+}
+
+@export("nb_fast_HalAdjustResourceList")
+pub fn nb_fast_hal_adjust_resource_list(list: u64) -> u32 {
+    let _ = list
+    0u32
+}
+
+@export("nb_fast_HalFlushCommonBuffer")
+pub fn nb_fast_hal_flush_common_buffer(dma: u64, len: u32, va: u64, la: u64, cache: u8) -> u8 {
+    let _ = dma
+    let _ = len
+    let _ = va
+    let _ = la
+    let _ = cache
+    1u8
+}
+
+@export("nb_fast_ExCleanupRundownProtectionCacheAware")
+pub fn nb_fast_ex_cleanup_rundown_protection_cache_aware(ref_ptr: u64) {
+    let _ = ref_ptr
+}
+
+@export("nb_fast_FsRtlInitializeOplock")
+pub fn nb_fast_fsrtl_initialize_oplock(oplock: u64) {
+    let _ = oplock
+}
+
+@export("nb_fast_FsRtlSyncVolumes")
+pub fn nb_fast_fsrtl_sync_volumes(a: u64, b: u64, c: u64) -> u32 {
+    let _ = a
+    let _ = b
+    let _ = c
+    0u32
+}
+
+@export("nb_fast_IoGetDriverProxyFeatures")
+pub fn nb_fast_io_get_driver_proxy_features(drv: u64, flags_out: u64) needs { Hal } {
+    let _ = drv
+    Hal.raw_store_u32(flags_out, 0u32)
+}
+
+@export("nb_fast_PsGetSiloMonitorContextSlot")
+@overflow(wrap)
+pub fn nb_fast_ps_get_silo_monitor_context_slot(monitor: u64) -> u32 needs { Hal } {
+    Hal.raw_load_u32(monitor + SILO_MONITOR_CONTEXT_SLOT_OFFSET)
+}
+
+// --- mid_target leaves ---
+
+@export("nb_fast_CcIsCacheManagerCallbackNeeded")
+pub fn nb_fast_cc_is_cache_manager_callback_needed(status: u32) -> u8 {
+    if status == CC_CALLBACK_NEEDED_STATUS { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_PsSetThreadHardErrorsAreDisabled")
+@overflow(wrap)
+pub fn nb_fast_ps_set_thread_hard_errors_are_disabled(thread: u64, disabled: u8) needs { Hal } {
+    let addr = thread + ETHREAD_CROSS_THREAD_FLAGS_OFFSET
+    if disabled == 0u8 {
+        let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_AND, addr, 0xFFFF_FFFFu32 ^ CROSS_THREAD_HARD_ERRORS_DISABLED_BIT)
+    } else {
+        let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, addr, CROSS_THREAD_HARD_ERRORS_DISABLED_BIT)
+    }
+}
+
+@export("nb_fast_IoSetStartIoAttributes")
+@overflow(wrap)
+pub fn nb_fast_io_set_start_io_attributes(device_object: u64, deferred: u8, non_cancelable: u8) needs { Hal } {
+    if deferred != 0u8 {
+        let ext = Hal.raw_load_u64(device_object + DEV_OBJ_EXT_OFFSET)
+        let p = ext + DEV_OBJ_EXT_STARTIO_FLAGS_OFFSET
+        Hal.raw_store_u32(p, Hal.raw_load_u32(p) | DEV_STARTIO_DEFERRED_BIT)
+    }
+    if non_cancelable != 0u8 {
+        let ext = Hal.raw_load_u64(device_object + DEV_OBJ_EXT_OFFSET)
+        let p = ext + DEV_OBJ_EXT_STARTIO_FLAGS_OFFSET
+        Hal.raw_store_u32(p, Hal.raw_load_u32(p) | DEV_STARTIO_NON_CANCELABLE_BIT)
+    }
+}
+
+@export("nb_fast_RtlShiftLeftBitMap")
+@overflow(wrap)
+pub fn nb_fast_rtl_shift_left_bitmap(hdr: u64, shift: u32) needs { Hal } {
+    if shift == 0u32 { return }
+    let size_bits = Hal.raw_load_u32(hdr)
+    if size_bits == 0u32 { return }
+    let buf = Hal.raw_load_u64(hdr + 8u64)
+    let nw = word_count_for_bits(size_bits)
+    if shift >= size_bits {
+        let i: u64 = 0u64
+        while i < nw {
+            Hal.raw_store_u32(buf + (i << 2u64), 0u32)
+            i = i + 1u64
+        }
+        return
+    }
+    let keep = size_bits - shift
+    let dst_nw = word_count_for_bits(keep)
+    let wshift = (shift >> 5u32).to_u64()
+    let bshift = shift & 31u32
+    let i: u64 = 0u64
+    while i < dst_nw {
+        let lo = Hal.raw_load_u32(buf + ((i + wshift) << 2u64))
+        let v = if bshift == 0u32 {
+            lo
+        } else {
+            let hi = if i + wshift + 1u64 < nw {
+                Hal.raw_load_u32(buf + ((i + wshift + 1u64) << 2u64))
+            } else {
+                0u32
+            }
+            (lo >> bshift) | (hi << (32u32 - bshift))
+        }
+        let out_v = if i + 1u64 == dst_nw { v & tail_mask_for_bits(keep) } else { v }
+        Hal.raw_store_u32(buf + (i << 2u64), out_v)
+        i = i + 1u64
+    }
+    while i < nw {
+        Hal.raw_store_u32(buf + (i << 2u64), 0u32)
+        i = i + 1u64
+    }
+}
+
+// --- calls_custom_abi leaves ---
+
+@export("nb_fast_IoGetRequestorProcess")
+@overflow(wrap)
+pub fn nb_fast_io_get_requestor_process(irp: u64) -> u64 needs { Hal } {
+    let flags = Hal.raw_load_u32(irp + IRP_FLAGS_U32_OFFSET)
+    if (flags & IRP_CREATE_REQ_PROC_FLAG) != 0u32 {
+        return Hal.raw_load_u64(irp + IRP_MASTER_OR_PROC_OFFSET) & IRP_REQ_PROC_MASK
+    }
+    let thread = Hal.raw_load_u64(irp + IRP_TAIL_THREAD_OFFSET)
+    if thread == 0u64 { return 0u64 }
+    let apc_env = Hal.raw_load_u8(irp + IRP_APC_ENV_OFFSET)
+    if apc_env == 0u8 {
+        Hal.raw_load_u64(thread + KTHREAD_ORIG_PROCESS_OFFSET)
+    } else if apc_env == 1u8 {
+        Hal.raw_load_u64(thread + KTHREAD_APC_STATE_PROCESS_OFFSET)
+    } else {
+        0u64
+    }
+}
+
+@export("nb_fast_IoIsOperationSynchronous")
+@overflow(wrap)
+pub fn nb_fast_io_is_operation_synchronous(irp: u64) -> u8 needs { Hal } {
+    let flags = Hal.raw_load_u32(irp + IRP_FLAGS_U32_OFFSET)
+    let sync_bits = flags & (IRP_PAGING_IO_FLAG | IRP_SYNCHRONOUS_PAGING_IO_FLAG)
+    let sp = Hal.raw_load_u64(irp + IRP_CUR_STACK_LOC_OFFSET)
+    let fo = Hal.raw_load_u64(sp + IO_STACK_FILE_OBJ_OFFSET)
+    let fo_sync = (Hal.raw_load_u8(fo + FILE_OBJ_FLAGS_BYTE_OFFSET) & 2u8) != 0u8
+    let irp_sync_api = (flags & IRP_SYNCHRONOUS_API_FLAG) != 0u32
+    if !fo_sync && !irp_sync_api {
+        if sync_bits == (IRP_PAGING_IO_FLAG | IRP_SYNCHRONOUS_PAGING_IO_FLAG) { 1u8 } else { 0u8 }
+    } else {
+        if sync_bits != IRP_PAGING_IO_FLAG { 1u8 } else { 0u8 }
+    }
+}
+
+@export("nb_fast_RtlQueryProcessPlaceholderCompatibilityMode")
+@overflow(wrap)
+pub fn nb_fast_rtl_query_process_placeholder_compat_mode() -> u8 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    let proc = Hal.raw_load_u64(thr + KTHREAD_APC_STATE_PROCESS_OFFSET)
+    let peb = Hal.raw_load_u64(proc + EPROCESS_PEB_OFFSET)
+    if peb == 0u64 {
+        PHCM_ERROR_NO_PEB_BYTE
+    } else {
+        Hal.raw_load_u8(peb + PEB_PLACEHOLDER_COMPAT_MODE_OFFSET)
+    }
+}

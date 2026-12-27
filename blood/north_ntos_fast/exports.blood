@@ -19,6 +19,7 @@ extern service Hal {
     fn raw_store_u32(addr: u64, val: u32) = "flex_native_store_u32";
     fn raw_store_u64(addr: u64, val: u64) = "flex_native_store_u64";
     fn atomic_xadd_u32(addr: u64, val: u32) -> u32 = "hal_flex_xadd_u32";
+    fn atomic_rmw_u32(op: u32, addr: u64, val: u32) -> u32 = "hal_flex_lock_rmw_u32";
     fn atomic_xchg_u32(addr: u64, val: u32) -> u32 = "hal_flex_xchg_u32";
     fn atomic_xchg_u64(addr: u64, val: u64) -> u64 = "hal_flex_xchg_u64";
     fn atomic_cmpxchg_u64(addr: u64, exp: u64, des: u64) -> u64 = "hal_flex_cmpxchg_u64";
