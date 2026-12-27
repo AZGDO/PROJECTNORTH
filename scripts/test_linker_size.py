@@ -1225,6 +1225,228 @@ class TestLinkerSize(unittest.TestCase):
                 self.assertIn(0x4389D0, leaf)
                 self.assertNotIn(0x4FDB50, leaf)  # import_thunk must stay on sp28
 
+    def test_inline_hal_p0_bt_rmw_compiles(self) -> None:
+        sample = "\n".join([
+            'target triple = "x86_64-pc-windows-msvc"',
+            "declare i64 @hal_read_cr8() nounwind",
+            "declare void @hal_write_cr8(i64) nounwind",
+            "declare void @hal_cli() nounwind",
+            "declare void @hal_sti() nounwind",
+            "declare i64 @hal_rdmsr(i32) nounwind",
+            "declare void @hal_wrmsr(i32, i64) nounwind",
+            "declare i64 @hal_rdtsc() nounwind",
+            "declare void @hal_flex_invlpg(i64) nounwind",
+            "declare i64 @hal_flex_lock_rmw_u64(i32, i64, i64) nounwind",
+            "define i64 @probe(i64 %a, i64 %b) nounwind {",
+            "  call void @hal_cli()",
+            "  %irql = call i64 @hal_read_cr8()",
+            "  call void @hal_write_cr8(i64 %irql)",
+            "  %t = call i64 @hal_rdtsc()",
+            "  %m = call i64 @hal_rdmsr(i32 27)",
+            "  call void @hal_wrmsr(i32 27, i64 %m)",
+            "  call void @hal_flex_invlpg(i64 %a)",
+            "  %r1 = call i64 @hal_flex_lock_rmw_u64(i32 0, i64 %a, i64 %b)",
+            "  call void @hal_sti()",
+            "  %s1 = add i64 %t, %m",
+            "  %s2 = add i64 %s1, %r1",
+            "  ret i64 %s2",
+            "}",
+        ]) + "\n"
+        out, n = fpl._inline_native_hal_ops(sample)
+        self.assertEqual(n, 9)
+        self.assertIn("mov %cr8, $0", out)
+        self.assertIn("mov $0, %cr8", out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "probe.ll"
+            s_p = pathlib.Path(td) / "probe.s"
+            ll_p.write_text(out, encoding="utf-8")
+            clang = nt.find_clang()
+            if clang:
+                r = subprocess.run([str(clang), "--target=x86_64-pc-windows-msvc", "-O2", "-Wno-override-module", "-S", str(ll_p), "-o", str(s_p)], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                asm = s_p.read_text(encoding="utf-8")
+                norm = " ".join(asm.lower().split())
+                self.assertIn("movq %cr8", norm)
+                self.assertIn("lock xaddq", norm)
+                self.assertIn("rdmsr", norm)
+                self.assertIn("wrmsr", norm)
+                self.assertIn("rdtsc", norm)
+                self.assertIn("invlpg", norm)
+                self.assertNotIn("callq hal_", norm)
+                # Verify flex_native_rt.S assembles cleanly with lock bts/btr/btc leaves
+                rt_obj = pathlib.Path(td) / "rt.obj"
+                r2 = subprocess.run([str(clang), "--target=x86_64-pc-windows-msvc", "-c", str(fpl.DEFAULT_RT_DIR / "flex_native_rt.S"), "-o", str(rt_obj)], capture_output=True, text=True)
+                self.assertEqual(r2.returncode, 0, r2.stderr)
+
+    def test_rewrite_bridges_to_sysv(self) -> None:
+        sample = "\n".join([
+            "declare i64 @flex_native_call_x64_sp(i64, i64, i64, i64, i64, i64) nounwind",
+            "declare i64 @flex_native_call_x64_sp8(i64, i64, i64, i64, i64, i64) nounwind",
+            "declare i64 @flex_native_call_x64_sp0_mem(i64, i64, i64, i64, i64, ptr) nounwind",
+            "declare i64 @flex_native_call_x64_sp_mem28(i64, i64, i64, i64, i64, ptr) nounwind",
+            "declare i64 @flex_native_cmpxchg16b_out(i64, i64, i64, i64, i64, ptr, i64) nounwind",
+            "define x86_64_sysvcc i64 @t(i64 %f, i64 %a, ptr %m) {",
+            "  %r0 = call i64 @flex_native_call_x64_sp(i64 %f, i64 %a, i64 1, i64 2, i64 3, i64 0)",
+            "  %r1 = call i64 (i64, i64, i64, i64, i64, i64) @flex_native_call_x64_sp8(i64 %f, i64 %r0, i64 1, i64 2, i64 3, i64 0)",
+            "  %r2 = call i64 @flex_native_call_x64_sp0_mem(i64 %f, i64 %r1, i64 1, i64 2, i64 3, ptr %m)",
+            "  %r3 = call i64 @flex_native_call_x64_sp_mem28(i64 %f, i64 %r2, i64 1, i64 2, i64 3, ptr %m)",
+            "  %r4 = call i64 (i64, i64, i64, i64, i64, ptr, i64) @flex_native_cmpxchg16b_out(i64 %a, i64 0, i64 0, i64 1, i64 2, ptr %m, i64 2)",
+            "  ret i64 %r4",
+            "}",
+        ]) + "\n"
+        out, n = fpl._rewrite_bridges_to_sysv(sample)
+        self.assertEqual(n, 5)
+        self.assertNotIn("@flex_native_call_x64_sp", out)
+        self.assertNotIn("@flex_native_cmpxchg16b_out", out)
+        self.assertIn("declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp(", out)
+        self.assertIn("call x86_64_sysvcc i64 (i64, i64, i64, i64, i64, i64) @flex_sysv_call_x64_sp8(", out)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sysv_call_x64_sp0_mem(", out)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sysv_call_x64_sp_mem28(", out)
+        self.assertIn("declare x86_64_sysvcc i64 @flex_sysv_cmpxchg16b_out(", out)
+        self.assertIn("call x86_64_sysvcc i64 (i64, i64, i64, i64, i64, ptr, i64) @flex_sysv_cmpxchg16b_out(", out)
+
+    def test_dvrt_invariant_loads_and_memset_6c3a40(self) -> None:
+        if REAL_NTOSKRNL.is_file():
+            raw = REAL_NTOSKRNL.read_bytes()
+            dvrt = fpl.parse_pe_dvrt_imm_rvas(raw, fpl.parse_pe(raw))
+            self.assertEqual(len(dvrt), 3207)
+            self.assertIn(0x2008A1, dvrt)
+        sample = "\n".join([
+            f'target triple = "{fpl.TARGET_TRIPLE}"',
+            "define hidden fastcc noundef i64 @blood$fear_out_fear_out.f_sub_140200740$abcd(ptr %arg_0, i64 %arg_1) {",
+            "entry_alloca:",
+            "  %r_1 = call fastcc i64 @blood$fear_out_fear_out.fear_img_va$b52794c71305dc1b31748d6ba74eefcb(i64 2099361)",
+            "  %r_2 = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$6034501b6671c03f9ef24577662d179a(ptr %arg_0, i64 %r_1)",
+            "  %r_3 = call fastcc i64 @blood$fear_out_fear_out.fear_img_va$b52794c71305dc1b31748d6ba74eefcb(i64 123456)",
+            "  %r_4 = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$6034501b6671c03f9ef24577662d179a(ptr %arg_0, i64 %r_3)",
+            "  %r_5 = add i64 %r_2, %r_4",
+            "  ret i64 %r_5",
+            "}",
+            "define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_sub_1406c3a40$dda3(ptr noalias nonnull align 8 dereferenceable(64) %arg_0, i64 noundef %arg_1, i64 noundef %arg_2, i64 noundef %arg_3, i64 noundef %arg_4) align 1 #0 {",
+            "entry_alloca:",
+            "  ret i64 0",
+            "}",
+        ]) + "\n"
+        out, nd = fpl._rewrite_dvrt_invariant_loads(sample, frozenset({0x2008A1}))
+        self.assertEqual(nd, 1)
+        self.assertIn("load i64, ptr %__dvrt_p_0, align 1, !invariant.load !{}", out)
+        self.assertIn("%r_4 = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$", out)
+        out2, nm = fpl._rewrite_memset_6c3a40(out)
+        self.assertEqual(nm, 1)
+        self.assertIn("declare x86_64_sysvcc i64 @flex_memset_6c3a40(ptr, i64, i64, i64) nounwind", out2)
+        self.assertIn("tail call x86_64_sysvcc i64 @flex_memset_6c3a40(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3)", out2)
+
+    def test_home_slack_scanner(self) -> None:
+        fn16 = (
+            "pub fn f_a(mut mem: Mem) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp // rsp\n"
+            "  let v1: u64 = fear_sub(fear_sub(r_rsp, 8u64), 224u64)\n"
+            "  fear_store_u64(mut mem, fear_add(v1, 208u64), 0u64)\n"
+            "  return 0u64\n}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(fn16), 16)
+        fn32 = (
+            "pub fn f_b(mut mem: Mem, r_rbx: u64) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp // rsp\n"
+            "  fear_store_u64(mut mem, fear_add(r_rsp, 8u64), r_rbx)\n"
+            "  return 0u64\n}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(fn32), 32)
+        fn48 = (
+            "pub fn f_c(mut mem: Mem, r_rdi: u64) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp // rsp\n"
+            "  let v4: u64 = fear_add(r_rsp, 32u64)\n"
+            "  fear_store_u64(mut mem, v4, r_rdi)\n"
+            "  return 0u64\n}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(fn48), 48)
+        fn_esc = (
+            "pub fn f_d(mut mem: Mem) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp // rsp\n"
+            "  f_sub_1(mut mem, fear_add(r_rsp, 8u64))\n"
+            "  return 0u64\n}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(fn_esc), 48)
+        fn_dyn = (
+            "pub fn f_e(mut mem: Mem, x: u64) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp // rsp\n"
+            "  let p: u64 = fear_add(r_rsp, x)\n"
+            "  fear_load_u32(mem, p)\n}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(fn_dyn), 48)
+        fn_stval = (
+            "pub fn f_f(mut mem: Mem) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp // rsp\n"
+            "  fear_store_u64(mut mem, fear_add(r_rsp, 0xffffffffffffffd8u64), fear_add(r_rsp, 24u64))\n"
+            "  return 0u64\n}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(fn_stval), 48)
+        fn_disp = (
+            "pub fn f_g(mut mem: Mem) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp // rsp\n"
+            "  fear_dispatch(mut mem, 0x1000u64, fear_add(r_rsp, 8u64), 0u64, 0u64, 0u64, 0u64, 0u64)\n"
+            "  return 0u64\n}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(fn_disp), 48)
+
+    def test_outline_tail_call_setup(self) -> None:
+        blk = (
+            "\t.seh_proc f_{i}\n"
+            "f_{i}:\n"
+            "\tsubq\t$40, %rsp\n"
+            "\t.seh_stackalloc 40\n"
+            "\t.seh_endprologue\n"
+            "\tmovq\t%r12, %rdi\n"
+            "\tmovq\t16(%rsp), %rsi\n"
+            "\tcallq\tflex_sysv_call_x64_sp8\n"
+            "\taddq\t$40, %rsp\n"
+            "\tretq\n"
+            "\t.seh_endproc\n"
+        )
+        asm = "\n".join(blk.format(i=i) for i in range(4))
+        out, nh, saved = fpl._outline_seh_safe_asm(asm)
+        self.assertGreaterEqual(nh, 1)
+        self.assertGreater(saved, 0)
+        self.assertIn("callq\t__pn_ol_t_", out)
+        self.assertIn("movq\t24(%rsp), %rsi", out)
+        self.assertIn("jmp\tflex_sysv_call_x64_sp8", out)
+        clang = nt.find_clang()
+        if clang:
+            with tempfile.TemporaryDirectory() as td:
+                sp = pathlib.Path(td) / "ol.s"
+                op = pathlib.Path(td) / "ol.obj"
+                sp.write_text(out, encoding="utf-8")
+                r = subprocess.run(
+                    [str(clang), "--target=x86_64-pc-windows-msvc", "-c", str(sp), "-o", str(op)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_suffix_fold_helpers(self) -> None:
+        helpers = [
+            ("__pn_ol_0", ("movq\t%r12, %rdi", "movq\t0x10(%r12), %rsi", "movl\t$1, %edx", "retq")),
+            ("__pn_ol_1", ("movq\t0x10(%r12), %rsi", "movl\t$1, %edx", "retq")),
+            ("__pn_ol_2", ("xorl\t%eax, %eax", "movq\t0x10(%r12), %rsi", "movl\t$1, %edx", "retq")),
+        ]
+        out, n_ff, n_pf = fpl._suffix_fold_helpers(helpers, min_jmp_save=1)
+        self.assertEqual(n_ff, 1)
+        self.assertEqual(n_pf, 1)
+        joined = "\n".join(out)
+        self.assertIn("__pn_ol_1:", joined)
+        self.assertIn("__pn_sf_0:\n__pn_ol_1:", joined)
+        self.assertIn("jmp\t__pn_sf_0", joined)
+        clang = nt.find_clang()
+        if clang:
+            with tempfile.TemporaryDirectory() as td:
+                sp = pathlib.Path(td) / "sf.s"
+                op = pathlib.Path(td) / "sf.obj"
+                sp.write_text(".text\n" + joined + "\n", encoding="utf-8")
+                r = subprocess.run(
+                    [str(clang), "--target=x86_64-pc-windows-msvc", "-c", str(sp), "-o", str(op)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

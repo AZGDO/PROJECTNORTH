@@ -183,6 +183,7 @@ FLEX_DEFINE_ATOMICS(32, uint32_t)
 FLEX_DEFINE_ATOMICS(64, uint64_t)
 #undef FLEX_DEFINE_ATOMICS
 
+#if !defined(__x86_64__)
 static inline uint64_t native_bt_word_offset(uint64_t bit, uint32_t shift) {
     int64_t sbit = (int64_t)bit;
     if (sbit >= 0) {
@@ -211,6 +212,7 @@ FLEX_DEFINE_LOCK_BT(16, uint16_t, 4u, 1u, 15u)
 FLEX_DEFINE_LOCK_BT(32, uint32_t, 5u, 2u, 31u)
 FLEX_DEFINE_LOCK_BT(64, uint64_t, 6u, 3u, 63u)
 #undef FLEX_DEFINE_LOCK_BT
+#endif /* !__x86_64__ (x86-64 uses zero-frame lock bts/btr/btc in flex_native_rt.S) */
 
 void hal_flex_mfence(void) {
     __atomic_thread_fence(__ATOMIC_SEQ_CST);

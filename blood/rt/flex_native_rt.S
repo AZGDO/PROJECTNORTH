@@ -55,6 +55,7 @@ flex_native_call_x64_sp8:
     movq    %r9, %r8            /* a2 */
     movq    0x70(%rsp), %r9     /* a3 (0x28 + 0x48) */
     movq    0x78(%rsp), %r10    /* sp (0x30 + 0x48) */
+.Lsp8_body:
     testq   %r10, %r10
     je      1f
     movq    %rax, 0x00(%rsp)
@@ -143,6 +144,7 @@ flex_native_call_x64_sp28:
     movq    %r9, %r8            /* a2 */
     movq    0x130(%rsp), %r9    /* a3 (0x28 + 0x108) */
     movq    0x138(%rsp), %r10   /* sp (0x30 + 0x108) */
+.Lsp28_body:
     testq   %r10, %r10
     je      1f
     /* Fast path: same 4 KiB page for [r10, r10+0x108) -> unconditional unrolled copy. */
@@ -262,6 +264,7 @@ flex_native_call_x64_sp14:
     movq    %r9, %r8            /* a2 */
     movq    0xa0(%rsp), %r9     /* a3 (0x28 + 0x78) */
     movq    0xa8(%rsp), %r10    /* sp (0x30 + 0x78) */
+.Lsp14_body:
     testq   %r10, %r10
     je      1f
     movq    %rax, 0x00(%rsp)
@@ -350,6 +353,7 @@ flex_native_call_x64_sp8_mem:
     movq    %r9, %r8            /* a2 */
     movq    0x80(%rsp), %r9     /* a3 (0x28 + 0x58) */
     movq    0x88(%rsp), %r10    /* &mem (0x30 + 0x58) */
+.Lsp8_mem_body:
     movq    %r10, 0x40(%rsp)    /* save &mem across native call */
     movq    0x00(%r10), %r10    /* mem.sp */
     testq   %r10, %r10
@@ -438,6 +442,7 @@ flex_native_call_x64_sp_mem28:
     movq    %r9, %r8            /* a2 */
     movq    0x140(%rsp), %r9    /* a3 (0x28 + 0x118) */
     movq    0x148(%rsp), %r10   /* &mem (0x30 + 0x118) */
+.Lsp_mem28_body:
     movq    %r10, 0x100(%rsp)   /* save &mem across native call */
     movq    0x00(%r10), %r10    /* mem.sp */
     testq   %r10, %r10
@@ -558,6 +563,7 @@ flex_native_call_x64_sp0:
     movq    %r8, %rdx           /* a1 */
     movq    %r9, %r8            /* a2 */
     movq    0x50(%rsp), %r9     /* a3 (0x28 + 0x28) */
+.Lsp0_body:
     callq   *%rax
     addq    $0x28, %rsp
     ret
@@ -585,6 +591,7 @@ flex_native_call_x64_sp0_mem:
     movq    %r9, %r8            /* a2 */
     movq    0x60(%rsp), %r9     /* a3 (0x28 + 0x38) */
     movq    0x68(%rsp), %r10    /* &mem (0x30 + 0x38) */
+.Lsp0_mem_body:
     movq    %r10, 0x28(%rsp)    /* save &mem above callee shadow space [rsp+0x00..0x20) */
     movq    0x30(%r10), %xmm0
     movhps  0x08(%r10), %xmm0
@@ -620,6 +627,7 @@ flex_native_call_x64_sp14_mem:
     movq    %r9, %r8            /* a2 */
     movq    0xb0(%rsp), %r9     /* a3 (0x28 + 0x88) */
     movq    0xb8(%rsp), %r10    /* &mem (0x30 + 0x88) */
+.Lsp14_mem_body:
     movq    %r10, 0x70(%rsp)    /* save &mem across native call */
     movq    0x00(%r10), %r10    /* mem.sp */
     testq   %r10, %r10
@@ -823,4 +831,370 @@ flex_lkf_enter:
     movq    56(%rax), %r9; movq %r9, 56(%r10)
     movq    64(%rax), %r9; movq %r9, 64(%r10)
 1:
+    ret
+
+/* Zero-frame hardware atomic bit-test-and-{set,reset,complement} leaves.
+ * MS-x64 entry: ecx=op (0=bts, 1=btr, 2=btc), rdx=addr, r8=signed bit offset.
+ * Avoids C's floor-div + lock cmpxchg retry loop and LLVM 19 iroutliner's
+ * inline-asm select bug, while keeping call sites at 5 bytes.
+ */
+.global hal_flex_lock_bt_u64
+.def hal_flex_lock_bt_u64; .scl 2; .type 32; .endef
+hal_flex_lock_bt_u64:
+    xorl    %eax, %eax
+    cmpl    $1, %ecx
+    jb      1f
+    je      2f
+    cmpl    $2, %ecx
+    je      3f
+    ret
+1:
+    lock btsq %r8, (%rdx)
+    setc    %al
+    ret
+2:
+    lock btrq %r8, (%rdx)
+    setc    %al
+    ret
+3:
+    lock btcq %r8, (%rdx)
+    setc    %al
+    ret
+
+.global hal_flex_lock_bt_u32
+.def hal_flex_lock_bt_u32; .scl 2; .type 32; .endef
+hal_flex_lock_bt_u32:
+    movq    %r8, %rax
+    sarq    $5, %rax
+    leaq    (%rdx,%rax,4), %rdx
+    andl    $31, %r8d
+    xorl    %eax, %eax
+    cmpl    $1, %ecx
+    jb      1f
+    je      2f
+    cmpl    $2, %ecx
+    je      3f
+    ret
+1:
+    lock btsl %r8d, (%rdx)
+    setc    %al
+    ret
+2:
+    lock btrl %r8d, (%rdx)
+    setc    %al
+    ret
+3:
+    lock btcl %r8d, (%rdx)
+    setc    %al
+    ret
+
+.global hal_flex_lock_bt_u16
+.def hal_flex_lock_bt_u16; .scl 2; .type 32; .endef
+hal_flex_lock_bt_u16:
+    movq    %r8, %rax
+    sarq    $4, %rax
+    leaq    (%rdx,%rax,2), %rdx
+    andl    $15, %r8d
+    xorl    %eax, %eax
+    cmpl    $1, %ecx
+    jb      1f
+    je      2f
+    cmpl    $2, %ecx
+    je      3f
+    ret
+1:
+    lock btsw %r8w, (%rdx)
+    setc    %al
+    ret
+2:
+    lock btrw %r8w, (%rdx)
+    setc    %al
+    ret
+3:
+    lock btcw %r8w, (%rdx)
+    setc    %al
+    ret
+
+/* x86_64_sysvcc entrypoints for all 10 `flex_native_call_x64_sp*` bridges:
+ * Entry: rdi=target_va, rsi=a0, rdx=a1, rcx=a2, r8=a3, r9=sp_or_mem.
+ * Eliminates MS-x64 32 B shadow space + 16 B stack-arg spills at every Blood caller
+ * (-48..64 B stack per caller, ~10-14 B smaller .text per call site).
+ */
+.macro FLEX_SYSV_SP name, frame, body
+.global \name
+.def \name; .scl 2; .type 32; .endef
+.seh_proc \name
+\name:
+    cmpq    $0x1000, %rdi
+    jb      2f
+    subq    $\frame, %rsp
+    .seh_stackalloc \frame
+    .seh_endprologue
+    movq    %rdi, %rax
+    movq    %r9, %r10
+    movq    %r8, %r9
+    movq    %rcx, %r8
+    movq    %rsi, %rcx
+    jmp     \body
+2:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+.endmacro
+
+.macro FLEX_SYSV_SP_MEM name, frame, body
+.global \name
+.def \name; .scl 2; .type 32; .endef
+.seh_proc \name
+\name:
+    cmpq    $0x1000, %rdi
+    jb      2f
+    subq    $\frame, %rsp
+    .seh_stackalloc \frame
+    .seh_endprologue
+    movq    %rdi, %r11
+    movq    %r9, %r10
+    movq    %r8, %r9
+    movq    %rcx, %r8
+    movq    %rsi, %rcx
+    jmp     \body
+2:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+.endmacro
+
+FLEX_SYSV_SP     flex_sysv_call_x64_sp0,       0x28,  .Lsp0_body
+FLEX_SYSV_SP     flex_sysv_call_x64_sp8,       0x48,  .Lsp8_body
+FLEX_SYSV_SP     flex_sysv_call_x64_sp14,      0x78,  .Lsp14_body
+FLEX_SYSV_SP     flex_sysv_call_x64_sp28,      0x108, .Lsp28_body
+FLEX_SYSV_SP_MEM flex_sysv_call_x64_sp0_mem,   0x38,  .Lsp0_mem_body
+FLEX_SYSV_SP_MEM flex_sysv_call_x64_sp8_mem,   0x58,  .Lsp8_mem_body
+FLEX_SYSV_SP_MEM flex_sysv_call_x64_sp14_mem,  0x88,  .Lsp14_mem_body
+FLEX_SYSV_SP_MEM flex_sysv_call_x64_sp_mem28,  0x118, .Lsp_mem28_body
+
+.global flex_sysv_call_x64_sp
+.def flex_sysv_call_x64_sp; .scl 2; .type 32; .endef
+flex_sysv_call_x64_sp:
+    cmpq    $0x1000, %rdi
+    jb      9f
+    movq    %rdi, %rax
+    subq    g_flex_image_base(%rip), %rax
+    cmpq    $0x1450000, %rax
+    jae     flex_sysv_call_x64_sp14
+    pushq   %rbx
+    pushq   %rsi
+    leaq    g_flex_sp28_rvas(%rip), %r10
+    xorl    %r11d, %r11d
+    movl    g_flex_sp28_count(%rip), %ebx
+1:
+    cmpl    %ebx, %r11d
+    jae     2f
+    leal    (%r11, %rbx), %esi
+    shrl    $1, %esi
+    cmpl    (%r10, %rsi, 4), %eax
+    je      3f
+    jb      4f
+    leal    1(%rsi), %r11d
+    jmp     1b
+4:
+    movl    %esi, %ebx
+    jmp     1b
+3:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_sysv_call_x64_sp28
+2:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_sysv_call_x64_sp8
+9:
+    xorl    %eax, %eax
+    ret
+
+.global flex_sysv_call_x64_sp_mem
+.def flex_sysv_call_x64_sp_mem; .scl 2; .type 32; .endef
+flex_sysv_call_x64_sp_mem:
+    cmpq    $0x1000, %rdi
+    jb      9f
+    movq    %rdi, %rax
+    subq    g_flex_image_base(%rip), %rax
+    cmpq    $0x1450000, %rax
+    jae     flex_sysv_call_x64_sp14_mem
+    pushq   %rbx
+    pushq   %rsi
+    leaq    g_flex_sp28_rvas(%rip), %r10
+    xorl    %r11d, %r11d
+    movl    g_flex_sp28_count(%rip), %ebx
+1:
+    cmpl    %ebx, %r11d
+    jae     2f
+    leal    (%r11, %rbx), %esi
+    shrl    $1, %esi
+    cmpl    (%r10, %rsi, 4), %eax
+    je      3f
+    jb      4f
+    leal    1(%rsi), %r11d
+    jmp     1b
+4:
+    movl    %esi, %ebx
+    jmp     1b
+3:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_sysv_call_x64_sp_mem28
+2:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_sysv_call_x64_sp8_mem
+9:
+    xorl    %eax, %eax
+    ret
+
+/* x86_64_sysvcc zero-frame-overhead 16-byte atomic compare-exchange leaf.
+ * Entry: rdi=addr, rsi=exp_lo, rdx=exp_hi, rcx=des_lo, r8=des_hi, r9=out_ptr, [rsp+8]=out_len.
+ * Eliminates MS-x64 32 B shadow space + 24 B stack-arg spills at callers (e.g. 0x6b7290).
+ */
+.global flex_sysv_cmpxchg16b_out
+.def flex_sysv_cmpxchg16b_out; .scl 2; .type 32; .endef
+flex_sysv_cmpxchg16b_out:
+    cmpq    $0x1000, %rdi
+    jb      2f
+    testb   $15, %dil
+    jne     2f
+    pushq   %rbx
+    movq    %rsi, %rax              /* exp_lo */
+    movq    %rcx, %rbx              /* des_lo */
+    movq    %r8, %rcx               /* des_hi */
+    lock cmpxchg16b (%rdi)
+    sete    %r8b
+    movzbl  %r8b, %r8d
+    testq   %r9, %r9
+    je      1f
+    cmpq    $2, 16(%rsp)            /* out_len (retaddr + push rbx) */
+    jb      1f
+    movq    %rax, (%r9)
+    movq    %rdx, 8(%r9)
+1:
+    movl    %r8d, %eax
+    popq    %rbx
+    ret
+2:
+    testq   %r9, %r9
+    je      3f
+    cmpq    $2, 8(%rsp)
+    jb      3f
+    xorl    %eax, %eax
+    movq    %rax, (%r9)
+    movq    %rax, 8(%r9)
+3:
+    xorl    %eax, %eax
+    ret
+
+/* Zero-frame, zero-SSE x86_64_sysvcc drop-in for f_sub_1406c3a40 (memset, 2,792 callers).
+ * Entry: rdi=&mem, rsi=dst, rdx=val, rcx=count.
+ * Preserves exact Win11 Mem shadow contract:
+ *   mem->xmm0 (+0x30) = pat64, mem->xmm0_hi (+0x08) = pat64,
+ *   mem->rdx  (+0x18) = (count >= 64 && !(bit2 && count >= 800) && tail_len >= 64)
+ *                       ? (dst + count - 16) : pat64.
+ * Returns dst in rax. Uses only volatile SysV GPRs (0 pushes, 0 stack bytes).
+ */
+.global flex_memset_6c3a40
+.def flex_memset_6c3a40; .scl 2; .type 32; .endef
+flex_memset_6c3a40:
+    movzbq  %dl, %rax
+    movabsq $0x0101010101010101, %r8
+    imulq   %r8, %rax               /* rax = pat64 */
+    movq    %rax, 0x30(%rdi)        /* mem->xmm0 */
+    movq    %rax, 0x08(%rdi)        /* mem->xmm0_hi */
+    movq    %rax, 0x18(%rdi)        /* mem->rdx = pat64 (default) */
+    movq    %rsi, %r9               /* r9 = dst (saved for return) */
+    cmpq    $64, %rcx
+    jae     .Lms_big
+    cmpq    $16, %rcx
+    jae     .Lms_16_63
+    cmpq    $4, %rcx
+    jae     .Lms_4_15
+    testq   %rcx, %rcx
+    je      .Lms_ret
+    movb    %al, (%rsi)
+    cmpq    $1, %rcx
+    je      .Lms_ret
+    movw    %ax, -2(%rsi,%rcx)
+.Lms_ret:
+    movq    %r9, %rax
+    ret
+.Lms_4_15:
+    leaq    -4(%rsi,%rcx), %r8      /* dst + n - 4 */
+    movl    %eax, (%rsi)
+    movl    %ecx, %edx
+    andl    $8, %edx
+    shrl    $1, %edx                /* (n & 8) >> 1 = 0 or 4 */
+    movl    %eax, (%r8)
+    movl    %eax, (%rsi,%rdx)
+    negq    %rdx
+    movl    %eax, (%r8,%rdx)
+    movq    %r9, %rax
+    ret
+.Lms_16_63:
+    movq    %rsi, %r10
+    movq    %rcx, %r11
+.Lms_tail_16_63:
+    leaq    -16(%r10,%r11), %r8     /* v6 + v7 - 16 */
+    movq    %rax, (%r10)
+    movq    %rax, 8(%r10)
+    movl    %r11d, %edx
+    andl    $32, %edx
+    shrl    $1, %edx                /* (v7 & 32) >> 1 = 0 or 16 */
+    movq    %rax, (%r8)
+    movq    %rax, 8(%r8)
+    movq    %rax, (%r10,%rdx)
+    movq    %rax, 8(%r10,%rdx)
+    negq    %rdx
+    movq    %rax, (%r8,%rdx)
+    movq    %rax, 8(%r8,%rdx)
+    movq    %r9, %rax
+    ret
+.Lms_big:
+    cmpq    $800, %rcx
+    jb      .Lms_64_loop_chk
+    movq    g_flex_image_base(%rip), %r8
+    testb   $2, 0xe0a6c0(%r8)
+    je      .Lms_64_loop_chk
+    movq    %rsi, %rdi
+    cld
+    testb   $1, 0xe0a6c0(%r8)
+    je      .Lms_big_qword
+    rep     stosb
+    movq    %r9, %rax
+    ret
+.Lms_big_qword:
+    movq    %rcx, %r11
+    shrq    $3, %rcx
+    rep     stosq
+    movl    %r11d, %ecx
+    andl    $7, %ecx
+    rep     stosb
+    movq    %r9, %rax
+    ret
+.Lms_64_loop_chk:
+    movq    %rax, (%rsi)
+    movq    %rax, 8(%rsi)
+    leaq    16(%rsi), %r10
+    andq    $-16, %r10              /* v8 = (dst + 16) & ~15 */
+    leaq    (%rsi,%rcx), %r11
+    subq    %r10, %r11              /* v9 = dst + n - v8 */
+    cmpq    $64, %r11
+    jb      .Lms_tail_16_63
+    leaq    -16(%r10,%r11), %r8     /* v11 = dst + n - 16 */
+    movq    %r8, 0x18(%rdi)         /* exact Win11 mem->rdx = v11 */
+    movq    %r10, %rdi
+    movq    %r11, %rcx
+    shrq    $3, %rcx
+    cld
+    rep     stosq
+    movl    %r11d, %ecx
+    andl    $7, %ecx
+    rep     stosb
+    movq    %r9, %rax
     ret
