@@ -4683,6 +4683,7 @@ def build_payload_dll(
     outline_super_shards: int = 0,
     noname_exports: bool = False,
     base_ntoskrnl: pathlib.Path | None = None,
+    extra_objs: list[pathlib.Path] | None = None,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -5295,12 +5296,12 @@ def build_payload_dll(
     ir_tls_hits = bbe.verify_ir_zero_tls(kept_ir, workers=workers)
     if ir_tls_hits:
         raise SystemExit("VERIFY FAILED: forbidden thread_local/addrspace(256) in native Blood IR:\n  " + "\n  ".join(ir_tls_hits[:10]))
-    rt_tls_hits = bbe.scan_objs_for_gs58(objdump_exe, rt_objs)
+    rt_tls_hits = bbe.scan_objs_for_gs58(objdump_exe, rt_objs + list(extra_objs or ()))
     if rt_tls_hits:
-        raise SystemExit("VERIFY FAILED: forbidden gs:0x58 in flex_native_rt objects:\n  " + "\n  ".join(rt_tls_hits[:10]))
+        raise SystemExit("VERIFY FAILED: forbidden gs:0x58 in flex_native_rt/extra objects:\n  " + "\n  ".join(rt_tls_hits[:10]))
 
     # 4. Content-hash cache `payload.dll` so bisection across `--blood-range` skips re-linking.
-    all_objs = rt_objs + ir_objs
+    all_objs = rt_objs + ir_objs + list(extra_objs or ())
     def_lines = ["LIBRARY flex_blood_payload", "EXPORTS"]
     ord_map: dict[str, int] = {}
     if noname_exports:
@@ -7356,6 +7357,7 @@ def main() -> int:
     parser.add_argument("--manifest", type=pathlib.Path, default=None, help="Override path to fear_native_manifest.tsv")
     parser.add_argument("--rt-dir", type=pathlib.Path, default=DEFAULT_RT_DIR, help="Directory containing flex_native_rt.{c,S}")
     parser.add_argument("--extra-c", type=pathlib.Path, action="append", default=[], help="Optional extra C source(s) to compile into payload.dll")
+    parser.add_argument("--fast-dir", type=pathlib.Path, default=None, help="Clean-room north_ntos_fast build dir (manifest.tsv, obj_x64/*.obj, optional prax.txt) overriding matching RVAs")
     parser.add_argument("--payload-dll", type=pathlib.Path, default=None, help="Reuse a prebuilt payload.dll (skips compile/link)")
     parser.add_argument("--link-all-safe", action="store_true", help="Link all safe=1 manifest symbols into payload.dll")
     parser.add_argument("--no-force-boot-export", action="store_true", help="Do not unconditionally root KiInitializeBootStructures in payload.dll")
@@ -7402,7 +7404,50 @@ def main() -> int:
     if manifest_path is None or not manifest_path.is_file():
         raise SystemExit(f"ERROR: fear_native_manifest.tsv not found: {manifest_path}")
 
-    all_entries = parse_native_manifest(manifest_path)
+    base_entries = parse_native_manifest(manifest_path)
+    all_entries = base_entries
+    fast_objs: list[pathlib.Path] = []
+    fast_prax_rvas: set[int] = set()
+    if args.fast_dir is not None:
+        fd = args.fast_dir.resolve()
+        fm_path = fd / "manifest.tsv"
+        fo_dir = fd / "obj_x64"
+        if not fm_path.is_file() or not fo_dir.is_dir():
+            raise SystemExit(f"ERROR: --fast-dir missing manifest.tsv or obj_x64/: {fd}")
+        fast_entries = parse_native_manifest(fm_path)
+        fast_by_rva = {e.rva: e for e in fast_entries if e.safe == 1 and (e.native_sym or e.export_sym)}
+        fast_objs = [
+            p for p in sorted(fo_dir.glob("*.obj"))
+            if not p.name.startswith("rt")
+        ]
+        prax_path = fd / "prax.txt"
+        if prax_path.is_file():
+            fast_prax_rvas = parse_rva_set(prax_path) or set()
+        merged_entries: list[ManifestEntry] = []
+        seen_rvas: set[int] = set()
+        n_ovr = 0
+        n_res = 0
+        for e in base_entries:
+            fe = fast_by_rva.get(e.rva)
+            if fe is not None:
+                if e.safe == 1:
+                    n_ovr += 1
+                else:
+                    n_res += 1
+                merged_entries.append(fe)
+            else:
+                merged_entries.append(e)
+            seen_rvas.add(e.rva)
+        n_add = 0
+        for rva, fe in fast_by_rva.items():
+            if rva not in seen_rvas:
+                merged_entries.append(fe)
+                n_add += 1
+        all_entries = merged_entries
+        print(
+            f"[flex-pe-link] fast-dir={fd.name}: {len(fast_by_rva)} entries "
+            f"(override_safe={n_ovr}, rescue_unsafe={n_res}, added={n_add}, objs={len(fast_objs)}, prax={len(fast_prax_rvas)})"
+        )
     selected = select_manifest_entries(
         all_entries,
         blood_names=args.blood_names,
@@ -7444,12 +7489,15 @@ def main() -> int:
             no_ir_cache=args.no_ir_cache,
             strip_fn_names=args.strip_fn_names or args.size_opt,
             inline_ops=not args.no_inline_ops,
-            manifest_entries=all_entries,
+            manifest_entries=base_entries,
             outline_super_shards=args.outline_super_shards,
             noname_exports=args.noname_exports,
             base_ntoskrnl=base_ntos,
+            extra_objs=fast_objs,
         )
 
+    ltcg_rax = set(parse_rva_set(args.ltcg_preserve_rax_rvas) or set())
+    ltcg_rax |= fast_prax_rvas
     info = merge_pe_dropin(
         base_ntoskrnl=base_ntos,
         payload_dll=payload_dll,
@@ -7460,7 +7508,7 @@ def main() -> int:
         keep_orig_pdata=args.keep_orig_pdata,
         bpdata_option2=args.bpdata_option2,
         ltcg_preserve_regs=args.ltcg_preserve_regs,
-        ltcg_preserve_rax_rvas=parse_rva_set(args.ltcg_preserve_rax_rvas),
+        ltcg_preserve_rax_rvas=ltcg_rax or None,
         bthnk_mode=args.bthnk_mode,
         icf_thunks=not args.no_icf_thunks,
         pack_bthnk=not args.no_pack_bthnk,
