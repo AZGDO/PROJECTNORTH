@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v68_tbaa_lkf_fix"
+NATIVE_IR_POSTPASS_VERSION = "native_v69_tbaa_lkf_small_memset"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v38_tbaa_dm_exact_ol_lkf"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -2951,6 +2951,72 @@ def _elide_kframe_zero_init(text: str) -> tuple[str, int]:
     return out, total
 
 
+_SMALL_ARR_ZERO_LOOP_RE = re.compile(
+    r"(arr_pre_(\d+):\n)"
+    r"  br label %arr_hdr_\2\n"
+    r"arr_hdr_\2:\n"
+    r"  %ari_\2 = phi i64 \[ 0, %arr_pre_\2 \], \[ %arn_\2, %arr_latch_\2 \]\n"
+    r"  %arc_\2 = icmp ult i64 %ari_\2, (\d+)\n"
+    r"  br i1 %arc_\2, label %arr_body_\2, label %arr_done_\2\n"
+    r"arr_body_\2:\n"
+    r"  %arp_\2 = getelementptr inbounds \[\3 x i64\], ptr (%\S+), i64 0, i64 %ari_\2\n"
+    r"  store i64 0, ptr %arp_\2, align (\d+)\n"
+    r"  br label %arr_latch_\2\n"
+    r"arr_latch_\2:\n"
+    r"  %arn_\2 = add nuw i64 %ari_\2, 1\n"
+    r"  br label %arr_hdr_\2\n"
+    r"(arr_done_\2:)"
+)
+
+
+def _lower_small_arr_zero_loops(text: str, *, max_elems: int = 32) -> tuple[str, int]:
+    """Replace Blood runtime `[N x i64]` zero-init loops (`N <= max_elems`) with `llvm.memset`.
+
+    Large arrays in giant `match __pc` state-machine functions are intentionally left as
+    loops so LLVM `mem2reg` does not explode them into hundreds of cross-edge PHIs.
+    """
+    if "arr_pre_" not in text:
+        return text, 0
+    total = 0
+
+    def _repl_match(m: re.Match[str]) -> str:
+        nonlocal total
+        pre, aid, cnt_s, ptr, al, done = m.groups()
+        cnt = int(cnt_s)
+        if cnt <= 0 or cnt > max_elems:
+            return m.group(0)
+        total += 1
+        return (
+            f"{pre}"
+            f"  call void @llvm.memset.p0.i64(ptr align {al} {ptr}, i8 0, i64 {cnt * 8}, i1 false)\n"
+            f"  br label %arr_done_{aid}\n"
+            f"{done}"
+        )
+
+    out_parts: list[str] = []
+    pos = 0
+    for m in _IR_DEF_RE.finditer(text):
+        out_parts.append(text[pos : m.start()])
+        fn = m.group(0)
+        pos = m.end()
+        if "arr_pre_" in fn and not (
+            "switch i64 " in fn and any(sw.count("label %") >= 16 for sw in _IR_SWITCH_I64_RE.findall(fn))
+        ):
+            fn = _SMALL_ARR_ZERO_LOOP_RE.sub(_repl_match, fn)
+        out_parts.append(fn)
+    out_parts.append(text[pos:])
+    if not total:
+        return text, 0
+    out = "".join(out_parts)
+    if "declare void @llvm.memset.p0.i64(" not in out:
+        out = out.replace(
+            f'target triple = "{TARGET_TRIPLE}"',
+            f'target triple = "{TARGET_TRIPLE}"\ndeclare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg) nounwind',
+            1,
+        )
+    return out, total
+
+
 def _drop_align64(text: str) -> tuple[str, int]:
     """Lower Blood-emitted `align 64`, `frame-pointer=non-leaf`, and add `minsize optsize` for size-opt builds."""
     out = text
@@ -4618,6 +4684,7 @@ def _process_native_ll(
         mem_sz=mem_sz,
     )
     stripped, _ = _elide_kframe_zero_init(stripped)
+    stripped, _ = _lower_small_arr_zero_loops(stripped)
     stripped, _ = _drop_align64(stripped)
     stripped, _, _ = _devirtualize_pc_switch(stripped)
     stripped, _ = _mitigate_sm_phi_explosion(stripped)

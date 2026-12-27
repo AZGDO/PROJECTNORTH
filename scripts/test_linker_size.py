@@ -1828,6 +1828,55 @@ fn_{i}:
             expected_xd = bytes.fromhex("02000a001216000600011100003000c000d000e000f00050")
             self.assertIn(expected_xd, d_raw)
 
+    def test_lower_small_arr_zero_loops(self) -> None:
+        ll = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "define hidden void @small_fn() {\n"
+            "  %slot_0 = alloca [16 x i64], align 8\n"
+            "  br label %arr_pre_1\n"
+            "arr_pre_1:\n"
+            "  br label %arr_hdr_1\n"
+            "arr_hdr_1:\n"
+            "  %ari_1 = phi i64 [ 0, %arr_pre_1 ], [ %arn_1, %arr_latch_1 ]\n"
+            "  %arc_1 = icmp ult i64 %ari_1, 16\n"
+            "  br i1 %arc_1, label %arr_body_1, label %arr_done_1\n"
+            "arr_body_1:\n"
+            "  %arp_1 = getelementptr inbounds [16 x i64], ptr %slot_0, i64 0, i64 %ari_1\n"
+            "  store i64 0, ptr %arp_1, align 8\n"
+            "  br label %arr_latch_1\n"
+            "arr_latch_1:\n"
+            "  %arn_1 = add nuw i64 %ari_1, 1\n"
+            "  br label %arr_hdr_1\n"
+            "arr_done_1:\n"
+            "  ret void\n"
+            "}\n"
+            "define hidden void @large_fn() {\n"
+            "  %slot_0 = alloca [64 x i64], align 8\n"
+            "  br label %arr_pre_2\n"
+            "arr_pre_2:\n"
+            "  br label %arr_hdr_2\n"
+            "arr_hdr_2:\n"
+            "  %ari_2 = phi i64 [ 0, %arr_pre_2 ], [ %arn_2, %arr_latch_2 ]\n"
+            "  %arc_2 = icmp ult i64 %ari_2, 64\n"
+            "  br i1 %arc_2, label %arr_body_2, label %arr_done_2\n"
+            "arr_body_2:\n"
+            "  %arp_2 = getelementptr inbounds [64 x i64], ptr %slot_0, i64 0, i64 %ari_2\n"
+            "  store i64 0, ptr %arp_2, align 8\n"
+            "  br label %arr_latch_2\n"
+            "arr_latch_2:\n"
+            "  %arn_2 = add nuw i64 %ari_2, 1\n"
+            "  br label %arr_hdr_2\n"
+            "arr_done_2:\n"
+            "  ret void\n"
+            "}\n"
+        )
+        out, n = fpl._lower_small_arr_zero_loops(ll, max_elems=32)
+        self.assertEqual(n, 1)
+        self.assertIn("call void @llvm.memset.p0.i64(ptr align 8 %slot_0, i8 0, i64 128, i1 false)", out)
+        self.assertIn("declare void @llvm.memset.p0.i64(", out)
+        self.assertNotIn("arr_hdr_1:", out)
+        self.assertIn("arr_hdr_2:", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
