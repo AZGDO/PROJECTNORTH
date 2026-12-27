@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v68_tbaa_lkf_fix"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v38_tbaa_dm_exact_ol_lkf"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v1_dm_irout5_seh_ol"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v2_dm_riprel_irout5_seh_ol"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -3963,6 +3963,23 @@ _DM_EXT_MUST_KILL: dict[str, set[int]] = {
 }
 
 
+def _split_llvm_call_args(args_s: str) -> list[str]:
+    """Split an LLVM IR call argument list on top-level commas (respecting nested parens)."""
+    parts: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(args_s):
+        if ch == "(":
+            depth += 1
+        elif ch == ")" and depth > 0:
+            depth -= 1
+        elif ch == "," and depth == 0:
+            parts.append(args_s[start:idx])
+            start = idx + 1
+    parts.append(args_s[start:])
+    return parts
+
+
 def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
     """Whole-kernel interprocedural dead call-site arg scrubber and dead `Mem` store eliminator.
 
@@ -4053,7 +4070,7 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
             s = ln.strip()
             cm = call_re.match(ln)
             if cm and cm.group(2) in eligible_callees:
-                parts = [p.strip() for p in cm.group(3).split(",")]
+                parts = [p.strip() for p in _split_llvm_call_args(cm.group(3))]
                 if len(parts) == 5:
                     for ci in range(1, 5):
                         for ai in range(4):
@@ -4098,20 +4115,24 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
             if cm and cm.group(2) in eligible_callees:
                 lm = live_arg[cm.group(2)]
                 if lm != 0b1111:
-                    parts = cm.group(3).split(",")
+                    parts = _split_llvm_call_args(cm.group(3))
                     if len(parts) == 5:
                         pc = False
                         for ci in range(1, 5):
                             if not ((lm >> (ci - 1)) & 1):
-                                sp = parts[ci].rsplit(None, 1)
-                                if (
-                                    len(sp) == 2
-                                    and sp[1] not in ("0", "undef", "poison")
-                                    and not sp[1].lstrip("-").isdigit()
-                                ):
-                                    parts[ci] = f"{sp[0]} 0"
-                                    n_dead_args += 1
-                                    pc = True
+                                ps = parts[ci].strip()
+                                if ps.startswith("i64 "):
+                                    val_s = ps[4:].strip()
+                                    if val_s.startswith("noundef "):
+                                        ty_pfx = "i64 noundef"
+                                        val_s = val_s[8:].strip()
+                                    else:
+                                        ty_pfx = "i64"
+                                    if val_s not in ("0", "undef", "poison") and not val_s.lstrip("-").isdigit():
+                                        lead = parts[ci][: len(parts[ci]) - len(parts[ci].lstrip())]
+                                        parts[ci] = f"{lead}{ty_pfx} 0"
+                                        n_dead_args += 1
+                                        pc = True
                         if pc:
                             ln = f"{cm.group(1)}{','.join(parts)}{cm.group(4)}"
                             mod = True
@@ -4749,17 +4770,72 @@ def _find_pe_export_rva(base_ntoskrnl: pathlib.Path, sym_name: str) -> int:
     return 0
 
 
-def _emit_seh_helpers_asm(cspec_rva: int) -> str:
+_FEAR_IMG_VA_CALL_RE = re.compile(
+    r"^(\s*)(%\S+)\s*=\s*(?:tail\s+)?call\s+(?:fastcc\s+)?(?:noundef\s+)?i64\s+"
+    r"@blood\$fear_out_fear_out\.fear_img_va\$[0-9a-f]+\(i64\s+(?:noundef\s+)?(\d+)\)\s*$",
+    re.MULTILINE,
+)
+
+
+def _rewrite_img_va_to_rip_rel(text: str, max_rva: int) -> tuple[str, int]:
+    """Rewrite `fear_img_va(CONST_RVA)` calls to `getelementptr i8, ptr @__nt_rva_0, i64 RVA`."""
+    if max_rva <= 0 or "fear_img_va$" not in text:
+        return text, 0
+    cnt = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal cnt
+        rva = int(m.group(3))
+        if rva < 0 or rva >= max_rva:
+            return m.group(0)
+        cnt += 1
+        ind, reg = m.group(1), m.group(2)
+        pvar = f"%__ntrva_{cnt}"
+        return f"{ind}{pvar} = getelementptr i8, ptr @__nt_rva_0, i64 {rva}\n{ind}{reg} = ptrtoint ptr {pvar} to i64"
+
+    out = _FEAR_IMG_VA_CALL_RE.sub(_repl, text)
+    if cnt > 0 and "@__nt_rva_0 =" not in out:
+        decl = "@__nt_rva_0 = external dso_local global i8\n"
+        if "target triple" in out:
+            out = re.sub(r"(target triple = [^\n]+\n)", r"\1" + decl, out, count=1)
+        else:
+            out = decl + out
+    return out, cnt
+
+
+def _emit_coff_abs_syms_obj(out_path: pathlib.Path, syms: list[tuple[str, int]]) -> pathlib.Path:
+    """Emit a minimal x64 COFF object defining IMAGE_SYM_ABSOLUTE symbols (zero sections/relocs)."""
+    strtab = bytearray(4)
+    sym_buf = bytearray()
+    for name, val in syms:
+        off = len(strtab)
+        strtab += name.encode("ascii") + b"\x00"
+        sym_buf += struct.pack("<II", 0, off) + struct.pack("<IhHBB", val & 0xFFFFFFFF, -1, 0, 2, 0)
+    struct.pack_into("<I", strtab, 0, len(strtab))
+    sym_off = 20
+    coff = struct.pack("<HHIIIHH", 0x8664, 0, 0, sym_off, len(syms), 0, 0) + sym_buf + strtab
+    out_path.write_bytes(coff)
+    return out_path
+
+
+def _emit_seh_helpers_asm(cspec_rva: int, *, rip_rel_nt_base: bool = False) -> str:
     """Emit KASLR-safe Win64 `__C_specific_handler` trampoline and `.pdata`/`.xdata` SEH primitives."""
+    tramp_body = (
+        [f"    jmp     __nt_rva_{cspec_rva:x}"]
+        if rip_rel_nt_base
+        else [
+            "    movq    g_flex_image_base(%rip), %rax",
+            f"    addq    $0x{cspec_rva:x}, %rax",
+            "    jmpq    *%rax",
+        ]
+    )
     lines = [
         '.section .text,"xr"',
         ".p2align 4",
         ".global flex_c_specific_handler_tramp",
         ".def flex_c_specific_handler_tramp; .scl 2; .type 32; .endef",
         "flex_c_specific_handler_tramp:",
-        "    movq    g_flex_image_base(%rip), %rax",
-        f"    addq    $0x{cspec_rva:x}, %rax",
-        "    jmpq    *%rax",
+        *tramp_body,
         "",
         "/* Win64 SEH filter: saves ExceptionRecord->ExceptionCode to *(u32**)(EstablisherFrame + 0x28). */",
         ".p2align 4",
@@ -4904,8 +4980,29 @@ _SEH_HELPER_EXPORTS = (
 )
 
 
-def _emit_zw_thunks_asm(thunks: list[tuple[int, int, str]], link_rva: int, svc_rva: int) -> str:
+def _emit_zw_thunks_asm(
+    thunks: list[tuple[int, int, str]],
+    link_rva: int,
+    svc_rva: int,
+    *,
+    rip_rel_nt_base: bool = False,
+) -> str:
     """Emit compact 10-byte `flex_zw_<rva>` stubs sharing one KASLR-safe `flex_zw_enter`."""
+    enter_tail = (
+        [
+            f"    leaq    __nt_rva_{link_rva:x}(%rip), %r11",
+            "    pushq   %r11",
+            f"    jmp     __nt_rva_{svc_rva:x}",
+        ]
+        if rip_rel_nt_base
+        else [
+            "    movq    g_flex_image_base(%rip), %r10",
+            f"    leaq    0x{link_rva:x}(%r10), %r11",
+            "    pushq   %r11",
+            f"    addq    $0x{svc_rva:x}, %r10",
+            "    jmpq    *%r10",
+        ]
+    )
     lines = [
         '.section .text,"xr"',
         ".p2align 4",
@@ -4916,11 +5013,7 @@ def _emit_zw_thunks_asm(thunks: list[tuple[int, int, str]], link_rva: int, svc_r
         "    pushq   %r10",
         "    pushfq",
         "    pushq   $0x10",
-        "    movq    g_flex_image_base(%rip), %r10",
-        f"    leaq    0x{link_rva:x}(%r10), %r11",
-        "    pushq   %r11",
-        f"    addq    $0x{svc_rva:x}, %r10",
-        "    jmpq    *%r10",
+        *enter_tail,
     ]
     for rva, ssn, _name in thunks:
         sym = f"flex_zw_{rva:x}"
@@ -4953,6 +5046,8 @@ def build_payload_dll(
     zw_thunks: list[tuple[int, int, str]] | None = None,
     zw_targets: tuple[int, int] = (0, 0),
     seh_cspec_rva: int = 0,
+    rip_rel_delta_rva: int = 0,
+    nt_size_of_image: int = 0,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -5074,24 +5169,44 @@ def build_payload_dll(
         sp28_s.write_text("\n".join(tbl_lines) + "\n", encoding="utf-8")
         bbe._compile_cached(asm_flags, sp28_s, sp28_o, cache_dir, extra_hash=b"")
         rt_objs.append(sp28_o)
+    rip_rel_nt = rip_rel_delta_rva > 0 and nt_size_of_image > 0
+    abs_syms: list[tuple[str, int]] = []
+    if rip_rel_nt:
+        abs_syms.append(("__nt_rva_0", 0))
     zw_export_syms: list[str] = []
     if zw_thunks and zw_targets[0] > 0 and zw_targets[1] > 0:
         zw_s = obj_dir / "rt_zw_thunks.S"
         zw_o = obj_dir / "rt_zw_thunks.obj"
-        zw_s.write_text(_emit_zw_thunks_asm(zw_thunks, zw_targets[0], zw_targets[1]), encoding="utf-8")
+        zw_s.write_text(
+            _emit_zw_thunks_asm(zw_thunks, zw_targets[0], zw_targets[1], rip_rel_nt_base=rip_rel_nt),
+            encoding="utf-8",
+        )
+        if rip_rel_nt:
+            abs_syms.append((f"__nt_rva_{zw_targets[0]:x}", zw_targets[0]))
+            abs_syms.append((f"__nt_rva_{zw_targets[1]:x}", zw_targets[1]))
         bbe._compile_cached(asm_flags, zw_s, zw_o, cache_dir, extra_hash=b"")
         rt_objs.append(zw_o)
         zw_export_syms = [f"flex_zw_{rva:x}" for rva, _, _ in zw_thunks]
-        print(f"[flex-pe-link] zw_thunks={len(zw_thunks)} (link=0x{zw_targets[0]:x}, svc=0x{zw_targets[1]:x}, est={len(zw_thunks)*10 + 48:,} B)")
+        print(f"[flex-pe-link] zw_thunks={len(zw_thunks)} (link=0x{zw_targets[0]:x}, svc=0x{zw_targets[1]:x}, est={len(zw_thunks)*10 + 48:,} B, riprel={int(rip_rel_nt)})")
     seh_export_syms: list[str] = []
     if seh_cspec_rva > 0:
         seh_s = obj_dir / "rt_seh_helpers.S"
         seh_o = obj_dir / "rt_seh_helpers.obj"
-        seh_s.write_text(_emit_seh_helpers_asm(seh_cspec_rva), encoding="utf-8")
+        seh_s.write_text(
+            _emit_seh_helpers_asm(seh_cspec_rva, rip_rel_nt_base=rip_rel_nt),
+            encoding="utf-8",
+        )
+        if rip_rel_nt:
+            abs_syms.append((f"__nt_rva_{seh_cspec_rva:x}", seh_cspec_rva))
         bbe._compile_cached(asm_flags, seh_s, seh_o, cache_dir, extra_hash=b"")
         rt_objs.append(seh_o)
         seh_export_syms = list(_SEH_HELPER_EXPORTS)
-        print(f"[flex-pe-link] seh_helpers={len(seh_export_syms)} (__C_specific_handler=0x{seh_cspec_rva:x})")
+        print(f"[flex-pe-link] seh_helpers={len(seh_export_syms)} (__C_specific_handler=0x{seh_cspec_rva:x}, riprel={int(rip_rel_nt)})")
+    if abs_syms:
+        dedup_abs = sorted(set(abs_syms))
+        abs_o = _emit_coff_abs_syms_obj(obj_dir / "rt_nt_rvas.obj", dedup_abs)
+        rt_objs.append(abs_o)
+        print(f"[flex-pe-link] rip-rel-nt-base: delta=0x{rip_rel_delta_rva:x}, abs_syms={len(dedup_abs)}")
 
     # 2. Optional Blood `--native-x64` IR emit + strip + parallel compile (cached with blob dedup).
     ir_objs: list[pathlib.Path] = []
@@ -5467,9 +5582,21 @@ def build_payload_dll(
                 bc_raw = sup_dir / f"s{idx}.bc"
                 bc_opt = sup_dir / f"s{idx}_opt.bc"
                 cleaned: list[str] = []
+                tmp_lls: list[pathlib.Path] = []
                 for llp in group:
+                    if rip_rel_nt:
+                        src_txt = llp.read_text(encoding="utf-8")
+                        rw_txt, n_rw = _rewrite_img_va_to_rip_rel(src_txt, nt_size_of_image)
+                        if n_rw > 0:
+                            tll = sup_dir / f"rr_{idx}_{llp.name}"
+                            tll.write_text(rw_txt, encoding="utf-8")
+                            cleaned.append(str(tll))
+                            tmp_lls.append(tll)
+                            continue
                     cleaned.append(str(llp))
                 bbe.run([llvm_link_exe, *cleaned, "-o", str(bc_raw)])
+                for tll in tmp_lls:
+                    tll.unlink(missing_ok=True)
                 bbe.run([
                     opt_exe,
                     *(["-inlinehint-threshold=0", "-inline-threshold=0"] if flex_opt == "z" else []),
@@ -5502,7 +5629,9 @@ def build_payload_dll(
                     "mergefunc,globaldce,function(adce),mergefunc,globaldce"
                 )
                 sh_key = hashlib.sha256()
-                sh_key.update(f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|".encode("utf-8"))
+                sh_key.update(
+                    f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|rr={int(rip_rel_nt)}:{nt_size_of_image}|".encode("utf-8")
+                )
                 sh_key.update("|".join(sup_cflags).encode("utf-8"))
                 sh_key.update(b"\0TOOLS\0")
                 for _tp in (llvm_link_exe, opt_exe, llvm_dis_exe, str(clang_exe)):
@@ -5514,6 +5643,7 @@ def build_payload_dll(
                         sh_key.update(f"{_tp}:missing|".encode("utf-8"))
                 sh_key.update(b"\0CODE\0")
                 sh_key.update(inspect.getsource(_eliminate_dead_mem_and_args).encode("utf-8"))
+                sh_key.update(inspect.getsource(_rewrite_img_va_to_rip_rel).encode("utf-8"))
                 sh_key.update(inspect.getsource(_outline_seh_safe_asm).encode("utf-8"))
                 sh_key.update(b"\0API\0")
                 for _asym in api_syms:
@@ -5705,7 +5835,8 @@ def build_payload_dll(
     def_text = "\n".join(def_lines) + "\n"
 
     ph = hashlib.sha256()
-    ph.update(f"{PAYLOAD_CACHE_VERSION}|{lld_link_exe}|sup={outline_super_shards}|nn={int(noname_exports)}|".encode("utf-8"))
+    pay_link_base = rip_rel_delta_rva if rip_rel_nt else 0x140000000
+    ph.update(f"{PAYLOAD_CACHE_VERSION}|{lld_link_exe}|sup={outline_super_shards}|nn={int(noname_exports)}|base=0x{pay_link_base:x}|".encode("utf-8"))
     ph.update(def_text.encode("utf-8"))
     ph.update(b"\0OBJS\0")
     for o in all_objs:
@@ -5742,7 +5873,7 @@ def build_payload_dll(
         "/dll", "/driver", "/noentry", "/nodefaultlib",
         "/subsystem:native", "/machine:x64", "/fixed:no",
         "/dynamicbase", "/highentropyva", "/nxcompat",
-        "/base:0x140000000",
+        f"/base:0x{pay_link_base:x}",
         "/align:0x200000",
         "/filealign:0x200",
         "/merge:.xdata=.rdata",
@@ -6376,6 +6507,8 @@ def _outline_seh_safe_asm(
                 for i in range(0, L - n + 1):
                     pb = sum(bsz[i : i + n])
                     if pb < 6:
+                        continue
+                    if n == 1 and "(%rip)" in ins[i]:
                         continue
                     t = tuple(ins[i : i + n])
                     freq[t] = freq.get(t, 0) + 1
@@ -7250,6 +7383,10 @@ def merge_pe_dropin(
 
     first_pay_rva = kept_pay_secs[0].va
     delta_rva = pay_start_rva - first_pay_rva
+    if pay_base < 0x100000000 and delta_rva != pay_base:
+        raise SystemExit(
+            f"ERROR: RIP-relative payload /base=0x{pay_base:x} != actual delta_rva=0x{delta_rva:x}"
+        )
     if (pay_start_rva % LARGE_PAGE_ALIGN) != 0:
         raise SystemExit(f"ERROR: pay_start_rva 0x{pay_start_rva:x} not aligned to 2 MiB")
     if (delta_rva % sec_align) != 0:
@@ -7808,6 +7945,7 @@ def main() -> int:
     parser.add_argument("--fast-dir", type=pathlib.Path, default=None, help="Clean-room north_ntos_fast build dir (manifest.tsv, obj_x64/*.obj, optional prax.txt) overriding matching RVAs")
     parser.add_argument("--rewrite-zw-thunks", action="store_true", help="Rewrite verified 30-byte Zw* syscall stubs via compact 10-byte KASLR-safe thunks (bypasses .bthnk)")
     parser.add_argument("--enable-seh-helpers", action="store_true", help="Emit KASLR-safe flex_c_specific_handler_tramp + Win64 SEH try/load/store/call helpers with SCOPE_TABLE relocation")
+    parser.add_argument("--rip-rel-nt-base", action="store_true", help="Lower fear_img_va(const) + Zw/SEH targets to KASLR-safe direct RIP-relative references via IMAGE_SYM_ABSOLUTE @__nt_rva_0")
     parser.add_argument("--payload-dll", type=pathlib.Path, default=None, help="Reuse a prebuilt payload.dll (skips compile/link)")
     parser.add_argument("--link-all-safe", action="store_true", help="Link all safe=1 manifest symbols into payload.dll")
     parser.add_argument("--no-force-boot-export", action="store_true", help="Do not unconditionally root KiInitializeBootStructures in payload.dll")
@@ -7956,6 +8094,16 @@ def main() -> int:
         seh_cspec_rva = _find_pe_export_rva(base_ntos, "__C_specific_handler") if args.enable_seh_helpers else 0
         if args.enable_seh_helpers and seh_cspec_rva == 0:
             raise SystemExit("ERROR: --enable-seh-helpers requested but __C_specific_handler not found in base ntoskrnl EAT")
+        rip_rel_delta_rva = 0
+        nt_size_of_image = 0
+        if args.rip_rel_nt_base:
+            nt_pe_cli = parse_pe(base_ntos.read_bytes())
+            nt_size_of_image = nt_pe_cli["size_img"]
+            btext_target_rva = align_up(nt_size_of_image, LARGE_PAGE_ALIGN)
+            # payload.dll .text starts at 0x200000 (/align:0x200000).
+            rip_rel_delta_rva = btext_target_rva - LARGE_PAGE_ALIGN
+            if rip_rel_delta_rva <= 0:
+                raise SystemExit(f"ERROR: invalid rip_rel_delta_rva=0x{rip_rel_delta_rva:x}")
         payload_dll, _, _ = build_payload_dll(
             flex_native_dir=args.flex_native_dir,
             rt_dir=args.rt_dir.resolve(),
@@ -7977,6 +8125,8 @@ def main() -> int:
             zw_thunks=zw_thunks,
             zw_targets=zw_targets,
             seh_cspec_rva=seh_cspec_rva,
+            rip_rel_delta_rva=rip_rel_delta_rva,
+            nt_size_of_image=nt_size_of_image,
         )
 
     ltcg_rax = set(parse_rva_set(args.ltcg_preserve_rax_rvas) or set())

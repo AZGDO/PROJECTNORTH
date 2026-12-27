@@ -1699,6 +1699,72 @@ class TestLinkerSize(unittest.TestCase):
             ])
             self.assertGreater(o_p.stat().st_size, 0)
 
+    def test_rip_rel_nt_base_rewrite_and_link(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            "define hidden fastcc i64 @test_fn() nounwind minsize optsize {\n"
+            "  %a = call fastcc noundef i64 @blood$fear_out_fear_out.fear_img_va$1234abcd(i64 noundef 16535560)\n"
+            "  %p = inttoptr i64 %a to ptr\n"
+            "  %v = load volatile i64, ptr %p, align 1\n"
+            "  ret i64 %v\n"
+            "}\n"
+        )
+        rw, cnt = fpl._rewrite_img_va_to_rip_rel(ir, 0x1450000)
+        self.assertEqual(cnt, 1)
+        self.assertIn("@__nt_rva_0 = external dso_local global i8", rw)
+        self.assertIn("getelementptr i8, ptr @__nt_rva_0, i64 16535560", rw)
+        self.assertNotIn("fear_img_va$", rw)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "rr.ll"
+            o_p = pathlib.Path(td) / "rr.obj"
+            abs_p = pathlib.Path(td) / "abs.obj"
+            dll_p = pathlib.Path(td) / "rr.dll"
+            ll_p.write_text(rw, encoding="utf-8")
+            fpl._emit_coff_abs_syms_obj(abs_p, [("__nt_rva_0", 0)])
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            lld = nt.require_tool("lld-link", nt.find_lld_link(), "install lld-link")
+            objdump = nt.require_tool("llvm-objdump", nt.find_llvm_objdump(), "install llvm-objdump")
+            readobj = nt.require_tool("llvm-readobj", nt.find_llvm_readobj(), "install llvm-readobj")
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2", "-Oz",
+                "-Wno-override-module", "-c", str(ll_p), "-o", str(o_p),
+            ])
+            subprocess.check_call([
+                str(lld), "/dll", "/noentry", "/base:0x1400000", "/export:test_fn",
+                f"/out:{dll_p}", str(o_p), str(abs_p),
+            ])
+            dis = subprocess.check_output([str(objdump), "-d", str(dll_p)], text=True)
+            self.assertIn("(%rip)", dis)
+            self.assertIn("# 0xfc5008", dis)
+            rel = subprocess.check_output([str(readobj), "--coff-basereloc", str(dll_p)], text=True)
+            self.assertNotIn("Entry {", rel)
+        # Verify Zw and SEH rip-rel emitters also avoid g_flex_image_base.
+        zw_asm = fpl._emit_zw_thunks_asm([(0x6a9e90, 4, "ZwWaitForSingleObject")], 0x6b0180, 0x6c17c0, rip_rel_nt_base=True)
+        self.assertNotIn("g_flex_image_base", zw_asm)
+        self.assertIn("jmp     __nt_rva_6c17c0", zw_asm)
+        seh_asm = fpl._emit_seh_helpers_asm(0x4fcee0, rip_rel_nt_base=True)
+        self.assertNotIn("g_flex_image_base", seh_asm)
+        self.assertIn("jmp     __nt_rva_4fcee0", seh_asm)
+        # Verify _eliminate_dead_mem_and_args handles nested-paren ptrtoint/gep args cleanly.
+        self.assertEqual(
+            fpl._split_llvm_call_args("ptr %a, i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 4) to i64), i64 0"),
+            ["ptr %a", " i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 4) to i64)", " i64 0"],
+        )
+        dm_ir = (
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_cal"(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n'
+            "  ret i64 0\n"
+            "}\n"
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_top"(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n'
+            '  %r = call x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_cal"(ptr %arg_0, i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 4) to i64), i64 ptrtoint (ptr @__nt_rva_0 to i64), i64 0, i64 0)\n'
+            "  ret i64 %r\n"
+            "}\n"
+        )
+        dm_out, n_da, _ = fpl._eliminate_dead_mem_and_args(dm_ir)
+        self.assertEqual(n_da, 2)
+        self.assertNotIn("ptrtoint", dm_out)
+        self.assertIn("(ptr %arg_0, i64 0, i64 0, i64 0, i64 0)", dm_out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
