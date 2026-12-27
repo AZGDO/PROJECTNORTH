@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import argparse
 import array
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass
 import hashlib
 import json
@@ -2958,6 +2958,7 @@ _WRAPPER_KFRAME_RE = re.compile(r"let kframe: \[u64; (\d+)\]")
 _WRAPPER_TARGET_RE = re.compile(r"\n    (f_[A-Za-z0-9_]+)\(mut mem,")
 _LOCAL_KF_RE = re.compile(r"^// LOCAL_KFRAME (f_[A-Za-z0-9_]+) (\d+)$", re.MULTILINE)
 _READS_RA_RE = re.compile(r"^// READS_RETADDR (f_[A-Za-z0-9_]+)$", re.MULTILINE)
+_SARGS16_RE = re.compile(r"^// SARGS16 (f_[A-Za-z0-9_]+)$", re.MULTILINE)
 
 
 def _scan_local_kframe_targets(flex_native_dir: pathlib.Path) -> dict[str, int]:
@@ -2982,6 +2983,18 @@ def _scan_reads_retaddr_keys(flex_native_dir: pathlib.Path) -> set[str]:
         if "// READS_RETADDR " not in txt:
             continue
         for m in _READS_RA_RE.finditer(txt):
+            out.add(m.group(1))
+    return out
+
+
+def _scan_sargs16_keys(flex_native_dir: pathlib.Path) -> set[str]:
+    """Return `f_<name>` keys carrying `// SARGS16` markers in wrappers."""
+    out: set[str] = set()
+    for wp in sorted(flex_native_dir.glob("fear_native_wrappers*.blood")):
+        txt = wp.read_text(encoding="utf-8", errors="ignore")
+        if "// SARGS16 " not in txt:
+            continue
+        for m in _SARGS16_RE.finditer(txt):
             out.add(m.group(1))
     return out
 
@@ -3424,9 +3437,12 @@ def _inject_local_kframe(
     sargs_keys: set[str] | None = None,
     home_slack: dict[str, int] | None = None,
     reads_retaddr_keys: set[str] | None = None,
+    sargs16_keys: set[str] | None = None,
 ) -> tuple[str, int]:
     """Allocate a stack-local `kframe` inside `f_<name>` on entry for large-frame/SCC functions.
 
+    When the target needs incoming `a4..a15` (`sargs16_keys`), calls `flex_lkf_enter_s16`
+    (`flex_lkf_enter_ra_s16` when `[entry_sp+0]` return address is read) with +144 B top slack.
     When the target needs incoming `a4..a7` (or `sargs_keys is None`), calls zero-spill leaf
     `flex_lkf_enter` (`flex_lkf_enter_ra` when `[entry_sp+0]` return address is read) with +80 B
     top slack. When only `[entry_sp+0]` is needed, calls `flex_lkf_enter_ra_nosargs` with compact
@@ -3443,6 +3459,8 @@ def _inject_local_kframe(
     sargs_46: set[str] = {k[:46] for k in sargs_keys if len(k) >= 46} if sargs_keys is not None else set()
     ra_set: set[str] = reads_retaddr_keys or set()
     ra_46: set[str] = {k[:46] for k in ra_set if len(k) >= 46}
+    s16_set: set[str] = sargs16_keys or set()
+    s16_46: set[str] = {k[:46] for k in s16_set if len(k) >= 46}
     slack_46: dict[str, int] = {}
     if home_slack is not None:
         for k, v in home_slack.items():
@@ -3463,16 +3481,20 @@ def _inject_local_kframe(
             kb = local_kf_46.get(sn)
         if not kb:
             return body
+        need_s16 = sn in s16_set or (len(sn) == 46 and sn in s16_46)
         need_sargs = (
-            sargs_keys is None
+            need_s16
+            or sargs_keys is None
             or sn in sargs_keys
             or (len(sn) == 46 and sn in sargs_46)
         )
         need_ra = sn in ra_set or (len(sn) == 46 and sn in ra_46)
-        # Ensure 16-byte multiple + exact top slack (80 B when copying a4..a7 at +40..+72,
-        # 16/32/48 B otherwise based on proven `r_rsp` home-space usage).
+        # Ensure 16-byte multiple + exact top slack (144 B when copying a4..a15 at +40..+136,
+        # 80 B when copying a4..a7 at +40..+72, 16/32/48 B otherwise from `r_rsp` home usage).
         kb_al = ((kb + 15) // 16) * 16
-        if need_sargs:
+        if need_s16:
+            top_slack = 144
+        elif need_sargs:
             top_slack = 80
         elif home_slack is None:
             top_slack = 48
@@ -3498,10 +3520,14 @@ def _inject_local_kframe(
         cnt += 1
         alloca_ln = f"  %__lkf_{idx} = alloca [{alloc_sz} x i8], align 16\n"
         if need_sargs or need_ra:
-            helper = (
-                "flex_lkf_enter_ra" if (need_ra and need_sargs)
-                else ("flex_lkf_enter_ra_nosargs" if need_ra else "flex_lkf_enter")
-            )
+            if need_s16:
+                helper = "flex_lkf_enter_ra_s16" if need_ra else "flex_lkf_enter_s16"
+            elif need_ra and need_sargs:
+                helper = "flex_lkf_enter_ra"
+            elif need_ra:
+                helper = "flex_lkf_enter_ra_nosargs"
+            else:
+                helper = "flex_lkf_enter"
             setup = (
                 f'  %__lkf_r_{idx} = call {{ i64, ptr }} asm sideeffect "call {helper}", '
                 f'"={{rax}},={{r10}},{{rdi}},1,{{r11}},~{{r9}},~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"'
@@ -4477,6 +4503,7 @@ def _process_native_ll(
     local_kf_sargs: set[str] | None = None,
     local_kf_slack: dict[str, int] | None = None,
     local_kf_ra: set[str] | None = None,
+    local_kf_s16: set[str] | None = None,
     no_xmm_rvas: set[int] | None = None,
     mem_bridge_rvas: frozenset[int] = frozenset(),
     sp8_mem_rvas: frozenset[int] = frozenset(),
@@ -4573,12 +4600,25 @@ def _process_native_ll(
         if use_lazy_xmm:
             stripped, _ = _inject_local_xmm_buf(stripped, xmm_livein_writers)
         if local_kf:
-            stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack, local_kf_ra)
+            stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack, local_kf_ra, local_kf_s16)
     stripped, _ = _mark_invariant_image_base(stripped)
     stripped, _, _ = _annotate_disjoint_tbaa(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
     return ("keep", name, len(out_bytes), tl_c, hashlib.sha256(out_bytes).hexdigest(), de_aliases)
+
+
+_STRIP_CTX: dict[str, object] = {}
+
+
+def _init_strip_worker(ctx: dict[str, object]) -> None:
+    global _STRIP_CTX
+    _STRIP_CTX = ctx
+
+
+def _process_native_ll_worker(ll: pathlib.Path) -> tuple[str, str | None, int, int, str, list[str]]:
+    ctx = _STRIP_CTX
+    return _process_native_ll(ll, ctx["dst_dir"], **ctx["kw"])  # type: ignore[arg-type]
 
 
 def _emit_native_blood_shim(kept_ir: list[pathlib.Path], dst_ll: pathlib.Path, workers: int) -> pathlib.Path | None:
@@ -4882,8 +4922,11 @@ def build_payload_dll(
         local_kf = _scan_local_kframe_targets(flex_native_dir)
         local_kf_sargs = _scan_local_kframe_sargs(flex_native_dir)
         local_kf_ra = _scan_reads_retaddr_keys(flex_native_dir)
+        local_kf_s16 = _scan_sargs16_keys(flex_native_dir)
         if local_kf_ra:
             print(f"[flex-pe-link] reads_retaddr_keys={len(local_kf_ra)} (flex_lkf_enter_ra enabled)")
+        if local_kf_s16:
+            print(f"[flex-pe-link] sargs16_keys={len(local_kf_s16)} (flex_lkf_enter_s16 enabled)")
         dvrt_imm_rvas: frozenset[int] = frozenset()
         if base_ntoskrnl is not None and base_ntoskrnl.is_file():
             _nt_raw = base_ntoskrnl.read_bytes()
@@ -4900,7 +4943,7 @@ def build_payload_dll(
                 local_kf = exact_lkf
         local_kf_slack: dict[str, int] = {}
         if local_kf:
-            non_sargs = set(local_kf.keys()) - local_kf_sargs
+            non_sargs = set(local_kf.keys()) - local_kf_sargs - local_kf_s16
             local_kf_slack = _scan_local_kframe_home_slack(flex_native_dir, non_sargs)
             h16 = sum(1 for v in local_kf_slack.values() if v == 16)
             h32 = sum(1 for v in local_kf_slack.values() if v == 32)
@@ -4910,7 +4953,7 @@ def build_payload_dll(
         xmm_livein_writers = _scan_xmm_livein_writers(flex_native_dir)
         print(f"[flex-pe-link] xmm_livein_writers={len(xmm_livein_writers)} (rest use scalar mem2reg slots)")
         lkf_digest = (
-            "lkf:" + hashlib.sha256(json.dumps([sorted(local_kf.items()), sorted(local_kf_sargs), sorted(local_kf_slack.items()), sorted(local_kf_ra)]).encode("utf-8")).hexdigest()[:12]
+            "lkf:" + hashlib.sha256(json.dumps([sorted(local_kf.items()), sorted(local_kf_sargs), sorted(local_kf_slack.items()), sorted(local_kf_ra), sorted(local_kf_s16)]).encode("utf-8")).hexdigest()[:12]
             if local_kf
             else "off"
         )
@@ -4999,26 +5042,36 @@ def build_payload_dll(
             if pe_tmp.exists():
                 shutil.rmtree(pe_tmp)
             pe_tmp.mkdir(parents=True, exist_ok=True)
-            with ThreadPoolExecutor(max_workers=min(workers, max(1, len(ll_files)))) as pool:
-                post_res = list(
-                    pool.map(
-                        lambda ll: _process_native_ll(
-                            ll, pe_tmp, strip_fn_names=strip_fn_names,
-                            inline_ops=inline_ops, mem_init_spec=mem_init_spec,
-                            sp8_rvas=sp8_rvas, sp14_rvas=sp14_rvas, sp0_rvas=sp0_rvas,
-                            direct_targets=direct_targets,
-                            local_kf=local_kf, local_kf_sargs=local_kf_sargs,
-                            local_kf_slack=local_kf_slack,
-                            local_kf_ra=local_kf_ra,
-                            no_xmm_rvas=no_xmm_rvas,
-                            mem_bridge_rvas=mem_bridge_rvas, sp8_mem_rvas=sp8_mem_rvas,
-                            sp0_mem_rvas=sp0_mem_rvas, sp14_mem_rvas=sp14_mem_rvas,
-                            xmm_livein_writers=xmm_livein_writers,
-                            dvrt_imm_rvas=dvrt_imm_rvas,
-                        ),
-                        ll_files,
-                    )
-                )
+            strip_ctx = {
+                "dst_dir": pe_tmp,
+                "kw": {
+                    "strip_fn_names": strip_fn_names,
+                    "inline_ops": inline_ops,
+                    "mem_init_spec": mem_init_spec,
+                    "sp8_rvas": sp8_rvas,
+                    "sp14_rvas": sp14_rvas,
+                    "sp0_rvas": sp0_rvas,
+                    "direct_targets": direct_targets,
+                    "local_kf": local_kf,
+                    "local_kf_sargs": local_kf_sargs,
+                    "local_kf_slack": local_kf_slack,
+                    "local_kf_ra": local_kf_ra,
+                    "local_kf_s16": local_kf_s16,
+                    "no_xmm_rvas": no_xmm_rvas,
+                    "mem_bridge_rvas": mem_bridge_rvas,
+                    "sp8_mem_rvas": sp8_mem_rvas,
+                    "sp0_mem_rvas": sp0_mem_rvas,
+                    "sp14_mem_rvas": sp14_mem_rvas,
+                    "xmm_livein_writers": xmm_livein_writers,
+                    "dvrt_imm_rvas": dvrt_imm_rvas,
+                },
+            }
+            with ProcessPoolExecutor(
+                max_workers=min(workers, max(1, len(ll_files))),
+                initializer=_init_strip_worker,
+                initargs=(strip_ctx,),
+            ) as pool:
+                post_res = list(pool.map(_process_native_ll_worker, ll_files))
 
             man_ents: list[dict[str, object]] = []
             tl_tot = 0

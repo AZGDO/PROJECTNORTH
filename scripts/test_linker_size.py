@@ -1582,6 +1582,31 @@ class TestLinkerSize(unittest.TestCase):
         self.assertIn('call flex_lkf_enter_ra"', out)
         self.assertIn('alloca [144 x i8], align 16', out)  # 64 + 80
 
+    def test_inject_local_kframe_sargs16(self) -> None:
+        ir = (
+            "define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_s16$3333"
+            "(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n"
+            "entry_alloca:\n"
+            "  ret i64 0\n"
+            "}\n"
+            "define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_ra_s16$4444"
+            "(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n"
+            "entry_alloca:\n"
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out, cnt = fpl._inject_local_kframe(
+            ir,
+            {"f_s16": 64, "f_ra_s16": 64},
+            sargs_keys=set(),
+            reads_retaddr_keys={"f_ra_s16"},
+            sargs16_keys={"f_s16", "f_ra_s16"},
+        )
+        self.assertEqual(cnt, 2)
+        self.assertIn('call flex_lkf_enter_s16"', out)
+        self.assertIn('call flex_lkf_enter_ra_s16"', out)
+        self.assertEqual(out.count('alloca [208 x i8], align 16'), 2)  # 64 + 144
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
