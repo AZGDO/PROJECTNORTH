@@ -2957,6 +2957,7 @@ _WRAPPER_DEF_RE = re.compile(r"pub fn flex_nb_([0-9a-f]+)\([^)]*\).*?\n\}", re.D
 _WRAPPER_KFRAME_RE = re.compile(r"let kframe: \[u64; (\d+)\]")
 _WRAPPER_TARGET_RE = re.compile(r"\n    (f_[A-Za-z0-9_]+)\(mut mem,")
 _LOCAL_KF_RE = re.compile(r"^// LOCAL_KFRAME (f_[A-Za-z0-9_]+) (\d+)$", re.MULTILINE)
+_READS_RA_RE = re.compile(r"^// READS_RETADDR (f_[A-Za-z0-9_]+)$", re.MULTILINE)
 
 
 def _scan_local_kframe_targets(flex_native_dir: pathlib.Path) -> dict[str, int]:
@@ -2970,6 +2971,18 @@ def _scan_local_kframe_targets(flex_native_dir: pathlib.Path) -> dict[str, int]:
             kb = int(m.group(2))
             if kb > 0:
                 out[m.group(1)] = max(out.get(m.group(1), 0), kb)
+    return out
+
+
+def _scan_reads_retaddr_keys(flex_native_dir: pathlib.Path) -> set[str]:
+    """Return `f_<name>` keys carrying `// READS_RETADDR` markers in wrappers."""
+    out: set[str] = set()
+    for wp in sorted(flex_native_dir.glob("fear_native_wrappers*.blood")):
+        txt = wp.read_text(encoding="utf-8", errors="ignore")
+        if "// READS_RETADDR " not in txt:
+            continue
+        for m in _READS_RA_RE.finditer(txt):
+            out.add(m.group(1))
     return out
 
 
@@ -3410,13 +3423,14 @@ def _inject_local_kframe(
     local_kf: dict[str, int],
     sargs_keys: set[str] | None = None,
     home_slack: dict[str, int] | None = None,
+    reads_retaddr_keys: set[str] | None = None,
 ) -> tuple[str, int]:
     """Allocate a stack-local `kframe` inside `f_<name>` on entry for large-frame/SCC functions.
 
     When the target needs incoming `a4..a7` (or `sargs_keys is None`), calls zero-spill leaf
-    `flex_lkf_enter` (`rdi=&mem, r10=lkf, r11=new_sp_off`, preserving `rdi/rsi/rdx/rcx/r8/r11`
-    and all callee-saved regs) with +80 B top slack. Otherwise updates `mem.sp` inline with
-    zero call and exact conservative top slack (16, 32, or 48 B). Restores `mem.sp` before every `ret`.
+    `flex_lkf_enter` (`flex_lkf_enter_ra` when `[entry_sp+0]` return address is read) with +80 B
+    top slack. When only `[entry_sp+0]` is needed, calls `flex_lkf_enter_ra_nosargs` with compact
+    `max(home_slack, 16)` top slack. Otherwise updates `mem.sp` inline. Restores `mem.sp` on `ret`.
     """
     if not local_kf or "@blood$fear_out_fear_out.f_" not in text:
         return text, 0
@@ -3427,6 +3441,8 @@ def _inject_local_kframe(
             p46 = k[:46]
             local_kf_46[p46] = max(local_kf_46.get(p46, 0), v)
     sargs_46: set[str] = {k[:46] for k in sargs_keys if len(k) >= 46} if sargs_keys is not None else set()
+    ra_set: set[str] = reads_retaddr_keys or set()
+    ra_46: set[str] = {k[:46] for k in ra_set if len(k) >= 46}
     slack_46: dict[str, int] = {}
     if home_slack is not None:
         for k, v in home_slack.items():
@@ -3452,6 +3468,7 @@ def _inject_local_kframe(
             or sn in sargs_keys
             or (len(sn) == 46 and sn in sargs_46)
         )
+        need_ra = sn in ra_set or (len(sn) == 46 and sn in ra_46)
         # Ensure 16-byte multiple + exact top slack (80 B when copying a4..a7 at +40..+72,
         # 16/32/48 B otherwise based on proven `r_rsp` home-space usage).
         kb_al = ((kb + 15) // 16) * 16
@@ -3461,6 +3478,8 @@ def _inject_local_kframe(
             top_slack = 48
         else:
             top_slack = home_slack.get(sn, slack_46.get(sn, 48) if len(sn) == 46 else 48)
+        if need_ra and top_slack < 16:
+            top_slack = 16
         alloc_sz = kb_al + top_slack
         new_sp_off = kb_al + 8  # % 16 == 8 (Win64 ABI alignment at function entry)
         lines = body.splitlines(keepends=True)
@@ -3478,9 +3497,13 @@ def _inject_local_kframe(
         idx = cnt
         cnt += 1
         alloca_ln = f"  %__lkf_{idx} = alloca [{alloc_sz} x i8], align 16\n"
-        if need_sargs:
+        if need_sargs or need_ra:
+            helper = (
+                "flex_lkf_enter_ra" if (need_ra and need_sargs)
+                else ("flex_lkf_enter_ra_nosargs" if need_ra else "flex_lkf_enter")
+            )
             setup = (
-                f'  %__lkf_r_{idx} = call {{ i64, ptr }} asm sideeffect "call flex_lkf_enter", '
+                f'  %__lkf_r_{idx} = call {{ i64, ptr }} asm sideeffect "call {helper}", '
                 f'"={{rax}},={{r10}},{{rdi}},1,{{r11}},~{{r9}},~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"'
                 f"(ptr %arg_0, ptr %__lkf_{idx}, i64 {new_sp_off})\n"
                 f"  %__lkf_orig_{idx} = extractvalue {{ i64, ptr }} %__lkf_r_{idx}, 0\n"
@@ -4142,7 +4165,7 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
                         if t in g2off:
                             pinned_field[g2off[t]].add(name)
             if p0 in ln:
-                if 'asm sideeffect "call flex_lkf_enter"' in ln or 'asm sideeffect "call flex_lxmm_enter"' in ln:
+                if 'asm sideeffect "call flex_lkf_enter' in ln or 'asm sideeffect "call flex_lxmm_enter"' in ln:
                     continue
                 cm = call_re.match(ln)
                 if cm:
@@ -4453,6 +4476,7 @@ def _process_native_ll(
     local_kf: dict[str, int] | None = None,
     local_kf_sargs: set[str] | None = None,
     local_kf_slack: dict[str, int] | None = None,
+    local_kf_ra: set[str] | None = None,
     no_xmm_rvas: set[int] | None = None,
     mem_bridge_rvas: frozenset[int] = frozenset(),
     sp8_mem_rvas: frozenset[int] = frozenset(),
@@ -4549,7 +4573,7 @@ def _process_native_ll(
         if use_lazy_xmm:
             stripped, _ = _inject_local_xmm_buf(stripped, xmm_livein_writers)
         if local_kf:
-            stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack)
+            stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack, local_kf_ra)
     stripped, _ = _mark_invariant_image_base(stripped)
     stripped, _, _ = _annotate_disjoint_tbaa(stripped)
     out_bytes = stripped.encode("utf-8")
@@ -4857,6 +4881,9 @@ def build_payload_dll(
         )
         local_kf = _scan_local_kframe_targets(flex_native_dir)
         local_kf_sargs = _scan_local_kframe_sargs(flex_native_dir)
+        local_kf_ra = _scan_reads_retaddr_keys(flex_native_dir)
+        if local_kf_ra:
+            print(f"[flex-pe-link] reads_retaddr_keys={len(local_kf_ra)} (flex_lkf_enter_ra enabled)")
         dvrt_imm_rvas: frozenset[int] = frozenset()
         if base_ntoskrnl is not None and base_ntoskrnl.is_file():
             _nt_raw = base_ntoskrnl.read_bytes()
@@ -4883,7 +4910,7 @@ def build_payload_dll(
         xmm_livein_writers = _scan_xmm_livein_writers(flex_native_dir)
         print(f"[flex-pe-link] xmm_livein_writers={len(xmm_livein_writers)} (rest use scalar mem2reg slots)")
         lkf_digest = (
-            "lkf:" + hashlib.sha256(json.dumps([sorted(local_kf.items()), sorted(local_kf_sargs), sorted(local_kf_slack.items())]).encode("utf-8")).hexdigest()[:12]
+            "lkf:" + hashlib.sha256(json.dumps([sorted(local_kf.items()), sorted(local_kf_sargs), sorted(local_kf_slack.items()), sorted(local_kf_ra)]).encode("utf-8")).hexdigest()[:12]
             if local_kf
             else "off"
         )
@@ -4982,6 +5009,7 @@ def build_payload_dll(
                             direct_targets=direct_targets,
                             local_kf=local_kf, local_kf_sargs=local_kf_sargs,
                             local_kf_slack=local_kf_slack,
+                            local_kf_ra=local_kf_ra,
                             no_xmm_rvas=no_xmm_rvas,
                             mem_bridge_rvas=mem_bridge_rvas, sp8_mem_rvas=sp8_mem_rvas,
                             sp0_mem_rvas=sp0_mem_rvas, sp14_mem_rvas=sp14_mem_rvas,

@@ -833,6 +833,40 @@ flex_lkf_enter:
 1:
     ret
 
+/* Same ABI as flex_lkf_enter, additionally preserving return-address slot [orig_sp+0]
+ * for `reads_retaddr` functions (e.g. IofCallDriver, IoAllocateIrp, KeReleaseInStackQueuedSpinLock).
+ */
+.global flex_lkf_enter_ra
+.def flex_lkf_enter_ra; .scl 2; .type 32; .endef
+flex_lkf_enter_ra:
+    movq    (%rdi), %rax
+    addq    %r11, %r10
+    movq    %r10, (%rdi)
+    testq   %rax, %rax
+    je      1f
+    movq    0(%rax), %r9;  movq %r9, 0(%r10)
+    movq    40(%rax), %r9; movq %r9, 40(%r10)
+    movq    48(%rax), %r9; movq %r9, 48(%r10)
+    movq    56(%rax), %r9; movq %r9, 56(%r10)
+    movq    64(%rax), %r9; movq %r9, 64(%r10)
+1:
+    ret
+
+/* Return-address-only variant when the callee does not read incoming stack args a4..a7,
+ * keeping top_slack compact (16 B instead of 80 B).
+ */
+.global flex_lkf_enter_ra_nosargs
+.def flex_lkf_enter_ra_nosargs; .scl 2; .type 32; .endef
+flex_lkf_enter_ra_nosargs:
+    movq    (%rdi), %rax
+    addq    %r11, %r10
+    movq    %r10, (%rdi)
+    testq   %rax, %rax
+    je      1f
+    movq    0(%rax), %r9;  movq %r9, 0(%r10)
+1:
+    ret
+
 /* Zero-frame hardware atomic bit-test-and-{set,reset,complement} leaves.
  * MS-x64 entry: ecx=op (0=bts, 1=btr, 2=btc), rdx=addr, r8=signed bit offset.
  * Avoids C's floor-div + lock cmpxchg retry loop and LLVM 19 iroutliner's

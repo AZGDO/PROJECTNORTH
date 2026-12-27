@@ -1556,6 +1556,32 @@ class TestLinkerSize(unittest.TestCase):
         self.assertIn("f_sub_140ba7ae4", lkf)
         self.assertIn("f_sub_140c45124", lkf)
 
+    def test_inject_local_kframe_reads_retaddr(self) -> None:
+        ir = (
+            "define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_IofCallDriver$1111"
+            "(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n"
+            "entry_alloca:\n"
+            "  ret i64 0\n"
+            "}\n"
+            "define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_ra_sargs$2222"
+            "(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n"
+            "entry_alloca:\n"
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out, cnt = fpl._inject_local_kframe(
+            ir,
+            {"f_IofCallDriver": 64, "f_ra_sargs": 64},
+            sargs_keys={"f_ra_sargs"},
+            home_slack={"f_IofCallDriver": 16},
+            reads_retaddr_keys={"f_IofCallDriver", "f_ra_sargs"},
+        )
+        self.assertEqual(cnt, 2)
+        self.assertIn('call flex_lkf_enter_ra_nosargs', out)
+        self.assertIn('alloca [80 x i8], align 16', out)  # 64 + 16
+        self.assertIn('call flex_lkf_enter_ra"', out)
+        self.assertIn('alloca [144 x i8], align 16', out)  # 64 + 80
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
