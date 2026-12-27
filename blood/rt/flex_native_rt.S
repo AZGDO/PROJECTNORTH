@@ -34,3 +34,793 @@ __chkstk:
     popq    %r10
     popq    %rcx
     ret
+
+/* Compact MS-x64 bridge forwarding a0..a7 (`sp8`) with ZERO callee-saved pushes:
+ * allocates 0x48 (72) bytes instead of 408 bytes (-336 B per call vs `sp28`).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=sp.
+ * Only used for bridge targets proven free of `stack_args>8` (`a8+`).
+ */
+.global flex_native_call_x64_sp8
+.def flex_native_call_x64_sp8; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp8
+flex_native_call_x64_sp8:
+    cmpq    $0x1000, %rcx
+    jb      2f
+    subq    $0x48, %rsp
+    .seh_stackalloc 0x48
+    .seh_endprologue
+    movq    %rcx, %rax          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0x70(%rsp), %r9     /* a3 (0x28 + 0x48) */
+    movq    0x78(%rsp), %r10    /* sp (0x30 + 0x48) */
+    testq   %r10, %r10
+    je      1f
+    movq    %rax, 0x00(%rsp)
+    movl    %r10d, %eax
+    andl    $0xfff, %eax
+    cmpl    $0xfb8, %eax
+    jb      4f
+    movq    %gs:0x188, %rax
+    testq   %rax, %rax
+    je      4f
+    cmpq    0x30(%rax), %r10
+    jb      4f
+    movq    0x38(%rax), %rax
+    cmpq    %rax, %r10
+    jb      8f
+    jmp     4f
+8:
+    movq    %rcx, 0x08(%rsp)
+    movq    %rdx, 0x10(%rsp)
+    leaq    0x28(%r10), %r10
+    leaq    0x20(%rsp), %rcx
+    leaq    0x40(%rsp), %r11
+5:
+    xorl    %edx, %edx
+    cmpq    %rax, %r10
+    jae     6f
+    movq    (%r10), %rdx
+6:
+    movq    %rdx, (%rcx)
+    addq    $8, %r10
+    addq    $8, %rcx
+    cmpq    %r11, %rcx
+    jb      5b
+    movq    0x00(%rsp), %rax
+    movq    0x08(%rsp), %rcx
+    movq    0x10(%rsp), %rdx
+    callq   *%rax
+    addq    $0x48, %rsp
+    ret
+4:
+    movq    0x00(%rsp), %rax
+    movq    0x28(%r10), %r11    /* a4 */
+    movq    %r11, 0x20(%rsp)
+    movq    0x30(%r10), %r11    /* a5 */
+    movq    %r11, 0x28(%rsp)
+    movq    0x38(%r10), %r11    /* a6 */
+    movq    %r11, 0x30(%rsp)
+    movq    0x40(%r10), %r11    /* a7 */
+    movq    %r11, 0x38(%rsp)
+    callq   *%rax
+    addq    $0x48, %rsp
+    ret
+1:
+    xorl    %r11d, %r11d
+    movq    %r11, 0x20(%rsp)
+    movq    %r11, 0x28(%rsp)
+    movq    %r11, 0x30(%rsp)
+    movq    %r11, 0x38(%rsp)
+    callq   *%rax
+    addq    $0x48, %rsp
+    ret
+2:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Zero-push MS-x64 bridge forwarding full a0..a31 (28 stack args [sp+0x28..0x100]).
+ * Covers every safe-caller -> bridge call in Win11 26H2 ntoskrnl.exe including
+ * `0xc4ea54 -> 0xc4f180` (29 args, `a28` at `[sp+0xe8]`) with 3 slots of headroom.
+ * Allocates 0x108 (264) bytes instead of C's 8-push + 0x158 (408 B).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=sp.
+ * (Entry rsp%16==8 -> sub 0x108 -> rsp%16==0 -> call pushes retaddr -> callee sees rsp%16==8.)
+ */
+.global flex_native_call_x64_sp28
+.def flex_native_call_x64_sp28; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp28
+flex_native_call_x64_sp28:
+    cmpq    $0x1000, %rcx
+    jb      3f
+    subq    $0x108, %rsp
+    .seh_stackalloc 0x108
+    .seh_endprologue
+    movq    %rcx, %rax          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0x130(%rsp), %r9    /* a3 (0x28 + 0x108) */
+    movq    0x138(%rsp), %r10   /* sp (0x30 + 0x108) */
+    testq   %r10, %r10
+    je      1f
+    /* Fast path: same 4 KiB page for [r10, r10+0x108) -> unconditional unrolled copy. */
+    movq    %rax, 0x00(%rsp)
+    movl    %r10d, %eax
+    andl    $0xfff, %eax
+    cmpl    $0xef8, %eax
+    jb      4f
+    movq    %gs:0x188, %rax     /* KPCR.CurrentThread (KTHREAD) */
+    testq   %rax, %rax
+    je      4f
+    cmpq    0x30(%rax), %r10    /* r10 < KTHREAD.StackLimit? (DPC/ISR/boot stack) */
+    jb      4f
+    movq    0x38(%rax), %rax    /* KTHREAD.StackBase */
+    cmpq    %rax, %r10          /* r10 >= StackBase? (non-thread stack) */
+    jb      8f
+    jmp     4f
+8:
+    /* Guarded copy: never read at or above StackBase (prevents 0x0a on shallow kernel stacks). */
+    movq    %rcx, 0x08(%rsp)
+    movq    %rdx, 0x10(%rsp)
+    leaq    0x28(%r10), %r10
+    leaq    0x20(%rsp), %rcx
+    leaq    0x100(%rsp), %r11
+5:
+    xorl    %edx, %edx
+    cmpq    %rax, %r10
+    jae     6f
+    movq    (%r10), %rdx
+6:
+    movq    %rdx, (%rcx)
+    addq    $8, %r10
+    addq    $8, %rcx
+    cmpq    %r11, %rcx
+    jb      5b
+    movq    0x00(%rsp), %rax
+    movq    0x08(%rsp), %rcx
+    movq    0x10(%rsp), %rdx
+    callq   *%rax
+    addq    $0x108, %rsp
+    ret
+4:
+    movq    0x00(%rsp), %rax
+    /* Copy 28 stack args [sp+0x28..0x100] -> [rsp+0x20..0xf8] without touching callee-saved regs. */
+    movq    0x28(%r10), %r11; movq %r11, 0x20(%rsp)
+    movq    0x30(%r10), %r11; movq %r11, 0x28(%rsp)
+    movq    0x38(%r10), %r11; movq %r11, 0x30(%rsp)
+    movq    0x40(%r10), %r11; movq %r11, 0x38(%rsp)
+    movq    0x48(%r10), %r11; movq %r11, 0x40(%rsp)
+    movq    0x50(%r10), %r11; movq %r11, 0x48(%rsp)
+    movq    0x58(%r10), %r11; movq %r11, 0x50(%rsp)
+    movq    0x60(%r10), %r11; movq %r11, 0x58(%rsp)
+    movq    0x68(%r10), %r11; movq %r11, 0x60(%rsp)
+    movq    0x70(%r10), %r11; movq %r11, 0x68(%rsp)
+    movq    0x78(%r10), %r11; movq %r11, 0x70(%rsp)
+    movq    0x80(%r10), %r11; movq %r11, 0x78(%rsp)
+    movq    0x88(%r10), %r11; movq %r11, 0x80(%rsp)
+    movq    0x90(%r10), %r11; movq %r11, 0x88(%rsp)
+    movq    0x98(%r10), %r11; movq %r11, 0x90(%rsp)
+    movq    0xa0(%r10), %r11; movq %r11, 0x98(%rsp)
+    movq    0xa8(%r10), %r11; movq %r11, 0xa0(%rsp)
+    movq    0xb0(%r10), %r11; movq %r11, 0xa8(%rsp)
+    movq    0xb8(%r10), %r11; movq %r11, 0xb0(%rsp)
+    movq    0xc0(%r10), %r11; movq %r11, 0xb8(%rsp)
+    movq    0xc8(%r10), %r11; movq %r11, 0xc0(%rsp)
+    movq    0xd0(%r10), %r11; movq %r11, 0xc8(%rsp)
+    movq    0xd8(%r10), %r11; movq %r11, 0xd0(%rsp)
+    movq    0xe0(%r10), %r11; movq %r11, 0xd8(%rsp)
+    movq    0xe8(%r10), %r11; movq %r11, 0xe0(%rsp)
+    movq    0xf0(%r10), %r11; movq %r11, 0xe8(%rsp)
+    movq    0xf8(%r10), %r11; movq %r11, 0xf0(%rsp)
+    movq    0x100(%r10), %r11; movq %r11, 0xf8(%rsp)
+    callq   *%rax
+    addq    $0x108, %rsp
+    ret
+1:
+    xorl    %r11d, %r11d
+    movq    %r11, 0x20(%rsp); movq %r11, 0x28(%rsp)
+    movq    %r11, 0x30(%rsp); movq %r11, 0x38(%rsp)
+    movq    %r11, 0x40(%rsp); movq %r11, 0x48(%rsp)
+    movq    %r11, 0x50(%rsp); movq %r11, 0x58(%rsp)
+    movq    %r11, 0x60(%rsp); movq %r11, 0x68(%rsp)
+    movq    %r11, 0x70(%rsp); movq %r11, 0x78(%rsp)
+    movq    %r11, 0x80(%rsp); movq %r11, 0x88(%rsp)
+    movq    %r11, 0x90(%rsp); movq %r11, 0x98(%rsp)
+    movq    %r11, 0xa0(%rsp); movq %r11, 0xa8(%rsp)
+    movq    %r11, 0xb0(%rsp); movq %r11, 0xb8(%rsp)
+    movq    %r11, 0xc0(%rsp); movq %r11, 0xc8(%rsp)
+    movq    %r11, 0xd0(%rsp); movq %r11, 0xd8(%rsp)
+    movq    %r11, 0xe0(%rsp); movq %r11, 0xe8(%rsp)
+    movq    %r11, 0xf0(%rsp); movq %r11, 0xf8(%rsp)
+    callq   *%rax
+    addq    $0x108, %rsp
+    ret
+3:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Compact zero-push MS-x64 bridge forwarding a0..a13 (`sp14`, 10 stack args [sp+0x28..0x70]):
+ * allocates 0x78 (120) bytes instead of 264 bytes (-144 B per call vs `sp`).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=sp.
+ * Covers all `Zw*` NT syscall stubs (max 11 args in Win11 26H2).
+ */
+.global flex_native_call_x64_sp14
+.def flex_native_call_x64_sp14; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp14
+flex_native_call_x64_sp14:
+    cmpq    $0x1000, %rcx
+    jb      2f
+    subq    $0x78, %rsp
+    .seh_stackalloc 0x78
+    .seh_endprologue
+    movq    %rcx, %rax          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0xa0(%rsp), %r9     /* a3 (0x28 + 0x78) */
+    movq    0xa8(%rsp), %r10    /* sp (0x30 + 0x78) */
+    testq   %r10, %r10
+    je      1f
+    movq    %rax, 0x00(%rsp)
+    movl    %r10d, %eax
+    andl    $0xfff, %eax
+    cmpl    $0xf88, %eax
+    jb      4f
+    movq    %gs:0x188, %rax
+    testq   %rax, %rax
+    je      4f
+    cmpq    0x30(%rax), %r10
+    jb      4f
+    movq    0x38(%rax), %rax
+    cmpq    %rax, %r10
+    jb      8f
+    jmp     4f
+8:
+    movq    %rcx, 0x08(%rsp)
+    movq    %rdx, 0x10(%rsp)
+    leaq    0x28(%r10), %r10
+    leaq    0x20(%rsp), %rcx
+    leaq    0x70(%rsp), %r11
+5:
+    xorl    %edx, %edx
+    cmpq    %rax, %r10
+    jae     6f
+    movq    (%r10), %rdx
+6:
+    movq    %rdx, (%rcx)
+    addq    $8, %r10
+    addq    $8, %rcx
+    cmpq    %r11, %rcx
+    jb      5b
+    movq    0x00(%rsp), %rax
+    movq    0x08(%rsp), %rcx
+    movq    0x10(%rsp), %rdx
+    callq   *%rax
+    addq    $0x78, %rsp
+    ret
+4:
+    movq    0x00(%rsp), %rax
+    movq    0x28(%r10), %r11; movq %r11, 0x20(%rsp)
+    movq    0x30(%r10), %r11; movq %r11, 0x28(%rsp)
+    movq    0x38(%r10), %r11; movq %r11, 0x30(%rsp)
+    movq    0x40(%r10), %r11; movq %r11, 0x38(%rsp)
+    movq    0x48(%r10), %r11; movq %r11, 0x40(%rsp)
+    movq    0x50(%r10), %r11; movq %r11, 0x48(%rsp)
+    movq    0x58(%r10), %r11; movq %r11, 0x50(%rsp)
+    movq    0x60(%r10), %r11; movq %r11, 0x58(%rsp)
+    movq    0x68(%r10), %r11; movq %r11, 0x60(%rsp)
+    movq    0x70(%r10), %r11; movq %r11, 0x68(%rsp)
+    callq   *%rax
+    addq    $0x78, %rsp
+    ret
+1:
+    xorl    %r11d, %r11d
+    movq    %r11, 0x20(%rsp); movq %r11, 0x28(%rsp)
+    movq    %r11, 0x30(%rsp); movq %r11, 0x38(%rsp)
+    movq    %r11, 0x40(%rsp); movq %r11, 0x48(%rsp)
+    movq    %r11, 0x50(%rsp); movq %r11, 0x58(%rsp)
+    movq    %r11, 0x60(%rsp); movq %r11, 0x68(%rsp)
+    callq   *%rax
+    addq    $0x78, %rsp
+    ret
+2:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Compact full-context MS-x64 bridge forwarding a0..a7 + mem.rax + mem.xmm0 (`sp8_mem`):
+ * allocates 0x58 (88) bytes instead of 280 bytes (-192 B per call vs `sp_mem`).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=&mem.
+ */
+.global flex_native_call_x64_sp8_mem
+.def flex_native_call_x64_sp8_mem; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp8_mem
+flex_native_call_x64_sp8_mem:
+    cmpq    $0x1000, %rcx
+    jb      3f
+    subq    $0x58, %rsp
+    .seh_stackalloc 0x58
+    .seh_endprologue
+    movq    %rcx, %r11          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0x80(%rsp), %r9     /* a3 (0x28 + 0x58) */
+    movq    0x88(%rsp), %r10    /* &mem (0x30 + 0x58) */
+    movq    %r10, 0x40(%rsp)    /* save &mem across native call */
+    movq    0x00(%r10), %r10    /* mem.sp */
+    testq   %r10, %r10
+    je      1f
+    movl    %r10d, %eax
+    andl    $0xfff, %eax
+    cmpl    $0xfb8, %eax
+    jb      4f
+    movq    %gs:0x188, %rax
+    testq   %rax, %rax
+    je      4f
+    cmpq    0x30(%rax), %r10
+    jb      4f
+    movq    0x38(%rax), %rax
+    cmpq    %rax, %r10
+    jb      8f
+    jmp     4f
+8:
+    movq    %rcx, 0x00(%rsp)
+    movq    %rdx, 0x08(%rsp)
+    movq    %r11, 0x10(%rsp)
+    leaq    0x28(%r10), %r10
+    leaq    0x20(%rsp), %rcx
+    leaq    0x40(%rsp), %r11
+5:
+    xorl    %edx, %edx
+    cmpq    %rax, %r10
+    jae     6f
+    movq    (%r10), %rdx
+6:
+    movq    %rdx, (%rcx)
+    addq    $8, %r10
+    addq    $8, %rcx
+    cmpq    %r11, %rcx
+    jb      5b
+    movq    0x00(%rsp), %rcx
+    movq    0x08(%rsp), %rdx
+    movq    0x10(%rsp), %r11
+    jmp     2f
+4:
+    movq    0x28(%r10), %rax; movq %rax, 0x20(%rsp)
+    movq    0x30(%r10), %rax; movq %rax, 0x28(%rsp)
+    movq    0x38(%r10), %rax; movq %rax, 0x30(%rsp)
+    movq    0x40(%r10), %rax; movq %rax, 0x38(%rsp)
+    jmp     2f
+1:
+    xorl    %eax, %eax
+    movq    %rax, 0x20(%rsp); movq %rax, 0x28(%rsp)
+    movq    %rax, 0x30(%rsp); movq %rax, 0x38(%rsp)
+2:
+    movq    0x40(%rsp), %r10    /* reload &mem */
+    movq    0x30(%r10), %xmm0   /* mem.xmm0 (lo) */
+    movhps  0x08(%r10), %xmm0   /* mem.xmm0_hi (hi) */
+    movq    0x10(%r10), %rax    /* mem.rax */
+    callq   *%r11
+    movq    0x40(%rsp), %r10    /* reload &mem */
+    movq    %rdx, 0x18(%r10)    /* write back mem.rdx */
+    movq    %xmm0, 0x30(%r10)   /* write back mem.xmm0 (lo) */
+    movhps  %xmm0, 0x08(%r10)   /* write back mem.xmm0_hi (hi) */
+    addq    $0x58, %rsp
+    ret
+3:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Full-context MS-x64 bridge forwarding a0..a31, mem.rax, mem.xmm0 (128-bit),
+ * and writing back mem.rdx / mem.xmm0 / mem.xmm0_hi on return.
+ * Required for `safe=0` bridges with `NF_PASS_ENTRY_RAX` / `NF_PRESERVE_RAX` /
+ * XMM ABI (e.g. `0x6c3b80` ERMS memset fast path taking `rax=dst` & `xmm0=fill`).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=&mem.
+ * `Mem` layout (v15/v16): 0x00=sp, 0x08=xmm0_hi, 0x10=rax, 0x18=rdx, 0x30=xmm0.
+ */
+.global flex_native_call_x64_sp_mem28
+.def flex_native_call_x64_sp_mem28; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp_mem28
+flex_native_call_x64_sp_mem28:
+    cmpq    $0x1000, %rcx
+    jb      3f
+    subq    $0x118, %rsp
+    .seh_stackalloc 0x118
+    .seh_endprologue
+    movq    %rcx, %r11          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0x140(%rsp), %r9    /* a3 (0x28 + 0x118) */
+    movq    0x148(%rsp), %r10   /* &mem (0x30 + 0x118) */
+    movq    %r10, 0x100(%rsp)   /* save &mem across native call */
+    movq    0x00(%r10), %r10    /* mem.sp */
+    testq   %r10, %r10
+    je      1f
+    movl    %r10d, %eax
+    andl    $0xfff, %eax
+    cmpl    $0xef8, %eax
+    jb      4f
+    movq    %gs:0x188, %rax
+    testq   %rax, %rax
+    je      4f
+    cmpq    0x30(%rax), %r10
+    jb      4f
+    movq    0x38(%rax), %rax
+    cmpq    %rax, %r10
+    jb      8f
+    jmp     4f
+8:
+    movq    %rcx, 0x00(%rsp)
+    movq    %rdx, 0x08(%rsp)
+    movq    %r11, 0x10(%rsp)
+    leaq    0x28(%r10), %r10
+    leaq    0x20(%rsp), %rcx
+    leaq    0x100(%rsp), %r11
+5:
+    xorl    %edx, %edx
+    cmpq    %rax, %r10
+    jae     6f
+    movq    (%r10), %rdx
+6:
+    movq    %rdx, (%rcx)
+    addq    $8, %r10
+    addq    $8, %rcx
+    cmpq    %r11, %rcx
+    jb      5b
+    movq    0x00(%rsp), %rcx
+    movq    0x08(%rsp), %rdx
+    movq    0x10(%rsp), %r11
+    jmp     2f
+4:
+    movq    0x28(%r10), %rax; movq %rax, 0x20(%rsp)
+    movq    0x30(%r10), %rax; movq %rax, 0x28(%rsp)
+    movq    0x38(%r10), %rax; movq %rax, 0x30(%rsp)
+    movq    0x40(%r10), %rax; movq %rax, 0x38(%rsp)
+    movq    0x48(%r10), %rax; movq %rax, 0x40(%rsp)
+    movq    0x50(%r10), %rax; movq %rax, 0x48(%rsp)
+    movq    0x58(%r10), %rax; movq %rax, 0x50(%rsp)
+    movq    0x60(%r10), %rax; movq %rax, 0x58(%rsp)
+    movq    0x68(%r10), %rax; movq %rax, 0x60(%rsp)
+    movq    0x70(%r10), %rax; movq %rax, 0x68(%rsp)
+    movq    0x78(%r10), %rax; movq %rax, 0x70(%rsp)
+    movq    0x80(%r10), %rax; movq %rax, 0x78(%rsp)
+    movq    0x88(%r10), %rax; movq %rax, 0x80(%rsp)
+    movq    0x90(%r10), %rax; movq %rax, 0x88(%rsp)
+    movq    0x98(%r10), %rax; movq %rax, 0x90(%rsp)
+    movq    0xa0(%r10), %rax; movq %rax, 0x98(%rsp)
+    movq    0xa8(%r10), %rax; movq %rax, 0xa0(%rsp)
+    movq    0xb0(%r10), %rax; movq %rax, 0xa8(%rsp)
+    movq    0xb8(%r10), %rax; movq %rax, 0xb0(%rsp)
+    movq    0xc0(%r10), %rax; movq %rax, 0xb8(%rsp)
+    movq    0xc8(%r10), %rax; movq %rax, 0xc0(%rsp)
+    movq    0xd0(%r10), %rax; movq %rax, 0xc8(%rsp)
+    movq    0xd8(%r10), %rax; movq %rax, 0xd0(%rsp)
+    movq    0xe0(%r10), %rax; movq %rax, 0xd8(%rsp)
+    movq    0xe8(%r10), %rax; movq %rax, 0xe0(%rsp)
+    movq    0xf0(%r10), %rax; movq %rax, 0xe8(%rsp)
+    movq    0xf8(%r10), %rax; movq %rax, 0xf0(%rsp)
+    movq    0x100(%r10), %rax; movq %rax, 0xf8(%rsp)
+    jmp     2f
+1:
+    xorl    %eax, %eax
+    movq    %rax, 0x20(%rsp); movq %rax, 0x28(%rsp)
+    movq    %rax, 0x30(%rsp); movq %rax, 0x38(%rsp)
+    movq    %rax, 0x40(%rsp); movq %rax, 0x48(%rsp)
+    movq    %rax, 0x50(%rsp); movq %rax, 0x58(%rsp)
+    movq    %rax, 0x60(%rsp); movq %rax, 0x68(%rsp)
+    movq    %rax, 0x70(%rsp); movq %rax, 0x78(%rsp)
+    movq    %rax, 0x80(%rsp); movq %rax, 0x88(%rsp)
+    movq    %rax, 0x90(%rsp); movq %rax, 0x98(%rsp)
+    movq    %rax, 0xa0(%rsp); movq %rax, 0xa8(%rsp)
+    movq    %rax, 0xb0(%rsp); movq %rax, 0xb8(%rsp)
+    movq    %rax, 0xc0(%rsp); movq %rax, 0xc8(%rsp)
+    movq    %rax, 0xd0(%rsp); movq %rax, 0xd8(%rsp)
+    movq    %rax, 0xe0(%rsp); movq %rax, 0xe8(%rsp)
+    movq    %rax, 0xf0(%rsp); movq %rax, 0xf8(%rsp)
+2:
+    movq    0x100(%rsp), %r10   /* reload &mem */
+    movq    0x30(%r10), %xmm0   /* mem.xmm0 (lo) */
+    movhps  0x08(%r10), %xmm0   /* mem.xmm0_hi (hi) */
+    movq    0x10(%r10), %rax    /* mem.rax */
+    callq   *%r11
+    movq    0x100(%rsp), %r10   /* reload &mem */
+    movq    %rdx, 0x18(%r10)    /* write back mem.rdx */
+    movq    %xmm0, 0x30(%r10)   /* write back mem.xmm0 (lo) */
+    movhps  %xmm0, 0x08(%r10)   /* write back mem.xmm0_hi (hi) */
+    addq    $0x118, %rsp
+    ret
+3:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Ultra-compact zero-push MS-x64 bridge for `<= 4`-arg targets (`sp0`, zero stack-arg copy):
+ * allocates 0x28 (40) bytes instead of 72 B (`sp8`) or 264 B (`sp`).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=sp (ignored).
+ */
+.global flex_native_call_x64_sp0
+.def flex_native_call_x64_sp0; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp0
+flex_native_call_x64_sp0:
+    cmpq    $0x1000, %rcx
+    jb      2f
+    subq    $0x28, %rsp
+    .seh_stackalloc 0x28
+    .seh_endprologue
+    movq    %rcx, %rax          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0x50(%rsp), %r9     /* a3 (0x28 + 0x28) */
+    callq   *%rax
+    addq    $0x28, %rsp
+    ret
+2:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Ultra-compact full-context MS-x64 bridge for `<= 4`-arg `rax`/`xmm0` targets (`sp0_mem`):
+ * allocates 0x38 (56) bytes instead of 88 B (`sp8_mem`) or 280 B (`sp_mem`).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=&mem.
+ */
+.global flex_native_call_x64_sp0_mem
+.def flex_native_call_x64_sp0_mem; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp0_mem
+flex_native_call_x64_sp0_mem:
+    cmpq    $0x1000, %rcx
+    jb      3f
+    subq    $0x38, %rsp
+    .seh_stackalloc 0x38
+    .seh_endprologue
+    movq    %rcx, %r11          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0x60(%rsp), %r9     /* a3 (0x28 + 0x38) */
+    movq    0x68(%rsp), %r10    /* &mem (0x30 + 0x38) */
+    movq    %r10, 0x28(%rsp)    /* save &mem above callee shadow space [rsp+0x00..0x20) */
+    movq    0x30(%r10), %xmm0
+    movhps  0x08(%r10), %xmm0
+    movq    0x10(%r10), %rax
+    callq   *%r11
+    movq    0x28(%rsp), %r10
+    movq    %rdx, 0x18(%r10)
+    movq    %xmm0, 0x30(%r10)
+    movhps  %xmm0, 0x08(%r10)
+    addq    $0x38, %rsp
+    ret
+3:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Compact full-context MS-x64 bridge forwarding a0..a13 + mem.rax + mem.xmm0 (`sp14_mem`):
+ * allocates 0x88 (136) bytes instead of 280 bytes (`sp_mem`).
+ * Entry: rcx=target_va, rdx=a0, r8=a1, r9=a2, [rsp+0x28]=a3, [rsp+0x30]=&mem.
+ */
+.global flex_native_call_x64_sp14_mem
+.def flex_native_call_x64_sp14_mem; .scl 2; .type 32; .endef
+.seh_proc flex_native_call_x64_sp14_mem
+flex_native_call_x64_sp14_mem:
+    cmpq    $0x1000, %rcx
+    jb      3f
+    subq    $0x88, %rsp
+    .seh_stackalloc 0x88
+    .seh_endprologue
+    movq    %rcx, %r11          /* target_va */
+    movq    %rdx, %rcx          /* a0 */
+    movq    %r8, %rdx           /* a1 */
+    movq    %r9, %r8            /* a2 */
+    movq    0xb0(%rsp), %r9     /* a3 (0x28 + 0x88) */
+    movq    0xb8(%rsp), %r10    /* &mem (0x30 + 0x88) */
+    movq    %r10, 0x70(%rsp)    /* save &mem across native call */
+    movq    0x00(%r10), %r10    /* mem.sp */
+    testq   %r10, %r10
+    je      1f
+    movl    %r10d, %eax
+    andl    $0xfff, %eax
+    cmpl    $0xf88, %eax
+    jb      4f
+    movq    %gs:0x188, %rax
+    testq   %rax, %rax
+    je      4f
+    cmpq    0x30(%rax), %r10
+    jb      4f
+    movq    0x38(%rax), %rax
+    cmpq    %rax, %r10
+    jb      8f
+    jmp     4f
+8:
+    movq    %rcx, 0x00(%rsp)
+    movq    %rdx, 0x08(%rsp)
+    movq    %r11, 0x10(%rsp)
+    leaq    0x28(%r10), %r10
+    leaq    0x20(%rsp), %rcx
+    leaq    0x70(%rsp), %r11
+5:
+    xorl    %edx, %edx
+    cmpq    %rax, %r10
+    jae     6f
+    movq    (%r10), %rdx
+6:
+    movq    %rdx, (%rcx)
+    addq    $8, %r10
+    addq    $8, %rcx
+    cmpq    %r11, %rcx
+    jb      5b
+    movq    0x00(%rsp), %rcx
+    movq    0x08(%rsp), %rdx
+    movq    0x10(%rsp), %r11
+    jmp     2f
+4:
+    movq    0x28(%r10), %rax; movq %rax, 0x20(%rsp)
+    movq    0x30(%r10), %rax; movq %rax, 0x28(%rsp)
+    movq    0x38(%r10), %rax; movq %rax, 0x30(%rsp)
+    movq    0x40(%r10), %rax; movq %rax, 0x38(%rsp)
+    movq    0x48(%r10), %rax; movq %rax, 0x40(%rsp)
+    movq    0x50(%r10), %rax; movq %rax, 0x48(%rsp)
+    movq    0x58(%r10), %rax; movq %rax, 0x50(%rsp)
+    movq    0x60(%r10), %rax; movq %rax, 0x58(%rsp)
+    movq    0x68(%r10), %rax; movq %rax, 0x60(%rsp)
+    movq    0x70(%r10), %rax; movq %rax, 0x68(%rsp)
+    jmp     2f
+1:
+    xorl    %eax, %eax
+    movq    %rax, 0x20(%rsp); movq %rax, 0x28(%rsp)
+    movq    %rax, 0x30(%rsp); movq %rax, 0x38(%rsp)
+    movq    %rax, 0x40(%rsp); movq %rax, 0x48(%rsp)
+    movq    %rax, 0x50(%rsp); movq %rax, 0x58(%rsp)
+    movq    %rax, 0x60(%rsp); movq %rax, 0x68(%rsp)
+2:
+    movq    0x70(%rsp), %r10
+    movq    0x30(%r10), %xmm0
+    movhps  0x08(%r10), %xmm0
+    movq    0x10(%r10), %rax
+    callq   *%r11
+    movq    0x70(%rsp), %r10
+    movq    %rdx, 0x18(%r10)
+    movq    %xmm0, 0x30(%r10)
+    movhps  %xmm0, 0x08(%r10)
+    addq    $0x88, %rsp
+    ret
+3:
+    xorl    %eax, %eax
+    ret
+.seh_endproc
+
+/* Zero-frame dynamic tail-dispatchers: route non-stack_args>8 ntoskrnl targets
+ * (including ALL indirect/CFG dispatch targets) to compact `sp8`/`sp8_mem` (-192 B),
+ * external driver callbacks to `sp14`/`sp14_mem` (-144 B), and only sorted
+ * `g_flex_sp28_rvas` to full 28-arg `sp28`/`sp_mem28`.
+ */
+.global flex_native_call_x64_sp
+.def flex_native_call_x64_sp; .scl 2; .type 32; .endef
+flex_native_call_x64_sp:
+    cmpq    $0x1000, %rcx
+    jb      9f
+    movq    %rcx, %rax
+    subq    g_flex_image_base(%rip), %rax
+    cmpq    $0x1450000, %rax
+    jae     flex_native_call_x64_sp14
+    pushq   %rbx
+    pushq   %rsi
+    leaq    g_flex_sp28_rvas(%rip), %r10
+    xorl    %r11d, %r11d
+    movl    g_flex_sp28_count(%rip), %ebx
+1:
+    cmpl    %ebx, %r11d
+    jae     2f
+    leal    (%r11, %rbx), %esi
+    shrl    $1, %esi
+    cmpl    (%r10, %rsi, 4), %eax
+    je      3f
+    jb      4f
+    leal    1(%rsi), %r11d
+    jmp     1b
+4:
+    movl    %esi, %ebx
+    jmp     1b
+3:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_native_call_x64_sp28
+2:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_native_call_x64_sp8
+9:
+    xorl    %eax, %eax
+    ret
+
+.global flex_native_call_x64_sp_mem
+.def flex_native_call_x64_sp_mem; .scl 2; .type 32; .endef
+flex_native_call_x64_sp_mem:
+    cmpq    $0x1000, %rcx
+    jb      9f
+    movq    %rcx, %rax
+    subq    g_flex_image_base(%rip), %rax
+    cmpq    $0x1450000, %rax
+    jae     flex_native_call_x64_sp14_mem
+    pushq   %rbx
+    pushq   %rsi
+    leaq    g_flex_sp28_rvas(%rip), %r10
+    xorl    %r11d, %r11d
+    movl    g_flex_sp28_count(%rip), %ebx
+1:
+    cmpl    %ebx, %r11d
+    jae     2f
+    leal    (%r11, %rbx), %esi
+    shrl    $1, %esi
+    cmpl    (%r10, %rsi, 4), %eax
+    je      3f
+    jb      4f
+    leal    1(%rsi), %r11d
+    jmp     1b
+4:
+    movl    %esi, %ebx
+    jmp     1b
+3:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_native_call_x64_sp_mem28
+2:
+    popq    %rsi
+    popq    %rbx
+    jmp     flex_native_call_x64_sp8_mem
+9:
+    xorl    %eax, %eax
+    ret
+
+/* Shared zero-spill lazy `xmm_buf` prologue helper (minimal-clobber custom leaf ABI):
+ * Entry: rdi=&mem, r10=&local_xmm[64].
+ * Returns orig mem->xmm_ptr in rax. If orig == 0, zeroes local_xmm[64] and installs it
+ * in mem->xmm_ptr (offset 0x38). Preserves rdi, rsi, rdx, rcx, r8, r11 and all callee-saved
+ * regs; clobbers only rax, r9, r10, flags, and memory.
+ */
+.global flex_lxmm_enter
+.def flex_lxmm_enter; .scl 2; .type 32; .endef
+flex_lxmm_enter:
+    movq    0x38(%rdi), %rax
+    testq   %rax, %rax
+    jne     1f
+    xorl    %r9d, %r9d
+    movq    %r9, 0x00(%r10)
+    movq    %r9, 0x08(%r10)
+    movq    %r9, 0x10(%r10)
+    movq    %r9, 0x18(%r10)
+    movq    %r9, 0x20(%r10)
+    movq    %r9, 0x28(%r10)
+    movq    %r9, 0x30(%r10)
+    movq    %r9, 0x38(%r10)
+    movq    %r10, 0x38(%rdi)
+1:
+    ret
+
+/* Shared zero-spill local-kframe prologue helper (minimal-clobber custom leaf ABI):
+ * Entry: rdi=&mem, r10=lkf_buf, r11=new_sp_off (kb_al + 8, so new_sp%16==8).
+ * Saves orig_sp = mem->sp in rax, sets mem->sp = lkf_buf + new_sp_off, copies only
+ * MS-x64 incoming stack args a4..a7 [orig_sp+40..+72) -> [new_sp+40..+72) if orig_sp!=0.
+ * Preserves rdi, rsi, rdx, rcx, r8, r11 and ALL callee-saved regs (zero pushes, zero frame),
+ * clobbering only rax, r9, r10, flags, and memory.
+ */
+.global flex_lkf_enter
+.def flex_lkf_enter; .scl 2; .type 32; .endef
+flex_lkf_enter:
+    movq    (%rdi), %rax
+    addq    %r11, %r10
+    movq    %r10, (%rdi)
+    testq   %rax, %rax
+    je      1f
+    movq    40(%rax), %r9; movq %r9, 40(%r10)
+    movq    48(%rax), %r9; movq %r9, 48(%r10)
+    movq    56(%rax), %r9; movq %r9, 56(%r10)
+    movq    64(%rax), %r9; movq %r9, 64(%r10)
+1:
+    ret

@@ -301,9 +301,9 @@ class TestLinkerSize(unittest.TestCase):
             bmeta_sec = next(s for s in c_pe["secs"] if s.name == ".bmeta")
             self.assertEqual(bmeta_sec.vsize, fpl.BMETA_COMPACT_SIZE)
             bthnk_sec = next(s for s in c_pe["secs"] if s.name == ".bthnk")
-            self.assertEqual(bthnk_sec.vsize, 103 + 108 + 2 * 10)
+            self.assertEqual(bthnk_sec.vsize, 103 + 108 + 120 + 2 * 10)
             # First compact stub must decode to flex_nb_a RVA.
-            stub0_off = bthnk_sec.rptr + 103 + 108
+            stub0_off = bthnk_sec.rptr + 103 + 108 + 120
             self.assertEqual(c_raw[stub0_off], 0x68)
             delta32 = struct.unpack_from("<i", c_raw, stub0_off + 1)[0]
             self.assertEqual(bthnk_sec.va + delta32, c_info["btext_rva"])
@@ -1018,6 +1018,212 @@ class TestLinkerSize(unittest.TestCase):
                 "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2", "-Oz", "-c", str(ll_p), "-o", str(obj_p),
             ])
             self.assertTrue(obj_p.stat().st_size > 0)
+
+    def test_46char_truncation_lkf_and_direct_enter(self) -> None:
+        long_nm = "f_SeQuerySecurityAttributesTokenAccessInformation"  # 49 chars
+        trunc_nm = long_nm[:46]
+        self.assertEqual(len(trunc_nm), 46)
+        col_a = "f_SeMarkLogonSessionForTerminationNotification"  # 46 chars
+        col_b = "f_SeMarkLogonSessionForTerminationNotificationEx"  # 48 chars
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            f"define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.{trunc_nm}$deadbeef(ptr %arg_0, i64 %a1, i64 %a2, i64 %a3, i64 %a4) {{\n"
+            "entry_alloca:\n"
+            "  %slot = alloca i64, align 8\n"
+            "  ret i64 0\n"
+            "}\n"
+            f"define hidden fastcc noundef i64 @blood$fear_out_fear_out.{trunc_nm}$cafebabe(ptr %arg_0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6) {{\n"
+            "  ret i64 1\n"
+            "}\n"
+            f"define hidden fastcc noundef i64 @blood$fear_out_fear_out.{col_a}$11111111(ptr %arg_0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6) {{\n"
+            "  ret i64 2\n"
+            "}\n"
+        )
+        out_lkf, n_lkf = fpl._inject_local_kframe(ir, {long_nm: 2080})
+        self.assertEqual(n_lkf, 1)
+        self.assertIn("call flex_lkf_enter", out_lkf)
+        out_lkf_nosargs, n_lkf_ns = fpl._inject_local_kframe(ir, {long_nm: 2080}, sargs_keys=set())
+        self.assertEqual(n_lkf_ns, 1)
+        self.assertNotIn("flex_lkf_enter", out_lkf_nosargs)
+        self.assertIn("alloca [2128 x i8]", out_lkf_nosargs)
+        out_de, aliases = fpl._inject_direct_enter_aliases(
+            ir,
+            {
+                long_nm: [(0x39FE00, 1)],
+                col_a: [(0xAAAA00, 1)],
+                col_b: [(0xBBBB00, 1)],
+            },
+            no_xmm_rvas={0x39FE00},
+        )
+        self.assertEqual(aliases, ["flex_nx_1_39fe00"])
+        self.assertIn("@flex_nx_1_39fe00 = dso_local alias", out_de)
+        self.assertNotIn("flex_ne_1_aaaa00", out_de)
+        self.assertNotIn("flex_ne_1_bbbb00", out_de)
+
+    def test_seh_safe_body_outliner_and_no_xmm_direct_enter(self) -> None:
+        self.assertEqual(fpl._de_frame_size(0, False), 0x40)
+        self.assertEqual(fpl._de_frame_size(128, False), 0xD0)
+        self.assertEqual(fpl._de_frame_size(0, True), 0x90)
+        self.assertEqual(fpl._de_frame_size(0, False, 1), 0x48)
+        for rax_m in (0, 1, 2):
+            for bkt in (0, 3, 9):
+                for has_xmm in (True, False):
+                    dm = fpl._encode_de_mode(rax_m, bkt, has_xmm)
+                    self.assertEqual(fpl._decode_de_mode(dm), (rax_m, bkt, has_xmm))
+        t_nx0 = fpl._emit_direct_enter_trampoline(0x2000, 0x1000, 0, 0, has_xmm=False)
+        t_xmm0 = fpl._emit_direct_enter_trampoline(0x2000, 0x1000, 0, 0, has_xmm=True)
+        self.assertLess(len(t_nx0), len(t_xmm0))
+        sample_s = "\n".join([
+            "\t.seh_proc f_a",
+            "\tpushq\t%rbx",
+            "\t.seh_pushreg %rbx",
+            "\t.seh_endprologue",
+            "\tmovq\t0x100(%rbx), %rax",
+            "\tmovq\t0x108(%rbx), %rcx",
+            "\tmovq\t0x110(%rbx), %rdx",
+            "\tmovq\t0x118(%rbx), %r8",
+            "\t.seh_startepilogue",
+            "\tpopq\t%rbx",
+            "\t.seh_endepilogue",
+            "\tretq",
+            "\t.seh_endproc",
+            "\t.seh_proc f_b",
+            "\tpushq\t%rbx",
+            "\t.seh_pushreg %rbx",
+            "\t.seh_endprologue",
+            "\tmovq\t0x100(%rbx), %rax",
+            "\tmovq\t0x108(%rbx), %rcx",
+            "\tmovq\t0x110(%rbx), %rdx",
+            "\tmovq\t0x118(%rbx), %r8",
+            "\t.seh_startepilogue",
+            "\tpopq\t%rbx",
+            "\t.seh_endepilogue",
+            "\tretq",
+            "\t.seh_endproc",
+        ]) + "\n"
+        out_s, n_h, saved = fpl._outline_seh_safe_asm(sample_s)
+        self.assertEqual(n_h, 1)
+        self.assertGreater(saved, 0)
+        self.assertEqual(out_s.count("callq\t__pn_ol_0"), 2)
+        self.assertIn("__pn_ol_0:", out_s)
+        self.assertIn(".seh_endprologue", out_s)
+        self.assertIn(".seh_startepilogue", out_s)
+
+        # Verify pure non-negative disp(%rsp) rewriting (+8 for leaf helper retaddr)
+        # and rejection of unsafe %rsp forms.
+        self.assertEqual(fpl._rewrite_ol_rsp_ins("leaq 0x128(%rsp), %rax"), "leaq\t0x130(%rsp), %rax")
+        self.assertEqual(fpl._rewrite_ol_rsp_ins("movq (%rsp), %rax"), "movq\t8(%rsp), %rax")
+        self.assertIsNone(fpl._rewrite_ol_rsp_ins("movq -8(%rsp), %rax"))
+        self.assertIsNone(fpl._rewrite_ol_rsp_ins("movq %rax, %rsp"))
+        self.assertIsNone(fpl._rewrite_ol_rsp_ins("movq (%rsp), %rsp"))
+        self.assertIsNone(fpl._rewrite_ol_rsp_ins("leaq (%rsp,%rax,8), %rcx"))
+        self.assertIsNone(fpl._rewrite_ol_rsp_ins("movl 0x10(%esp), %eax"))
+        rsp_s = "\n".join([
+            "\t.seh_proc f_r1",
+            "\t.seh_endprologue",
+            "\tleaq\t0x128(%rsp), %rax",
+            "\tmovq\t%rax, (%rbx)",
+            "\tmovq\t0x100(%rbx), %rcx",
+            "\tmovq\t0x108(%rbx), %rdx",
+            "\t.seh_endproc",
+            "\t.seh_proc f_r2",
+            "\t.seh_endprologue",
+            "\tleaq\t0x128(%rsp), %rax",
+            "\tmovq\t%rax, (%rbx)",
+            "\tmovq\t0x100(%rbx), %rcx",
+            "\tmovq\t0x108(%rbx), %rdx",
+            "\t.seh_endproc",
+            "\t.seh_proc f_r3",
+            "\t.seh_endprologue",
+            "\tleaq\t0x128(%rsp), %rax",
+            "\tmovq\t%rax, (%rbx)",
+            "\tmovq\t0x100(%rbx), %rcx",
+            "\tmovq\t0x108(%rbx), %rdx",
+            "\t.seh_endproc",
+        ]) + "\n"
+        out_r, nh_r, sv_r = fpl._outline_seh_safe_asm(rsp_s)
+        self.assertGreaterEqual(nh_r, 1)
+        self.assertGreater(sv_r, 0)
+        self.assertIn("leaq\t0x130(%rsp), %rax", out_r)
+        self.assertNotIn("0x128(%rsp)", out_r.split("__pn_ol_0:")[1])
+        self.assertNotIn("__pn_ol2_", out_r)
+
+        # Pass 2 MUST never tail-chain a `__pn_ol_*` helper that accesses `%rsp`.
+        p2_guard_s = "\n".join([
+            "\t.seh_proc f_p1",
+            "\t.seh_endprologue",
+            "\tleaq\t0x128(%rsp), %rax",
+            "\tmovq\t%rax, 0x10(%rsp)",
+            "\tmovq\t0x100(%rbx), %rcx",
+            "\tmovq\t0x108(%rbx), %rdx",
+            "\tmovq\t0x110(%rbx), %r8",
+            "\tmovq\t0x118(%rbx), %r9",
+            "\t.seh_endproc",
+        ] * 4).replace("f_p1", "f_pX")
+        for i in range(4):
+            p2_guard_s = p2_guard_s.replace("f_pX", f"f_p{i}", 1)
+        out_p2, _, _ = fpl._outline_seh_safe_asm(p2_guard_s + "\n")
+        # Even if Pass 1 created separate %rsp helpers, no __pn_ol2_ may reference a %rsp helper.
+        if "__pn_ol2_" in out_p2:
+            defs = out_p2.split("\t.text\n", 1)[1]
+            cur = ""
+            rsp_defs: set[str] = set()
+            p2_tgts_used: list[str] = []
+            for ln in defs.splitlines():
+                if ln.endswith(":"):
+                    cur = ln[:-1]
+                elif cur.startswith("__pn_ol_") and "%rsp" in ln:
+                    rsp_defs.add(cur)
+                elif cur.startswith("__pn_ol2_") and ("__pn_ol_" in ln):
+                    p2_tgts_used.append(ln.split("\t")[-1])
+            self.assertFalse(set(p2_tgts_used) & rsp_defs)
+
+    def test_inline_native_hal_ops_replaces_fear_defs(self) -> None:
+        sample = "\n".join([
+            'target triple = "x86_64-pc-windows-msvc"',
+            "declare hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_sar$9531a0a8cf8959ad03d5dd898903a910(i64 noundef, i64 noundef) #0",
+            "define available_externally fastcc noundef i64 @blood$fear_out_fear_out.fear_sext$5522ec45276af927cda2597b72f56b2c(i64 noundef %a, i64 noundef %b) inlinehint #0 {",
+            "  ret i64 999",
+            "}",
+            "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_load_u64$6034501b6671c03f9ef24577662d179a(ptr noalias nonnull readonly align 8 dereferenceable(64) %m, i64 noundef %addr) inlinehint #0 {",
+            "  ret i64 888",
+            "}",
+            "define hidden fastcc noundef i64 @blood$fear_out_fear_out.fear_add$67c29b1d84f47d90e3ce88b6910306a9(i64 noundef %a, i64 noundef %b) inlinehint #0 {",
+            "  ret i64 777",
+            "}",
+            "define hidden fastcc noundef i1 @blood$fear_out_fear_out.fear_signed_lt$865d31510cc409ec0c278c4512062ab7(i64 noundef %a, i64 noundef %b) inlinehint #0 {",
+            "  ret i1 false",
+            "}",
+            "define available_externally fastcc noundef i64 @blood$fear_out_fear_out.fear_undef$6ad1596609478b9e4626ae45ab7af4e6(i64 noundef %a) inlinehint #0 {",
+            "  ret i64 666",
+            "}",
+        ]) + "\n"
+        out, n = fpl._inline_native_hal_ops(sample, legacy_xmm_hi=False)
+        self.assertEqual(n, 6)
+        self.assertNotIn("ret i64 999", out)
+        self.assertNotIn("ret i64 888", out)
+        self.assertNotIn("ret i64 777", out)
+        self.assertNotIn("ret i1 false", out)
+        self.assertNotIn("ret i64 666", out)
+        self.assertIn("define available_externally fastcc i64 @blood$fear_out_fear_out.fear_sar$", out)
+        self.assertIn("define available_externally fastcc i64 @blood$fear_out_fear_out.fear_sext$", out)
+        self.assertIn("define linkonce_odr fastcc i64 @blood$fear_out_fear_out.fear_load_u64$", out)
+        self.assertIn("load volatile i64, ptr %p, align 1", out)
+        self.assertIn("define linkonce_odr fastcc i64 @blood$fear_out_fear_out.fear_add$", out)
+        self.assertIn("define linkonce_odr fastcc i1 @blood$fear_out_fear_out.fear_signed_lt$", out)
+        self.assertIn("icmp slt i64 %a, %b", out)
+        self.assertIn("define available_externally fastcc i64 @blood$fear_out_fear_out.fear_undef$", out)
+        self.assertEqual(out.count("alwaysinline nounwind"), 6)
+
+    def test_copied_code_template_prefix_and_leaf_sp8(self) -> None:
+        self.assertIn(b"\x2e\x48\x31\x11", fpl._COPIED_CODE_TEMPLATE_PREFIXES)
+        if REAL_NTOSKRNL.is_file():
+            man_p = pathlib.Path("/tmp/flex_native_ntoskrnl_v23/fear_native_manifest.tsv")
+            if man_p.is_file():
+                man = fpl.parse_native_manifest(man_p)
+                leaf = fpl._scan_leaf_sp8_rvas(REAL_NTOSKRNL, man, [0x4389D0, 0x4FDB50])
+                self.assertIn(0x4389D0, leaf)
+                self.assertNotIn(0x4FDB50, leaf)  # import_thunk must stay on sp28
 
 
 if __name__ == "__main__":
