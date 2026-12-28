@@ -74,10 +74,20 @@ pub fn nb_fast_exf_release_rundown_protection(ref_ptr: u64) needs { Hal } {
     }
 }
 
+@overflow(wrap)
+priv fn rundown_ca_slot_b18(ref_ptr: u64) -> u64 needs { Hal } {
+    let proc = Hal.gs_load_u32(KPCR_CURRENT_PROC_NUM_U32_OFFSET)
+    let count = Hal.raw_load_u32(ref_ptr + RUNDOWN_CA_NUMBER_OFFSET)
+    let stride = Hal.raw_load_u32(ref_ptr + RUNDOWN_CA_SIZE_OFFSET)
+    let base = Hal.raw_load_u64(ref_ptr + RUNDOWN_CA_RUNREFS_OFFSET)
+    let idx = proc % count
+    base + (idx * stride).to_u64()
+}
+
 @export("nb_fast_ExReleaseRundownProtectionCacheAware")
 @overflow(wrap)
 pub fn nb_fast_ex_release_rundown_ca(ref_ptr: u64) needs { Hal } {
-    let slot = rundown_ca_slot(ref_ptr)
+    let slot = rundown_ca_slot_b18(ref_ptr)
     while true {
         let old = Hal.raw_load_u64(slot)
         if (old & RUNDOWN_ACTIVE_BIT) != 0u64 {

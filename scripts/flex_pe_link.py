@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v77_lkf_dead_shadow_lockbt_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v39_seh1"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v19_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v23_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -241,6 +241,28 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         "  ret i8 %r\n"
         "}"
     ),
+    "hal_flex_lock_bts_u64": (
+        "define available_externally i8 @hal_flex_lock_bts_u64(i64 %addr, i32 %bit) alwaysinline nounwind {\n"
+        "  %p = inttoptr i64 %addr to ptr\n"
+        "  %b = zext i32 %bit to i64\n"
+        '  %r = call i8 asm sideeffect "lock btsq $2, ($1); setb $0", "=q,r,r,~{dirflag},~{fpsr},~{flags},~{memory}"(ptr %p, i64 %b)\n'
+        "  ret i8 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va0": (
+        "define available_externally i64 @hal_flex_call_va0(i64 %va) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = tail call i64 %fn()\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va1": (
+        "define available_externally i64 @hal_flex_call_va1(i64 %va, i64 %a0) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = tail call i64 %fn(i64 %a0)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
     "hal_flex_call_va2": (
         "define available_externally i64 @hal_flex_call_va2(i64 %va, i64 %a0, i64 %a1) alwaysinline nounwind {\n"
         "  %fn = inttoptr i64 %va to ptr\n"
@@ -326,6 +348,12 @@ _NATIVE_INLINE_DEFS["hal_flex_read_cr8"] = (
     "define available_externally i64 @hal_flex_read_cr8() alwaysinline nounwind {\n"
     "  %v = call i64 asm sideeffect \"mov %cr8, $0\", \"=r\"()\n"
     "  ret i64 %v\n"
+    "}"
+)
+_NATIVE_INLINE_DEFS["hal_flex_write_cr8"] = (
+    "define available_externally void @hal_flex_write_cr8(i64 %val) alwaysinline nounwind {\n"
+    "  call void asm sideeffect \"mov $0, %cr8\", \"r,~{memory}\"(i64 %val)\n"
+    "  ret void\n"
     "}"
 )
 # Direct Ring-0 inline expansions for `hal_*` wrappers (drop-in `payload.dll`
@@ -5649,9 +5677,9 @@ def _emit_fear_vec_sse2_helper(
         if n128 == 1:
             b.append(_stv("%dst", 16, "<2 x i64>", "zeroinitializer", "zh"))
 
-    def _wrap(sig_args: str, body: str) -> tuple[str, bool]:
+    def _wrap(sig_args: str, body: str, feats: str = "+sse2") -> tuple[str, bool]:
         return (
-            f'define available_externally fastcc void @{sym}(ptr sret({sret_ty}) align 8 %dst{sig_args}) alwaysinline nounwind "target-features"="+sse2" {{\n'
+            f'define available_externally fastcc void @{sym}(ptr sret({sret_ty}) align 8 %dst{sig_args}) alwaysinline nounwind "target-features"="{feats}" {{\n'
             f"{body}  ret void\n}}",
             True,
         )
@@ -5731,6 +5759,43 @@ def _emit_fear_vec_sse2_helper(
                 b.append(_ldv("%b", l * 16, "<2 x i64>", f"b{l}"))
             for l in range(n128):
                 b.append(f"  %r{l} = shufflevector <2 x i64> %a{l}, <2 x i64> %b{l}, <2 x i32> <{m}>\n")
+                b.append(_stv("%dst", l * 16, "<2 x i64>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 27 and eb in (8, 16):
+            ity = "v16i8" if eb == 8 else "v8i16"
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, vty, f"a{l}"))
+                b.append(_ldv("%b", l * 16, vty, f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = call {vty} @llvm.usub.sat.{ity}({vty} %a{l}, {vty} %b{l})\n")
+                b.append(_stv("%dst", l * 16, vty, f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 36 and eb == 8:
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<16 x i8>", f"a{l}"))
+                b.append(_ldv("%b", l * 16, "<16 x i8>", f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = call <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8> %a{l}, <16 x i8> %b{l})\n")
+                b.append(_stv("%dst", l * 16, "<8 x i16>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b), feats="+sse2,+ssse3")
+        if intr == 61:
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<16 x i8>", f"a{l}"))
+                b.append(_ldv("%b", l * 16, "<16 x i8>", f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %a{l}, <16 x i8> %b{l})\n")
+                b.append(_stv("%dst", l * 16, "<16 x i8>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b), feats="+sse2,+ssse3")
+        if intr == 90 and eb == 8:
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<16 x i8>", f"a{l}"))
+                b.append(_ldv("%b", l * 16, "<16 x i8>", f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = call <2 x i64> @llvm.x86.sse2.psad.bw(<16 x i8> %a{l}, <16 x i8> %b{l})\n")
                 b.append(_stv("%dst", l * 16, "<2 x i64>", f"%r{l}", f"sd{l}"))
             _zero_hi(b)
             return _wrap(", ptr %a, ptr %b", "".join(b))
@@ -5833,9 +5898,10 @@ def _specialize_fear_vec_sse2_ir(text: str) -> tuple[str, int, int, int]:
     """
     if "fear_v_" not in text:
         return text, 0, 0, 0
-    # First rewrite calls with SSE2 helpers (falling back to SWAR for pshufb/rare ops).
+    # First rewrite calls with SSE2/SSSE3 helpers (falling back to SWAR for rare ops).
     helpers: dict[str, str] = {}
     sse_helpers: set[str] = set()
+    ssse3_helpers: set[str] = set()
     n_rw = 0
 
     def _repl(m: re.Match[str]) -> str:
@@ -5855,8 +5921,10 @@ def _specialize_fear_vec_sse2_ir(text: str) -> tuple[str, int, int, int]:
             if res is None:
                 return m.group(0)
             helpers[sym] = res[0]
-            if '"target-features"="+sse2"' in res[0]:
+            if '"target-features"="+sse2' in res[0]:
                 sse_helpers.add(sym)
+                if "+ssse3" in res[0]:
+                    ssse3_helpers.add(sym)
         al_str = f" align {sret_al}" if sret_al else ""
         args_tail = f", ptr {a_arg}" + (f", ptr {b_arg}" if b_arg is not None else "")
         n_rw += 1
@@ -5867,34 +5935,56 @@ def _specialize_fear_vec_sse2_ir(text: str) -> tuple[str, int, int, int]:
     if not helpers:
         return text, 0, 0, 0
     decls: list[str] = []
-    if any("llvm.memcpy.p0.p0.i64" in body for body in helpers.values()):
-        if "declare void @llvm.memcpy.p0.p0.i64(" not in out:
-            decls.append("declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg) nounwind")
+    _all_h = "\n".join(helpers.values())
+    if "llvm.memcpy.p0.p0.i64" in _all_h and "declare void @llvm.memcpy.p0.p0.i64(" not in out:
+        decls.append("declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg) nounwind")
+    for _iname, _idecl in (
+        ("llvm.usub.sat.v16i8", "declare <16 x i8> @llvm.usub.sat.v16i8(<16 x i8>, <16 x i8>) nounwind"),
+        ("llvm.usub.sat.v8i16", "declare <8 x i16> @llvm.usub.sat.v8i16(<8 x i16>, <8 x i16>) nounwind"),
+        ("llvm.x86.ssse3.pmadd.ub.sw.128", "declare <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8>, <16 x i8>) nounwind"),
+        ("llvm.x86.ssse3.pshuf.b.128", "declare <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8>, <16 x i8>) nounwind"),
+        ("llvm.x86.sse2.psad.bw", "declare <2 x i64> @llvm.x86.sse2.psad.bw(<16 x i8>, <16 x i8>) nounwind"),
+    ):
+        if f"@{_iname}(" in _all_h and f"@{_iname}(" not in out:
+            decls.append(_idecl)
     if not sse_helpers:
         out = out.rstrip() + "\n" + "\n".join(decls + list(helpers.values())) + "\n"
         return out, n_rw, len(helpers), 0
 
-    # Find defs calling any SSE2 helper; convert safe ones to win64cc + "+sse2".
+    # Find defs calling any SSE2/SSSE3 helper; convert safe ones to win64cc + target-features.
     sse_re = re.compile(r"@(" + "|".join(re.escape(s) for s in sorted(sse_helpers)) + r")\(")
+    ssse3_re = (
+        re.compile(r"@(" + "|".join(re.escape(s) for s in sorted(ssse3_helpers)) + r")\(")
+        if ssse3_helpers
+        else None
+    )
     def_hdr_re = re.compile(r'^define\s+[^\n]*@(?:"([^"]+)"|([^\s(]+))\(([^)]*)\)([^\n]*)\{\s*$')
     alias_re = re.compile(r'^@(flex_n[exsmr]_\d+_[0-9a-f]+)\s*=\s*dso_local\s+alias\s+(i64 \([^)]*\)),\s*ptr\s+@(?:"([^"]+)"|([^\s\n]+))\s*$')
     lines = out.splitlines()
     sse_fns: set[str] = set()
+    ssse3_fns: set[str] = set()
     cur_sym: str | None = None
     cur_uses_sse = False
+    cur_uses_ssse3 = False
     for ln in lines:
         if ln.startswith("define "):
             dm = def_hdr_re.match(ln)
             cur_sym = (dm.group(1) or dm.group(2)) if dm else None
             cur_uses_sse = False
+            cur_uses_ssse3 = False
         elif cur_sym is not None:
             if sse_re.search(ln):
                 cur_uses_sse = True
+            if ssse3_re is not None and ssse3_re.search(ln):
+                cur_uses_ssse3 = True
             if ln.startswith("}"):
                 if cur_uses_sse:
                     sse_fns.add(cur_sym)
+                    if cur_uses_ssse3:
+                        ssse3_fns.add(cur_sym)
                 cur_sym = None
                 cur_uses_sse = False
+                cur_uses_ssse3 = False
 
     # Keep any address-taken SSE2 target (outside direct call/invoke and @flex_n* alias) on SWAR.
     addr_taken: set[str] = set()
@@ -5957,9 +6047,10 @@ def _specialize_fear_vec_sse2_ir(text: str) -> tuple[str, int, int, int]:
                     ln = re.sub(r"^(define\s+(?:hidden\s+|internal\s+|dso_local\s+|private\s+)*)", r"\1win64cc ", ln, count=1)
                 if '"target-features"' not in ln:
                     # LLVM IR requires fn attrs (incl. string attrs) before `align`/`section`/`personality`.
+                    _tf = "+sse2,+ssse3" if sym in ssse3_fns else "+sse2"
                     cands_i = [ln.rfind(tok) for tok in (" align ", " section ", " personality ") if ln.rfind(tok) >= 0]
                     bi = min(cands_i) if cands_i else ln.rfind("{")
-                    ln = ln[:bi] + ' "target-features"="+sse2"' + ln[bi:] if cands_i else ln[:bi] + '"target-features"="+sse2" ' + ln[bi:]
+                    ln = ln[:bi] + f' "target-features"="{_tf}"' + ln[bi:] if cands_i else ln[:bi] + f'"target-features"="{_tf}" ' + ln[bi:]
                 n_w64 += 1
         elif ("call " in ln or "invoke " in ln) and " asm " not in ln:
             cm = call_re.match(ln)
@@ -6017,6 +6108,121 @@ def _specialize_fear_vec_ir(text: str) -> tuple[str, int, int]:
             decls.append("declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg) nounwind")
     out = out.rstrip() + "\n" + "\n".join(decls + list(helpers.values())) + "\n"
     return out, n_rw, len(helpers)
+
+
+_NB_FAST_SIGNED_I32_RETS = frozenset({
+    "memcmp", "strcmp", "strncmp", "_stricmp", "_strnicmp", "wcscmp", "wcsncmp",
+    "_wcsicmp", "_wcsnicmp", "atoi", "atol", "_wtoi", "_wtol",
+})
+_NB_FAST_DEF_RE = re.compile(r"^define\s+ccc\s+(\S+)\s+@(nb_fast_[A-Za-z0-9_]+)\(([^)]*)\)", re.MULTILINE)
+_NB_FAST_FEAR_DEF_RE = re.compile(
+    r'^(define\s+[^\n]*?@"?blood\$fear_out_fear_out\.f_([A-Za-z0-9_]+)\$[0-9a-f]+"?\(((?:[^()\n]|\([^()\n]*\))*)\)[^\n]*\{\s*\n)(.*?)(^\})',
+    re.MULTILINE | re.DOTALL,
+)
+
+
+def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple[str, str, list[str], bool]]:
+    """Build `{fear_name_or_sub_rva: (nb_sym, ret_ty, arg_tys, sext_ret)}` from `--fast-dir`
+    for `safe=1`, `preserve_rax=0`, `argc <= 4`, scalar `{void,i8,i16,i32,i64}` functions.
+    """
+    if fast_dir is None:
+        return {}
+    man_p = fast_dir / "manifest.tsv"
+    if not man_p.is_file():
+        return {}
+    sigs: dict[str, tuple[str, list[str]]] = {}
+    for pp in sorted(fast_dir.glob("pp_*.ll")):
+        for m in _NB_FAST_DEF_RE.finditer(pp.read_text(encoding="utf-8", errors="ignore")):
+            rty, sym, raw_args = m.groups()
+            atys = [a.strip().split()[0] for a in raw_args.split(",") if a.strip()]
+            sigs[sym] = (rty, atys)
+    out: dict[str, tuple[str, str, list[str], bool]] = {}
+    for ln in man_p.read_text(encoding="utf-8").splitlines()[1:]:
+        ps = ln.split("\t")
+        if len(ps) < 8 or ps[5] != "1" or ps[7] != "0":
+            continue
+        rva_s, _, name, _, nsym = ps[:5]
+        if not nsym or name == "sub_1406c3a40" or rva_s.lower() == "0x6c3a40":
+            continue
+        sig = sigs.get(nsym)
+        if sig is None:
+            continue
+        rty, atys = sig
+        if len(atys) > 4:
+            continue
+        if rty not in ("void", "i8", "i16", "i32", "i64") or any(a not in ("i8", "i16", "i32", "i64") for a in atys):
+            continue
+        sext_r = name in _NB_FAST_SIGNED_I32_RETS
+        entry = (nsym, rty, atys, sext_r)
+        out[name] = entry
+        if rva_s.startswith(("0x", "0X")):
+            out[f"sub_{0x140000000 + int(rva_s, 16):x}"] = entry
+    return out
+
+
+def _redirect_internal_nb_fast_ir(
+    text: str,
+    redirect_map: dict[str, tuple[str, str, list[str], bool]],
+) -> tuple[str, int]:
+    """Replace duplicate `fear_out` definitions matching pure-Blood `nb_fast_*` routines
+    with tiny `win64cc` forwarding bodies so LLVM inlines/eliminates the bloated copies.
+    """
+    if not redirect_map or "blood$fear_out_fear_out.f_" not in text:
+        return text, 0
+    used_decls: dict[str, tuple[str, list[str]]] = {}
+    n_rw = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal n_rw
+        hdr, fname, params_s, _body, end_b = m.groups()
+        spec = redirect_map.get(fname)
+        if spec is None:
+            return m.group(0)
+        # Only rewrite functions returning `i64` (standard fear_out ABI).
+        if not re.search(r"\bi64\s+@\"?blood\$fear_out_fear_out\.f_", hdr):
+            return m.group(0)
+        nsym, rty, atys, sext_r = spec
+        # Parse available %arg_k parameters from the fear_out signature (skipping %arg_0).
+        p_found = set(re.findall(r"%arg_\d+\b", params_s))
+        if any(f"%arg_{i + 1}" not in p_found for i in range(len(atys))):
+            return m.group(0)
+        lines: list[str] = ["entry:"]
+        call_args: list[str] = []
+        for i, aty in enumerate(atys):
+            src_a = f"%arg_{i + 1}"
+            if aty == "i64":
+                call_args.append(f"i64 {src_a}")
+            else:
+                tmp = f"%t{i}"
+                lines.append(f"  {tmp} = trunc i64 {src_a} to {aty}")
+                call_args.append(f"{aty} {tmp}")
+        args_str = ", ".join(call_args)
+        if rty == "void":
+            lines.append(f"  call win64cc void @{nsym}({args_str})")
+            lines.append("  ret i64 0")
+        elif rty == "i64":
+            lines.append(f"  %r = tail call win64cc i64 @{nsym}({args_str})")
+            lines.append("  ret i64 %r")
+        else:
+            ext_op = "sext" if sext_r else "zext"
+            lines.append(f"  %r = call win64cc {rty} @{nsym}({args_str})")
+            lines.append(f"  %rx = {ext_op} {rty} %r to i64")
+            lines.append("  ret i64 %rx")
+        used_decls[nsym] = (rty, atys)
+        n_rw += 1
+        return hdr + "\n".join(lines) + "\n" + end_b
+
+    out = _NB_FAST_FEAR_DEF_RE.sub(_repl, text)
+    if not used_decls:
+        return text, 0
+    decls = [
+        f"declare win64cc {rty} @{nsym}({', '.join(atys)})"
+        for nsym, (rty, atys) in sorted(used_decls.items())
+        if f"@{nsym}(" not in text
+    ]
+    if decls:
+        out = out.rstrip() + "\n" + "\n".join(decls) + "\n"
+    return out, n_rw
 
 
 def _downgrade_de_mem_modes_ir(text: str) -> tuple[str, dict[str, str], int, int, int]:
@@ -7559,9 +7765,41 @@ def _protect_seh_mem_ops_ir(text: str) -> tuple[str, int]:
     return out, n_rw
 
 
-def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
+def _ensure_eh_asynch_flag_ir(text: str) -> str:
+    """Attach LLVM module flag `!{i32 2, !"eh-asynch", i32 1}` when `@llvm.seh.try.begin` is used."""
+    if "@llvm.seh.try.begin(" not in text or '"eh-asynch"' in text:
+        return text
+    max_id = max((int(m) for m in re.findall(r'^!(\d+)\s*=', text, re.MULTILINE)), default=-1)
+    nid = max_id + 1
+    if re.search(r'^!llvm\.module\.flags\s*=\s*!\{[^}]*\}', text, re.MULTILINE):
+        out = re.sub(
+            r'^(!llvm\.module\.flags\s*=\s*!\{)([^}]*)(\})',
+            lambda m: f"{m.group(1)}{m.group(2) + ', ' if m.group(2).strip() else ''}!{nid}{m.group(3)}",
+            text,
+            count=1,
+            flags=re.MULTILINE,
+        )
+        return out + f'\n!{nid} = !{{i32 2, !"eh-asynch", i32 1}}\n'
+    return text + f'\n!llvm.module.flags = !{{!{nid}}}\n!{nid} = !{{i32 2, !"eh-asynch", i32 1}}\n'
+
+
+def _mark_gs_base_readonly_ir(text: str) -> tuple[str, int]:
+    """Annotate `@flex_sysv_read_gs_base()` as `memory(read)` so LLVM forwards `%arg_0` stores across it."""
+    if "@flex_sysv_read_gs_base(" not in text:
+        return text, 0
+    return re.subn(
+        r'^(declare x86_64_sysvcc i64 @flex_sysv_read_gs_base\(\))(?![^\n]*\bmemory\()([^\n]*)$',
+        r'\1\2 memory(read)',
+        text,
+        flags=re.MULTILINE,
+    )
+
+
+def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, int]:
     """Lower `fear_seh_{enter,leave,hit,code}` regions into real LLVM Win64 SEH `invoke`/
     `catchswitch`/`catchpad`/`llvm.eh.exceptioncode`/`catchret` using `personality ptr @__C_specific_handler`.
+    When `eh_asynch=True`, bracket each span with `@llvm.seh.try.{begin,end}` and leave memory ops
+    as direct `volatile` loads/stores (requires module flag `!{i32 2, !"eh-asynch", i32 1}`).
     """
     if "fear_seh_enter$" not in text:
         return text, 0
@@ -7613,40 +7851,48 @@ def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
             hdr = hdr_s + "\n"
 
         lines = body.splitlines()
-        # First pass: locate balanced enter..leave spans and decide faulting calls.
-        spans: list[tuple[int, int, list[int]]] = []
+        # First pass: locate balanced enter..leave spans and decide faulting calls / mem ops.
+        spans: list[tuple[int, int, list[int], bool]] = []
         in_s = False
         s_beg = -1
         s_calls: list[int] = []
+        s_mem = False
         for idx, ln in enumerate(lines):
             if "fear_seh_enter$" in ln:
                 in_s = True
                 s_beg = idx
                 s_calls = []
+                s_mem = False
             elif "fear_seh_leave$" in ln and in_s:
-                spans.append((s_beg, idx, s_calls))
+                spans.append((s_beg, idx, s_calls, s_mem))
                 in_s = False
                 s_beg = -1
                 s_calls = []
-            elif in_s and "call " in ln:
-                cm = _SEH_ANY_CALL_RE.match(ln)
-                if cm is not None and _is_faulting_call(cm.group(6)):
-                    s_calls.append(idx)
+                s_mem = False
+            elif in_s:
+                if eh_asynch and ("load volatile " in ln or "store volatile " in ln or "atomicrmw " in ln or "cmpxchg " in ln):
+                    s_mem = True
+                if "call " in ln:
+                    cm = _SEH_ANY_CALL_RE.match(ln)
+                    if cm is not None and _is_faulting_call(cm.group(6)):
+                        s_calls.append(idx)
 
         call_to_scope: dict[int, int] = {}
         scope_leave_idx: dict[int, int] = {}
         scope_enter_idx: dict[int, int] = {}
         scope_has_calls: dict[int, bool] = {}
         spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
+        spill_loads: dict[int, tuple[str, str, str]] = {}  # lidx -> (lhs, ty, alloca_name)
         extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
         extra_inits: list[str] = ["  store i64 0, ptr %__seh_hit, align 8", "  store i64 0, ptr %__seh_ec, align 8"]
         active_sids: list[int] = []
         call_seq = 0
-        for sid, (bi, li, cidxs) in enumerate(spans):
+        for sid, (bi, li, cidxs, has_mem) in enumerate(spans):
             scope_enter_idx[bi] = sid
             scope_leave_idx[li] = sid
-            scope_has_calls[sid] = len(cidxs) > 0
-            if cidxs:
+            is_active = len(cidxs) > 0 or (eh_asynch and has_mem)
+            scope_has_calls[sid] = is_active
+            if is_active:
                 n_scopes += 1
                 active_sids.append(sid)
                 post_text = "\n".join(lines[li + 1 :])
@@ -7663,6 +7909,18 @@ def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
                             extra_inits.append(f"  store {ty} {zlit}, ptr {an}, align 8")
                             spill_calls[ci] = (lhs, ty, an)
                     call_seq += 1
+                if eh_asynch and has_mem:
+                    for mi in range(bi + 1, li):
+                        ml = re.match(r"^\s*(%[\w.$-]+)\s*=\s*load volatile\s+(i\d+|ptr),", lines[mi])
+                        if ml is not None:
+                            lhs, ty = ml.group(1), ml.group(2)
+                            if re.search(rf"{re.escape(lhs)}(?![\w.$-])", post_text):
+                                an = f"%__seh_v_{call_seq}"
+                                zlit = "null" if ty == "ptr" else "0"
+                                extra_allocas.append(f"  {an} = alloca {ty}, align 8")
+                                extra_inits.append(f"  store {ty} {zlit}, ptr {an}, align 8")
+                                spill_loads[mi] = (lhs, ty, an)
+                                call_seq += 1
         # Disabled: `seh_switch_shared` caused LLVM WinEHPrepare to clone continuations (+1.06 MB .btext).
         coalesce_seh = False
 
@@ -7720,6 +7978,15 @@ def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
                     out_l.append(f"{ind}store volatile i32 {sid}, ptr %__seh_site, align 4")
                 if cm and cm.group(2):
                     out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
+                if eh_asynch and scope_has_calls[sid]:
+                    tb_lbl = f"seh_tb_{sid}"
+                    disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
+                    out_l.append(
+                        f"{ind}invoke void @llvm.seh.try.begin()\n"
+                        f"{ind}        to label %{tb_lbl} unwind label %{disp_tgt}"
+                    )
+                    out_l.append(f"{tb_lbl}:")
+                    cur_bb = tb_lbl
                 continue
 
             if idx in scope_leave_idx:
@@ -7729,7 +7996,14 @@ def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
                 if cm and cm.group(2):
                     out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
                 if scope_has_calls[sid]:
-                    out_l.append(f"{ind}br label %seh_leave_{sid}")
+                    if eh_asynch:
+                        disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
+                        out_l.append(
+                            f"{ind}invoke void @llvm.seh.try.end()\n"
+                            f"{ind}        to label %seh_leave_{sid} unwind label %{disp_tgt}"
+                        )
+                    else:
+                        out_l.append(f"{ind}br label %seh_leave_{sid}")
                     if not coalesce_seh:
                         out_l.append(f"seh_disp_{sid}:")
                         out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind to caller")
@@ -7797,6 +8071,16 @@ def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
 
             if active_sid is not None and active_rename:
                 ln = _apply_renames(ln)
+            if idx in spill_loads:
+                orig_lhs, spill_ty, an = spill_loads[idx]
+                tmp_r = f"%__seh_r_{inv_seq}"
+                inv_seq += 1
+                ind_l = ln[: len(ln) - len(ln.lstrip())]
+                out_l.append(re.sub(rf"^(\s*){re.escape(orig_lhs)}(\s*=)", rf"\1{tmp_r}\2", ln, count=1))
+                out_l.append(f"{ind_l}store {spill_ty} {tmp_r}, ptr {an}, align 8")
+                active_rename[orig_lhs] = tmp_r
+                pending_after_leave.append(f"{ind_l}{orig_lhs} = load {spill_ty}, ptr {an}, align 8")
+                continue
             out_l.append(ln)
 
         if cur_orig_bb:
@@ -7837,8 +8121,15 @@ def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
         decls.append("declare i32 @__C_specific_handler(...)")
     if "declare i32 @llvm.eh.exceptioncode(" not in out:
         decls.append("declare i32 @llvm.eh.exceptioncode(token)")
+    if eh_asynch and n_scopes > 0:
+        if "declare void @llvm.seh.try.begin(" not in out:
+            decls.append("declare void @llvm.seh.try.begin()")
+        if "declare void @llvm.seh.try.end(" not in out:
+            decls.append("declare void @llvm.seh.try.end()")
     if decls or extra_attrs:
         out = out + "\n" + "\n".join(decls + extra_attrs) + "\n"
+    if eh_asynch and n_scopes > 0:
+        out = _ensure_eh_asynch_flag_ir(out)
     return out, n_scopes
 
 
@@ -7905,12 +8196,44 @@ def _mark_seh_invoked_weak(text: str, syms: frozenset[str] | set[str]) -> tuple[
     return out, cnt
 
 
+_SEH_LEAF_ASM_RE = re.compile(
+    r"^(\s*)callq\s+flex_seh_(ld|st)(8|16|32|64)\b(\s*(?:#.*)?)$"
+)
+_SEH_LEAF_ASM_INS: dict[tuple[str, str], str] = {
+    ("ld", "8"): "movzbq\t(%rdi), %rax",
+    ("ld", "16"): "movzwq\t(%rdi), %rax",
+    ("ld", "32"): "movl\t(%rdi), %eax",
+    ("ld", "64"): "movq\t(%rdi), %rax",
+    ("st", "8"): "movb\t%sil, (%rdi)",
+    ("st", "16"): "movw\t%si, (%rdi)",
+    ("st", "32"): "movl\t%esi, (%rdi)",
+    ("st", "64"): "movq\t%rsi, (%rdi)",
+}
+
+
 def _rewrite_seh_handler_asm(asm_text: str) -> str:
-    """Redirect LLVM's required `@__C_specific_handler` personality symbol to our KASLR-safe tramp."""
-    if ".seh_handler __C_specific_handler," not in asm_text:
+    """Redirect LLVM's `@__C_specific_handler` to our KASLR-safe tramp and inline leaf
+    `callq flex_seh_{ld,st}*` directly inside the enclosing `.xdata` SCOPE_TABLE range.
+    """
+    has_handler = ".seh_handler __C_specific_handler," in asm_text
+    has_leaf = "flex_seh_" in asm_text
+    if not has_handler and not has_leaf:
         return asm_text
-    out = asm_text.replace(".seh_handler __C_specific_handler,", ".seh_handler flex_c_specific_handler_tramp,")
-    return "\n".join(ln for ln in out.splitlines() if ".addrsig_sym __C_specific_handler" not in ln) + "\n"
+    out = asm_text
+    if has_handler:
+        out = out.replace(".seh_handler __C_specific_handler,", ".seh_handler flex_c_specific_handler_tramp,")
+    out_lines: list[str] = []
+    for ln in out.splitlines():
+        if has_handler and ".addrsig_sym __C_specific_handler" in ln:
+            continue
+        if has_leaf:
+            m = _SEH_LEAF_ASM_RE.match(ln)
+            if m is not None:
+                ins = _SEH_LEAF_ASM_INS[(m.group(2), m.group(3))]
+                out_lines.append(f"{m.group(1)}{ins}{m.group(4)}")
+                continue
+        out_lines.append(ln)
+    return "\n".join(out_lines) + "\n"
 
 
 def _inject_direct_enter_aliases(
@@ -8507,7 +8830,9 @@ def _process_native_ll(
         stripped, _ = _rewrite_mem_bridges(stripped, mem_bridge_rvas, sp8_mem_rvas, sp0_mem_rvas, sp14_mem_rvas)
     if dvrt_imm_rvas and is_v15_mem and mem_sz == 64:
         stripped, _ = _rewrite_dvrt_invariant_loads(stripped, dvrt_imm_rvas)
-    stripped, _ = _protect_seh_mem_ops_ir(stripped)
+    use_eh_asynch = False
+    if not use_eh_asynch:
+        stripped, _ = _protect_seh_mem_ops_ir(stripped)
     if inline_ops:
         stripped, _ = _inline_native_hal_ops(
             stripped,
@@ -8559,7 +8884,7 @@ def _process_native_ll(
     if local_kf and (sp_bridge_syms or dispatch_rax_syms or "fear_indirect_call$" in stripped or "fear_dispatch$" in stripped):
         stripped, caller_sp_thunks = _rewrite_caller_sp_bridges(stripped, sp_bridge_syms or {}, dispatch_rax_syms)
     stripped, _ = _mark_invariant_image_base(stripped)
-    stripped, _ = _lower_seh_except1_ir(stripped)
+    stripped, _ = _lower_seh_except1_ir(stripped, eh_asynch=use_eh_asynch)
     stripped, _, _ = _annotate_disjoint_tbaa(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
@@ -8990,6 +9315,7 @@ def build_payload_dll(
     rip_rel_delta_rva: int = 0,
     nt_size_of_image: int = 0,
     regcall_internal: bool = False,
+    fast_dir: pathlib.Path | None = None,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -9520,9 +9846,11 @@ def build_payload_dll(
                     "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
                     "mergefunc,globaldce"
                 )
+                nb_fast_rmap = _load_nb_fast_redirect_map(fast_dir)
+                nb_fast_dig = hashlib.sha256(json.dumps(sorted(nb_fast_rmap.items())).encode("utf-8")).hexdigest()[:12] if nb_fast_rmap else "off"
                 sh_key = hashlib.sha256()
                 sh_key.update(
-                    f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|rr={int(rip_rel_nt)}:{nt_size_of_image}|rc={int(regcall_internal)}|".encode("utf-8")
+                    f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|rr={int(rip_rel_nt)}:{nt_size_of_image}|rc={int(regcall_internal)}|nbf={nb_fast_dig}|".encode("utf-8")
                 )
                 sh_key.update("|".join(sup_cflags).encode("utf-8"))
                 sh_key.update(b"\0TOOLS\0")
@@ -9543,6 +9871,10 @@ def build_payload_dll(
                 sh_key.update(inspect.getsource(_specialize_fear_vec_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_downgrade_de_mem_modes_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_strip_private_frame_volatile_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_ensure_eh_asynch_flag_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_mark_gs_base_readonly_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_lower_seh_except1_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_redirect_internal_nb_fast_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_scrub_zero_p0_calls_ir).encode("utf-8"))
                 if regcall_internal:
                     sh_key.update(inspect.getsource(_convert_internal_sysv_to_regcall_ir).encode("utf-8"))
@@ -9615,6 +9947,9 @@ def build_payload_dll(
                         dm_txt, n_sv = _convert_internal_fastcc_to_sysv(dm_txt, api_syms=api_set)
                         dm_txt, n_vw_ops, n_vw_hlp, n_vw_w64 = _specialize_fear_vec_sse2_ir(dm_txt)
                         dm_txt, n_nv_fn, n_nv_ld, n_nv_st = _strip_private_frame_volatile_ir(dm_txt)
+                        dm_txt, n_gs_ro = _mark_gs_base_readonly_ir(dm_txt)
+                        dm_txt, n_nbf = _redirect_internal_nb_fast_ir(dm_txt, nb_fast_rmap)
+                        dm_txt = _ensure_eh_asynch_flag_ir(dm_txt)
                         full_dm_ll.write_text(dm_txt, encoding="utf-8")
                         opt_in = full_dm_ll
                         print(
@@ -9622,7 +9957,7 @@ def build_payload_dll(
                             f"sargs_hoist={n_hs_fn:,} fns / {n_hs_ops:,} ops / -{n_hs_b:,} B "
                             f"lkf_promoted={n_lp_fn:,} fns / {n_lp_ops:,} ops "
                             f"vec_sse2={n_vw_ops:,} ops / {n_vw_hlp} hlp / {n_vw_w64} win64 "
-                            f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st sysv_rw={n_sv:,}"
+                            f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st gs_ro={n_gs_ro} nbf_rw={n_nbf} sysv_rw={n_sv:,}"
                         )
                     bbe.run([
                         opt_exe,
@@ -10660,7 +10995,12 @@ def _outline_seh_safe_asm(
     p2_tgts: list[str] = []
     p2_mid_ok: list[bool] = []
     for idx, ln in enumerate(out_lines):
-        if ln == "":
+        if ln == "" or idx in skip_seh_lines:
+            if len(p2_tgts) >= 2:
+                p2_runs.append((list(p2_li), list(p2_tgts), list(p2_mid_ok)))
+            p2_li.clear()
+            p2_tgts.clear()
+            p2_mid_ok.clear()
             continue
         tgt = ""
         mid_ok = False
@@ -12459,6 +12799,7 @@ def main() -> int:
             seh_cspec_rva=seh_cspec_rva,
             rip_rel_delta_rva=rip_rel_delta_rva,
             nt_size_of_image=nt_size_of_image,
+            fast_dir=args.fast_dir.resolve() if args.fast_dir is not None else None,
             regcall_internal=args.regcall_internal,
         )
 

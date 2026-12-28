@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-20 hot kernel/IRQL/hypercall leaves
+// (see analysis/specs/NT-KE-FAST-0002.md; Win11 26H2 10.0.26100.9457 RVAs):
+//   - sub_140449250               (0x449250 — v48_noea 0x7f stack sp+384)
+//   - sub_1404f5088               (0x4f5088 — IRQL drop accounting, 960 refs)
+//   - sub_1404f50ec               (0x4f50ec — IRQL raise accounting, 766 refs)
+//   - sub_14022b530               (0x22b530 — hypercall 0x10008, 605 refs)
+//   - sub_14022b560               (0x22b560 — processor state predicate, 605 refs)
+//   - KeLeaveCriticalRegion       (0x2744b0 — wdm.h, 717 refs)
+//   - KeAcquireSpinLockRaiseToDpc (0x211c70 — wdm.h, 589 refs)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B20_TABLE_BASE_PTR: u64 = 0x00E1_0470u64
+pub const NT_RVA_B20_IRQL_TRACK_FLAGS: u64 = 0x00FC_6D60u64
+pub const NT_RVA_B20_IRQL_DROP_NOTIFY: u64 = 0x0027_9DD0u64
+pub const NT_RVA_B20_HVL_INVOKE_HYPERCALL: u64 = 0x0022_F700u64
+pub const NT_RVA_B20_PROC_BLOCK_ARRAY: u64 = 0x00FC_8C80u64
+pub const NT_RVA_B20_KI_CHECK_KERNEL_APC: u64 = 0x0034_C250u64
+pub const NT_RVA_B20_SPIN_INSTRUMENT_FLAGS: u64 = 0x00FC_6B46u64
+pub const NT_RVA_B20_SPIN_INSTRUMENT_BYPASS: u64 = 0x00F0_D498u64
+pub const NT_RVA_B20_SPIN_ACQUIRE_INST: u64 = 0x0021_1CF0u64
+pub const NT_RVA_B20_SPIN_ACQUIRE_WAIT: u64 = 0x0021_1DC0u64
+
+pub const PRCB_GS_OFFSET_B20: u64 = 0x20u64
+pub const KTHREAD_GS_OFFSET_B20: u64 = 0x188u64
+pub const PRCB_SCHED_STATE_OFFSET: u64 = 0x8EB8u64
+pub const PRCB_ACTIVE_FLAGS_OFFSET: u64 = 0x23u64
+pub const SCHED_IRQL_MASK_OFFSET: u64 = 0x14u64
+pub const KTHREAD_APC_LIST_OFFSET: u64 = 0x98u64
+pub const KTHREAD_SPECIAL_APC_DISABLE_OFFSET: u64 = 0x1E6u64
+pub const HV_CALL_CODE_B20: u64 = 0x0001_0008u64
+
+@overflow(wrap)
+pub fn irql_drop_keep_mask(new_irql: u8) -> u32 {
+    let shift = new_irql.to_u64() + 1u64
+    let high_bits = ((0xFFFF_FFFF_FFFF_FFFFu64 << shift) & 0xFFFFu64).to_u32()
+    high_bits ^ 0xFFFF_FFFFu32
+}
+
+@overflow(wrap)
+pub fn irql_raise_bits(old_irql: u8, new_irql: u8) -> u32 {
+    if old_irql == new_irql {
+        return 1u32 << new_irql.to_u32()
+    }
+    let lo_hi = (1u64 << (new_irql.to_u64() + 1u64)) - 1u64
+    let above_old = 0xFFFF_FFFF_FFFF_FFFFu64 << (old_irql.to_u64() + 1u64)
+    (lo_hi & above_old).to_u32() & 0xFFFF_FFFCu32
+}
+
+@export("nb_fast_sub_140449250")
+@overflow(wrap)
+pub fn nb_fast_sub_140449250(idx: i32) -> u32 needs { Hal } {
+    let tbl = Hal.raw_load_u64(Hal.image_base() + NT_RVA_B20_TABLE_BASE_PTR)
+    Hal.raw_load_u32(tbl + idx.to_i64().to_u64())
+}
+
+@export("nb_fast_sub_1404f5088")
+@overflow(wrap)
+pub fn nb_fast_sub_1404f5088(old_irql: u8, new_irql: u8) needs { Hal } {
+    let base = Hal.image_base()
+    if (Hal.raw_load_u32(base + NT_RVA_B20_IRQL_TRACK_FLAGS) & 1u32) == 0u32 {
+        return
+    }
+    if old_irql > 15u8 || new_irql > 15u8 || old_irql < 2u8 {
+        return
+    }
+    let prcb = Hal.gs_load_u64(PRCB_GS_OFFSET_B20)
+    let state = Hal.raw_load_u64(prcb + PRCB_SCHED_STATE_OFFSET)
+    let keep = irql_drop_keep_mask(new_irql)
+    let next = Hal.raw_load_u32(state + SCHED_IRQL_MASK_OFFSET) & keep
+    Hal.raw_store_u32(state + SCHED_IRQL_MASK_OFFSET, next)
+    if next == 0u32 {
+        let _ = Hal.call_va1(base + NT_RVA_B20_IRQL_DROP_NOTIFY, prcb)
+    }
+}
+
+@overflow(wrap)
+priv fn irql_raise_account_impl(base: u64, old_irql: u8, new_irql: u8) needs { Hal } {
+    if (Hal.raw_load_u32(base + NT_RVA_B20_IRQL_TRACK_FLAGS) & 1u32) == 0u32 {
+        return
+    }
+    if old_irql > 15u8 || new_irql < 2u8 || new_irql > 15u8 {
+        return
+    }
+    let prcb = Hal.gs_load_u64(PRCB_GS_OFFSET_B20)
+    let state = Hal.raw_load_u64(prcb + PRCB_SCHED_STATE_OFFSET)
+    let bits = irql_raise_bits(old_irql, new_irql)
+    let cur = Hal.raw_load_u32(state + SCHED_IRQL_MASK_OFFSET)
+    Hal.raw_store_u32(state + SCHED_IRQL_MASK_OFFSET, cur | bits)
+}
+
+@export("nb_fast_sub_1404f50ec")
+@overflow(wrap)
+pub fn nb_fast_sub_1404f50ec(old_irql: u8, new_irql: u8) needs { Hal } {
+    irql_raise_account_impl(Hal.image_base(), old_irql, new_irql)
+}
+
+@export("nb_fast_sub_14022b530")
+@overflow(wrap)
+pub fn nb_fast_sub_14022b530(arg: u32) -> u64 needs { Hal } {
+    let va = Hal.image_base() + NT_RVA_B20_HVL_INVOKE_HYPERCALL
+    Hal.call_va3(va, HV_CALL_CODE_B20, arg.to_u64(), 0u64)
+}
+
+@export("nb_fast_sub_14022b560")
+@overflow(wrap)
+pub fn nb_fast_sub_14022b560() -> u8 needs { Hal } {
+    if Hal.read_cr8().to_u8() < 2u8 {
+        return 1u8
+    }
+    let prcb = Hal.gs_load_u64(PRCB_GS_OFFSET_B20)
+    if Hal.raw_load_u64(prcb + PRCB_SCHED_STATE_OFFSET) == 0u64 {
+        return 1u8
+    }
+    let base = Hal.image_base()
+    let count = Hal.raw_load_u32(base + NT_RVA_KE_ACTIVE_PROC_COUNT_ALL)
+    let i: u32 = 0u32
+    while i < count {
+        let p = Hal.raw_load_u64(base + NT_RVA_B20_PROC_BLOCK_ARRAY + (i.to_u64() << 3u64))
+        if (Hal.raw_load_u8(p + PRCB_ACTIVE_FLAGS_OFFSET) & 1u8) != 0u8 {
+            let s = Hal.raw_load_u64(p + PRCB_SCHED_STATE_OFFSET)
+            if s == 0u64 {
+                return 1u8
+            }
+            if Hal.raw_load_u8(s + 0x41u64) == 0u8 {
+                return 1u8
+            }
+            if Hal.raw_load_u8(s + 0x40u64) == 0u8 {
+                return 1u8
+            }
+        }
+        i = i + 1u32
+    }
+    0u8
+}
+
+@export("nb_fast_KeLeaveCriticalRegion")
+@overflow(wrap)
+pub fn nb_fast_ke_leave_critical_region() needs { Hal } {
+    let thread = Hal.gs_load_u64(KTHREAD_GS_OFFSET_B20)
+    let next = Hal.raw_load_u16(thread + KTHREAD_KERNEL_APC_DISABLE_OFFSET) + 1u16
+    Hal.raw_store_u16(thread + KTHREAD_KERNEL_APC_DISABLE_OFFSET, next)
+    if next == 0u16 {
+        let head = thread + KTHREAD_APC_LIST_OFFSET
+        if Hal.raw_load_u64(head) != head && Hal.raw_load_u16(thread + KTHREAD_SPECIAL_APC_DISABLE_OFFSET) == 0u16 {
+            let _ = Hal.call_va0(Hal.image_base() + NT_RVA_B20_KI_CHECK_KERNEL_APC)
+        }
+    }
+}
+
+@export("nb_fast_KeAcquireSpinLockRaiseToDpc")
+@overflow(wrap)
+pub fn nb_fast_ke_acquire_spin_lock_raise_to_dpc(lock: u64) -> u8 needs { Hal } {
+    let old = Hal.read_cr8().to_u8()
+    Hal.write_cr8(2u64)
+    let base = Hal.image_base()
+    if Hal.raw_load_u32(base + NT_RVA_B20_IRQL_TRACK_FLAGS) != 0u32 {
+        irql_raise_account_impl(base, old, 2u8)
+    }
+    if (Hal.raw_load_u8(base + NT_RVA_B20_SPIN_INSTRUMENT_FLAGS) & 0x21u8) != 0u8
+        && Hal.raw_load_u32(base + NT_RVA_B20_SPIN_INSTRUMENT_BYPASS) == 0u32
+    {
+        let _ = Hal.call_va1(base + NT_RVA_B20_SPIN_ACQUIRE_INST, lock)
+    } else if Hal.atomic_bts_u64(lock, 0u32) != 0u8 {
+        let _ = Hal.call_va1(base + NT_RVA_B20_SPIN_ACQUIRE_WAIT, lock)
+    }
+    old
+}

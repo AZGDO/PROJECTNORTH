@@ -399,6 +399,17 @@ pub fn main() {
     nb_fast_exf_release_rundown_protection(0u64)
     nb_fast_ex_release_rundown_ca(0u64)
     nb_fast_iof_complete_request(0u64, 0u8)
+    let _ = nb_fast_ke_query_unbiased_interrupt_time()
+    let _ = nb_fast_io_get_activity_id_irp(0u64, 0u64)
+    let _ = nb_fast_ke_query_active_processor_count_ex(0u16)
+    let _ = nb_fast_exf_acquire_rundown_protection(0u64)
+    let _ = nb_fast_sub_140449250(0i32)
+    nb_fast_sub_1404f5088(0u8, 0u8)
+    nb_fast_sub_1404f50ec(0u8, 0u8)
+    let _ = nb_fast_sub_14022b530(0u32)
+    let _ = nb_fast_sub_14022b560()
+    nb_fast_ke_leave_critical_region()
+    let _ = nb_fast_ke_acquire_spin_lock_raise_to_dpc(0u64)
     }
     }
 }

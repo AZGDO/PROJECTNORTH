@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-19 hot WDK leaves (see analysis/specs/NT-KE-FAST-0001.md;
+// target-build RVAs apply to Win11 26H2 10.0.26100.9457):
+//   - KeQueryUnbiasedInterruptTime    (0x43e280, wdm.h — x2 on v48_noea 0x7f stack)
+//   - IoGetActivityIdIrp              (0x416bd0, ntddk.h — x2 on v48_noea 0x7f stack)
+//   - KeQueryActiveProcessorCountEx   (0x302b00, ntddk.h — on v48_noea 0x7f stack)
+//   - ExfAcquireRundownProtection     (0x21fe20, wdm.h — 504 direct call sites)
+
+namespace north_ntos_fast
+
+pub const KUSER_SHARED_INTERRUPT_TIME: u64 = 0xFFFF_F780_0000_0008u64
+pub const KUSER_SHARED_INTERRUPT_TIME_BIAS: u64 = 0xFFFF_F780_0000_03B0u64
+
+pub const NT_RVA_KE_ACTIVE_PROC_COUNT_ALL: u64 = 0x00FC_6AC0u64
+pub const NT_RVA_KE_ACTIVE_GROUP_COUNT: u64 = 0x00FC_5018u64
+pub const NT_RVA_KE_ACTIVE_GROUP_MASKS: u64 = 0x00FC_7168u64
+pub const ALL_PROCESSOR_GROUPS: u16 = 0xFFFFu16
+
+pub const STATUS_NOT_FOUND_B19: u32 = 0xC000_0225u32
+pub const IRP_ALLOC_FLAGS_OFFSET: u64 = 0x47u64
+pub const IRP_TAIL_EXTENSION_OFFSET: u64 = 0xC8u64
+pub const IRP_EXT_FLAGS_OFFSET: u64 = 0x02u64
+pub const IRP_EXT_ACTIVITY_ID_OFFSET: u64 = 0x18u64
+
+@overflow(wrap)
+pub fn unbiased_interrupt_time_diff(interrupt_time: u64, bias: u64) -> u64 {
+    interrupt_time - bias
+}
+
+@export("nb_fast_KeQueryUnbiasedInterruptTime")
+@overflow(wrap)
+pub fn nb_fast_ke_query_unbiased_interrupt_time() -> u64 needs { Hal } {
+    while true {
+        let b1 = Hal.raw_load_u64(KUSER_SHARED_INTERRUPT_TIME_BIAS)
+        let it = Hal.raw_load_u64(KUSER_SHARED_INTERRUPT_TIME)
+        let b2 = Hal.raw_load_u64(KUSER_SHARED_INTERRUPT_TIME_BIAS)
+        if b1 == b2 {
+            return unbiased_interrupt_time_diff(it, b1)
+        }
+    }
+    0u64
+}
+
+@export("nb_fast_IoGetActivityIdIrp")
+@overflow(wrap)
+pub fn nb_fast_io_get_activity_id_irp(irp: u64, guid_out: u64) -> u32 needs { Hal } {
+    let flags = Hal.raw_load_u8(irp + IRP_ALLOC_FLAGS_OFFSET)
+    if (flags & 0x80u8) != 0u8 {
+        return STATUS_NOT_FOUND_B19
+    }
+    let ext = Hal.raw_load_u64(irp + IRP_TAIL_EXTENSION_OFFSET)
+    if ext == 0u64 {
+        return STATUS_NOT_FOUND_B19
+    }
+    let ext_flags = Hal.raw_load_u8(ext + IRP_EXT_FLAGS_OFFSET)
+    if (ext_flags & 1u8) == 0u8 {
+        return STATUS_NOT_FOUND_B19
+    }
+    let ext2 = Hal.raw_load_u64(irp + IRP_TAIL_EXTENSION_OFFSET)
+    let lo = Hal.raw_load_u64(ext2 + IRP_EXT_ACTIVITY_ID_OFFSET)
+    let hi = Hal.raw_load_u64(ext2 + IRP_EXT_ACTIVITY_ID_OFFSET + 8u64)
+    Hal.raw_store_u64(guid_out, lo)
+    Hal.raw_store_u64(guid_out + 8u64, hi)
+    0u32
+}
+
+@export("nb_fast_KeQueryActiveProcessorCountEx")
+@overflow(wrap)
+pub fn nb_fast_ke_query_active_processor_count_ex(group: u16) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    if group == ALL_PROCESSOR_GROUPS {
+        return Hal.raw_load_u32(base + NT_RVA_KE_ACTIVE_PROC_COUNT_ALL)
+    }
+    let max_groups = Hal.raw_load_u16(base + NT_RVA_KE_ACTIVE_GROUP_COUNT)
+    if group < max_groups {
+        let mask = Hal.raw_load_u64(base + NT_RVA_KE_ACTIVE_GROUP_MASKS + (group.to_u64() << 3u64))
+        return popcount64(mask)
+    }
+    0u32
+}
+
+@export("nb_fast_ExfAcquireRundownProtection")
+@overflow(wrap)
+pub fn nb_fast_exf_acquire_rundown_protection(ref_ptr: u64) -> u8 needs { Hal } {
+    while true {
+        let cur = Hal.raw_load_u64(ref_ptr)
+        if (cur & 1u64) != 0u64 {
+            return 0u8
+        }
+        let prev = Hal.atomic_cmpxchg_u64(ref_ptr, cur, cur + 2u64)
+        if prev == cur {
+            return 1u8
+        }
+    }
+    0u8
+}

@@ -3335,6 +3335,172 @@ entry_alloca:
         for nm in ("hal_flex_lock_btr_u32", "hal_flex_call_va2", "hal_flex_call_va3"):
             self.assertIn(nm, fpl._NATIVE_INLINE_DEFS)
 
+    def test_rewrite_seh_handler_inlines_leaf_ld_st_and_skips_p2(self) -> None:
+        asm = (
+            "fn_seh:\n"
+            "\t.seh_proc fn_seh\n"
+            "\t.seh_handler __C_specific_handler, @except\n"
+            "\t.seh_endprologue\n"
+            ".Ltmp0:\n"
+            "\tcallq\tflex_seh_ld8\n"
+            "\tcallq\tflex_seh_ld16\n"
+            "\tcallq\tflex_seh_ld32\n"
+            "\tcallq\tflex_seh_ld64\n"
+            "\tcallq\tflex_seh_st8\n"
+            "\tcallq\tflex_seh_st16\n"
+            "\tcallq\tflex_seh_st32\n"
+            "\tcallq\tflex_seh_st64\n"
+            ".Ltmp1:\n"
+            "\t.seh_endproc\n"
+            "\t.addrsig_sym __C_specific_handler\n"
+        )
+        rw = fpl._rewrite_seh_handler_asm(asm)
+        self.assertIn(".seh_handler flex_c_specific_handler_tramp, @except", rw)
+        self.assertNotIn(".addrsig_sym __C_specific_handler", rw)
+        self.assertNotIn("flex_seh_ld", rw)
+        self.assertNotIn("flex_seh_st", rw)
+        for ins in (
+            "movzbq\t(%rdi), %rax",
+            "movzwq\t(%rdi), %rax",
+            "movl\t(%rdi), %eax",
+            "movq\t(%rdi), %rax",
+            "movb\t%sil, (%rdi)",
+            "movw\t%si, (%rdi)",
+            "movl\t%esi, (%rdi)",
+            "movq\t%rsi, (%rdi)",
+        ):
+            self.assertIn(f"\t{ins}", rw)
+        self.assertIn(".Ltmp0:", rw)
+        self.assertIn(".Ltmp1:", rw)
+        # Ensure Pass 2 call-chain outliner never extracts call sequences inside `.seh_handler` procs.
+        p2_lines = []
+        for i in range(4):
+            p2_lines += [
+                f"sh_{i}:",
+                f"\t.seh_proc sh_{i}",
+                "\t.seh_handler flex_c_specific_handler_tramp, @except",
+                "\t.seh_endprologue",
+                "\tcallq\tflex_nm_0_1111",
+                "\tcallq\tflex_nm_0_2222",
+                "\tcallq\tflex_nm_0_3333",
+                "\t.seh_endproc",
+            ]
+        p2_out, _, _ = fpl._outline_seh_safe_asm("\n".join(p2_lines) + "\n")
+        self.assertNotIn("__pn_ol2_", p2_out)
+
+    def test_lower_seh_except1_eh_asynch_and_gs_ro(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            'declare i8 @"blood$fear_out_fear_out.fear_seh_enter$1111"(ptr)\n'
+            'declare i8 @"blood$fear_out_fear_out.fear_seh_leave$1111"(ptr)\n'
+            'declare i64 @"blood$fear_out_fear_out.fear_seh_hit$1111"(ptr)\n'
+            'declare i64 @"blood$fear_out_fear_out.fear_seh_code$1111"(ptr)\n'
+            'declare x86_64_sysvcc i64 @flex_sysv_read_gs_base() local_unnamed_addr\n'
+            'define hidden fastcc i64 @test_ea(ptr %arg_0, i64 %p) nounwind {\n'
+            'entry:\n'
+            '  %gs = call x86_64_sysvcc i64 @flex_sysv_read_gs_base()\n'
+            '  %e = call i8 @"blood$fear_out_fear_out.fear_seh_enter$1111"(ptr %arg_0)\n'
+            '  %pt = inttoptr i64 %p to ptr\n'
+            '  %v = load volatile i64, ptr %pt, align 1\n'
+            '  %lv = call i8 @"blood$fear_out_fear_out.fear_seh_leave$1111"(ptr %arg_0)\n'
+            '  %h = call i64 @"blood$fear_out_fear_out.fear_seh_hit$1111"(ptr %arg_0)\n'
+            '  %c = call i64 @"blood$fear_out_fear_out.fear_seh_code$1111"(ptr %arg_0)\n'
+            '  %hz = icmp ne i64 %h, 0\n'
+            '  %r0 = select i1 %hz, i64 %c, i64 %v\n'
+            '  %r = add i64 %r0, %gs\n'
+            '  ret i64 %r\n'
+            '}\n'
+        )
+        out, n_sc = fpl._lower_seh_except1_ir(ir, eh_asynch=True)
+        out, n_gs = fpl._mark_gs_base_readonly_ir(out)
+        self.assertEqual((n_sc, n_gs), (1, 1))
+        self.assertIn("@llvm.seh.try.begin()", out)
+        self.assertIn("@llvm.seh.try.end()", out)
+        self.assertIn('"eh-asynch", i32 1', out)
+        self.assertIn("memory(read)", out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "ea.ll"
+            bc_p = pathlib.Path(td) / "ea.bc"
+            s_p = pathlib.Path(td) / "ea.s"
+            ll_p.write_text(out, encoding="utf-8")
+            opt_exe = shutil.which("opt") or "/opt/homebrew/opt/llvm/bin/opt"
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([opt_exe, "-passes=default<O2>", str(ll_p), "-o", str(bc_p)])
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-fno-stack-protector", "-mno-red-zone", "-march=x86-64",
+                "-mno-avx", "-mno-sse", "-mno-sse2", "-funwind-tables",
+                "-O2", "-Wno-override-module", "-S", str(bc_p), "-o", str(s_p),
+            ])
+            s_txt = s_p.read_text(encoding="utf-8")
+            self.assertIn(".seh_handlerdata", s_txt)
+            self.assertIn("movq\t(%rbx), %rax", s_txt)
+            self.assertNotIn("flex_seh_ld", s_txt)
+
+    def test_ssse3_vec_and_nb_fast_internal_redirect(self) -> None:
+        # 1. Verify intr 27 (psubusb), 36 (pmaddubsw), 61 (pshufb), 90 (psadbw) lower cleanly.
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            '%S_v = type { i64, i64, i64, i64 }\n'
+            'declare void @"blood$fear_out_fear_out.fear_v_bin$aaaa"(ptr sret(%S_v) align 8, i64, i64, i64, ptr, ptr)\n'
+            'define hidden x86_64_sysvcc i64 @vf(ptr %arg_0, ptr %a, ptr %b, ptr %d) nounwind {\n'
+            'entry:\n'
+            '  call x86_64_sysvcc void @"blood$fear_out_fear_out.fear_v_bin$aaaa"(ptr sret(%S_v) align 8 %d, i64 27, i64 1, i64 128, ptr %a, ptr %b)\n'
+            '  call x86_64_sysvcc void @"blood$fear_out_fear_out.fear_v_bin$aaaa"(ptr sret(%S_v) align 8 %d, i64 36, i64 1, i64 128, ptr %a, ptr %b)\n'
+            '  call x86_64_sysvcc void @"blood$fear_out_fear_out.fear_v_bin$aaaa"(ptr sret(%S_v) align 8 %d, i64 61, i64 1, i64 256, ptr %a, ptr %b)\n'
+            '  call x86_64_sysvcc void @"blood$fear_out_fear_out.fear_v_bin$aaaa"(ptr sret(%S_v) align 8 %d, i64 90, i64 1, i64 128, ptr %a, ptr %b)\n'
+            '  ret i64 0\n'
+            '}\n'
+        )
+        out, n_rw, n_hlp, n_w64 = fpl._specialize_fear_vec_sse2_ir(ir)
+        self.assertEqual((n_rw, n_hlp, n_w64), (4, 4, 1))
+        self.assertIn('"+sse2,+ssse3"', out)
+        self.assertIn("llvm.x86.ssse3.pshuf.b.128", out)
+        self.assertIn("llvm.x86.ssse3.pmadd.ub.sw.128", out)
+        self.assertIn("llvm.x86.sse2.psad.bw", out)
+        self.assertIn("llvm.usub.sat.v16i8", out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "v.ll"
+            bc_p = pathlib.Path(td) / "v.bc"
+            o_p = pathlib.Path(td) / "v.obj"
+            ll_p.write_text(out, encoding="utf-8")
+            opt_exe = shutil.which("opt") or "/opt/homebrew/opt/llvm/bin/opt"
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([opt_exe, "-passes=default<O2>", str(ll_p), "-o", str(bc_p)])
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-fno-stack-protector", "-mno-red-zone", "-march=x86-64",
+                "-mno-avx", "-mno-sse", "-mno-sse2", "-O2", "-Wno-override-module",
+                "-c", str(bc_p), "-o", str(o_p),
+            ])
+            self.assertGreater(o_p.stat().st_size, 0)
+
+        # 2. Verify _redirect_internal_nb_fast_ir rewrites matching fear_out bodies cleanly.
+        ir2 = (
+            'define weak hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_memcmp$abcd"(ptr noalias nonnull align 8 dereferenceable(64) %arg_0, i64 noundef %arg_1, i64 noundef %arg_2, i64 noundef %arg_3) {\n'
+            'entry:\n'
+            '  ret i64 99\n'
+            '}\n'
+            'define internal x86_64_sysvcc noundef range(i64 0, 4294967296) i64 @"blood$fear_out_fear_out.f_sub_1403cb2f0$1234"(ptr noalias nonnull align 8 dereferenceable(64) %arg_0, i64 noundef %arg_1) {\n'
+            'entry:\n'
+            '  ret i64 88\n'
+            '}\n'
+            'define internal x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_sub_1403cb2f0$5678"(ptr %arg_0) {\n'
+            'entry:\n'
+            '  ret i64 77\n'
+            '}\n'
+        )
+        rmap = {
+            "memcmp": ("nb_fast_memcmp", "i32", ["i64", "i64", "i64"], True),
+            "sub_1403cb2f0": ("nb_fast_ExfReleaseRundownProtection", "void", ["i64"], False),
+        }
+        out2, n2 = fpl._redirect_internal_nb_fast_ir(ir2, rmap)
+        self.assertEqual(n2, 2)
+        self.assertIn("call win64cc i32 @nb_fast_memcmp(i64 %arg_1, i64 %arg_2, i64 %arg_3)", out2)
+        self.assertIn("sext i32 %r to i64", out2)
+        self.assertIn("call win64cc void @nb_fast_ExfReleaseRundownProtection(i64 %arg_1)", out2)
+        self.assertIn("ret i64 77", out2)  # missing %arg_1 left untouched
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
