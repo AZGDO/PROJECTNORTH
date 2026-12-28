@@ -2839,7 +2839,7 @@ entry_alloca:
                 ("bin", 62, 4, 128, None), ("bin", 62, 4, 256, None),
                 ("bin", 63, 3, 128, None), ("bin", 63, 3, 256, None), ("bin", 63, 4, 128, None), ("bin", 63, 4, 256, None),
                 ("bin", 67, 4, 128, None), ("bin", 68, 4, 128, None),
-                ("un", 64, 3, 256, None), ("un", 100, 4, 128, None),
+                ("un", 64, 3, 256, None), ("un", 78, 3, 128, None), ("un", 81, 4, 128, None), ("un", 100, 4, 128, None),
                 ("un_imm", 51, 0, 128, 0), ("un_imm", 51, 0, 128, 5), ("un_imm", 51, 0, 128, 8), ("un_imm", 51, 0, 128, 12), ("un_imm", 51, 0, 128, 16),
                 ("un_imm", 52, 0, 128, 0), ("un_imm", 52, 0, 128, 5), ("un_imm", 52, 0, 128, 8), ("un_imm", 52, 0, 128, 12), ("un_imm", 52, 0, 128, 16),
                 ("un_imm", 58, 3, 128, 0x93), ("un_imm", 59, 2, 128, 0x4E), ("un_imm", 60, 2, 128, 0xB1),
@@ -2915,6 +2915,21 @@ entry_alloca:
                     if intr == 64:
                         v0 = ge(a, 0)
                         for i in range(bits // eb): se(i, v0)
+                    elif intr == 78:
+                        nd = 8 if bits >= 256 else 4
+                        for i in range(nd):
+                            sv = struct.unpack_from("<i", a, i * 4)[0]
+                            struct.pack_into("<f", out, i * 4, float(sv))
+                    elif intr == 81:
+                        nq = 4 if bits >= 256 else 2
+                        for i in range(nq):
+                            sv = struct.unpack_from("<i", a, i * 4)[0]
+                            struct.pack_into("<d", out, i * 8, float(sv))
+                    elif intr == 100:
+                        nq = 4 if bits >= 256 else 2
+                        for i in range(nq):
+                            fv = struct.unpack_from("<f", a, i * 4)[0]
+                            struct.pack_into("<d", out, i * 8, float(fv))
                 elif kind == "un_imm" and imm is not None:
                     if intr in (51, 52):
                         sh = imm & 0xFF
