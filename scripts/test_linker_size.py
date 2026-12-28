@@ -4573,6 +4573,33 @@ entry_alloca:
         self.assertIn("define void @f_gap", out_ir)
         self.assertIn("define void @f_seh", out_ir)
 
+    def test_seh_finally_cleanuppad_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "@__nt_rva_0 = external global i8\n"
+            "declare void @risky(i64)\n"
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_fin$deadbeef"(i64, i64, i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64)\n'
+            "define dso_local x86_64_sysvcc i64 @flex_nx_0_2c05f0(ptr %arg_0, i64 %a0, i64 %a1, i64 %a2, i64 %a3) nounwind {\n"
+            "entry_alloca:\n"
+            "  %est = sub i64 %a0, 72\n"
+            "  br label %bb_1\n"
+            "bb_1:\n"
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_fin$deadbeef"(i64 1, i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 7138832) to i64), i64 %est)\n'
+            "  call void @risky(i64 %est)\n"
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 1)\n'
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out_ir, n = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
+        self.assertEqual(n, 1)
+        self.assertIn("cleanuppad within none []", out_ir)
+        self.assertIn("cleanupret from %__seh_cp_0 unwind to caller", out_ir)
+        self.assertIn("@flex_sysv_call_x64_sp0(i64 %__seh_fva_0, i64 1, i64 %__seh_est_0, i64 0, i64 0, i64 undef)", out_ir)
+        self.assertIn("store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 7138832) to i64), ptr %__seh_fva_s0", out_ir)
+        self.assertIn("store i64 %est, ptr %__seh_est_s0", out_ir)
+        self.assertIn("declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp0(i64, i64, i64, i64, i64, i64)", out_ir)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
