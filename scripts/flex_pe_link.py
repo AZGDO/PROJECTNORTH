@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v78_ea_gated_lkf_dead_shadow_lockbt_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v39_seh1"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v24_ea_strip_nbfai_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v26_b21fix_nblkf_ea_strip_nbfai_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -275,6 +275,28 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         "  %fn = inttoptr i64 %va to ptr\n"
         "  %r = tail call i64 %fn(i64 %a0, i64 %a1, i64 %a2)\n"
         "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va4": (
+        "define available_externally i64 @hal_flex_call_va4(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = tail call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va5": (
+        "define available_externally i64 @hal_flex_call_va5(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_retaddr": (
+        "declare ptr @llvm.returnaddress(i32 immarg) nounwind readnone\n"
+        "define available_externally i64 @hal_flex_retaddr() alwaysinline nounwind {\n"
+        "  %p = call ptr @llvm.returnaddress(i32 0)\n"
+        "  %v = ptrtoint ptr %p to i64\n"
+        "  ret i64 %v\n"
         "}"
     ),
 }
@@ -10102,6 +10124,25 @@ def build_payload_dll(
                             lkf_good.update(_g)
                             lkf_bad.update(_b)
                     lkf_preserves_arg0 = frozenset(lkf_good - lkf_bad)
+                    if nb_fast_rmap:
+                        _nb_syms: set[str] = set()
+                        for _lp in kept_ir:
+                            if "-shard_" in _lp.name:
+                                for _mm in _NB_FAST_FEAR_DEF_RE.finditer(_lp.read_text(encoding="utf-8", errors="ignore")):
+                                    _hdr_nb, _fn_nb, _par_nb = _mm.group(1), _mm.group(2), _mm.group(3)
+                                    _sp_nb = nb_fast_rmap.get(_fn_nb)
+                                    if _sp_nb is None:
+                                        continue
+                                    if not re.search(r'\bi64\s+@"?blood\$fear_out_fear_out\.f_', _hdr_nb):
+                                        continue
+                                    _pf_nb = set(re.findall(r"%arg_\d+\b", _par_nb))
+                                    if any(f"%arg_{_ai + 1}" not in _pf_nb for _ai in range(len(_sp_nb[2]))):
+                                        continue
+                                    _sm = _SEH_FN_NAME_RE.search(_hdr_nb)
+                                    if _sm is not None:
+                                        _nb_syms.add(_sm.group(1).strip('"'))
+                        if _nb_syms:
+                            lkf_preserves_arg0 = lkf_preserves_arg0 | _nb_syms
                     with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
                         s1_res = list(pool.map(_opt_stage1, list(enumerate(bins))))
                     s1_bcs = [p for p, _ in s1_res]

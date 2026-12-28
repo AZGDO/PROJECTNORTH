@@ -410,6 +410,14 @@ pub fn main() {
     let _ = nb_fast_sub_14022b560()
     nb_fast_ke_leave_critical_region()
     let _ = nb_fast_ke_acquire_spin_lock_raise_to_dpc(0u64)
+    let _ = nb_fast_ke_get_current_node_number()
+    let _ = nb_fast_iof_call_driver(0u64, 0u64)
+    nb_fast_sub_1408651c0(0u64, 0u64)
+    let _ = nb_fast_sub_14085e4e0(0u64, 0u64)
+    let _ = nb_fast_sub_14085d200(0u64, 0u32, 0u64)
+    nb_fast_sub_140275bf0(0u64)
+    let _ = nb_fast_obf_dereference_object(0u64)
+    let _ = nb_fast_obf_dereference_object_with_tag(0u64, 0u32)
     }
     }
 }

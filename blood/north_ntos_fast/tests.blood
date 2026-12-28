@@ -208,3 +208,12 @@ test "batch20 irql drop and raise mask helpers" {
     assert irql_raise_bits(3u8, 2u8) == 0x0000_0000u32
     assert irql_raise_bits(0u8, 15u8) == 0x0000_FFFCu32
 }
+
+test "batch21 ob type decode cm cell addr and power intercept" {
+    assert ob_type_index_decode(0x0000_0000_0000_1200u64, 0x05u8, 0x33u8) == 0x24u64
+    assert cm_flat_cell_addr(0x10000u64, 0x20u32) == 0x11024u64
+    assert io_is_power_intercept(0x16u8, 2u8)
+    assert io_is_power_intercept(0x16u8, 3u8)
+    assert !io_is_power_intercept(0x16u8, 0u8)
+    assert !io_is_power_intercept(0x03u8, 2u8)
+}

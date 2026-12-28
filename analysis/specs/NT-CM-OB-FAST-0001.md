@@ -8,15 +8,14 @@
 
 ### `NT-CM-0100`: Hive Cell Release Wrapper (`0x8651c0`)
 - Inputs: `unused: u64`, `cell_ref: *mut HCELL_REF` (8 bytes). Returns: none (`void`).
-- Stores `0x0000_0000_FFFF_FFFFu64` at `cell_ref` (sets cell index to `HCELL_NIL`, clears context word).
-- Calls `nt_base + 0x00BC_78D0(cell_ref + 4)`.
+- Stores `0x0000_0000_FFFF_FFFFu64` at `cell_ref` (sets cell index to `HCELL_NIL` and clears the trailing 16-bit tracking word at `+4`).
 
-### `NT-CM-0101`: Hive Cell Lookup Checked (`0x85e4e0`)
-- Inputs: `hive: u64`, `cell_ref: *const u32`. Returns: `u64` (cell pointer, never returns if NULL).
+### `NT-CM-0101`: Hive Cell Check & Release (`0x85e4e0`)
+- Inputs: `hive: u64`, `cell_ref: *mut HCELL_REF`. Returns: `u64` (`0` after release).
 - Reads `cell = *(u32*)cell_ref`.
 - Calls `p = nt_base + 0x00BC_7710(hive, cell)`.
 - If `p == 0`, calls `KeBugCheckEx(0x51, 1, hive, cell, 0x2CD)`.
-- Returns `p`.
+- Clears `*(u16*)(cell_ref + 4) = 0`, stores `*(u64*)cell_ref = 0x0000_0000_FFFF_FFFFu64` (matching `0xbc7790` + `0x85e2e0` -> `0x85e4b0` -> `0xbc78d0`), and returns `0`.
 
 ### `NT-CM-0102`: Flat Hive Cell Address & Record (`0x85d200`)
 - Inputs: `hive: u64`, `cell: u32`, `cell_ref_out: *mut u32`. Returns: `u64`.

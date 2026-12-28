@@ -37,6 +37,9 @@ extern service Hal {
     fn call_va1(va: u64, a0: u64) -> u64 = "hal_flex_call_va1";
     fn call_va2(va: u64, a0: u64, a1: u64) -> u64 = "hal_flex_call_va2";
     fn call_va3(va: u64, a0: u64, a1: u64, a2: u64) -> u64 = "hal_flex_call_va3";
+    fn call_va4(va: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 = "hal_flex_call_va4";
+    fn call_va5(va: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 = "hal_flex_call_va5";
+    fn retaddr() -> u64 = "hal_flex_retaddr";
 }
 
 // ---------------------------------------------------------------------------

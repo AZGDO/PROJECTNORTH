@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-21 hot CM/KE/OB/IO routines
+// (see analysis/specs/NT-CM-OB-FAST-0001.md; Win11 26H2 10.0.26100.9457 RVAs):
+//   - IofCallDriver                (0x2b21d0 — wdm.h, 4x on v51_opt11 0x7f stack!)
+//   - KeGetCurrentNodeNumber       (0x4201d0 — ntddk.h, v51_opt11 0x7f stack)
+//   - ObfDereferenceObject         (0x2bbbd0 — wdm.h, 847 refs)
+//   - ObfDereferenceObjectWithTag  (0x2ba160 — wdm.h, 730 refs)
+//   - sub_14085e4e0                (0x85e4e0 — CM checked cell lookup, 499 refs)
+//   - sub_1408651c0                (0x8651c0 — CM cell release wrapper, 444 refs)
+//   - sub_14085d200                (0x85d200 — CM flat cell address, 342 refs)
+//   - sub_140275bf0                (0x275bf0 — KeLeaveCriticalRegionThread, 326 refs)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B21_KE_BUGCHECK_EX: u64 = 0x004F_D130u64
+pub const NT_RVA_B21_OB_TRACE_ENABLED: u64 = 0x00FC_5010u64
+pub const NT_RVA_B21_OB_TRACE_FN: u64 = 0x0021_A1E4u64
+pub const NT_RVA_B21_OB_TYPE_COOKIE: u64 = 0x00FC_6E8Cu64
+pub const NT_RVA_B21_OB_TYPE_TABLE: u64 = 0x00FC_7840u64
+pub const NT_RVA_B21_OB_INFO_MASK_OFF: u64 = 0x00F0_F5A0u64
+pub const NT_RVA_B21_OB_NAME_CLEANUP: u64 = 0x009E_4200u64
+pub const NT_RVA_B21_OB_REMOVE_TRACE: u64 = 0x009E_4348u64
+pub const NT_RVA_B21_OB_REMOVE_OBJECT: u64 = 0x0086_D000u64
+pub const NT_RVA_B21_OB_DEFER_HEAD: u64 = 0x00F0_F3C8u64
+pub const NT_RVA_B21_OB_DEFER_WORK_ITEM: u64 = 0x00F0_F400u64
+pub const NT_RVA_B21_OB_DEFER_DPC: u64 = 0x00F0_F440u64
+pub const NT_RVA_B21_KE_CAN_DELETE_OBJ: u64 = 0x002B_A8E0u64
+pub const NT_RVA_B21_KE_GET_EFF_IRQL: u64 = 0x002B_A8B0u64
+pub const NT_RVA_B21_EX_QUEUE_WORK_ITEM: u64 = 0x002B_BDA0u64
+pub const NT_RVA_B21_KE_INSERT_QUEUE_DPC: u64 = 0x0021_1450u64
+pub const NT_RVA_B21_HVP_RELEASE_CELL: u64 = 0x00BC_78D0u64
+pub const NT_RVA_B21_HVP_GET_CELL: u64 = 0x00BC_7710u64
+pub const NT_RVA_B21_IOP_DRV_VERIFIER_MODE: u64 = 0x00FC_6DA4u64
+pub const NT_RVA_B21_IOP_VERIFIER_CALL_3: u64 = 0x004A_C650u64
+pub const NT_RVA_B21_IOP_VERIFIER_CALL_OTHER: u64 = 0x00BB_5D40u64
+pub const NT_RVA_B21_PO_HANDLE_POWER_IRP: u64 = 0x0028_48B8u64
+
+pub const OB_DEFAULT_TAG_B21: u32 = 0x746C_6644u32
+pub const OB_HEADER_SIZE_B21: u64 = 0x30u64
+pub const IRP_CURRENT_LOCATION_OFFSET: u64 = 0x43u64
+pub const IRP_CURRENT_STACK_OFFSET: u64 = 0xB8u64
+pub const IO_STACK_LOCATION_SIZE: u64 = 0x48u64
+pub const IRP_MJ_POWER_B21: u8 = 0x16u8
+
+@overflow(wrap)
+pub fn ob_type_index_decode(hdr: u64, raw_type_idx: u8, cookie: u8) -> u64 {
+    ((hdr >> 8u64) & 0xFFu64) ^ raw_type_idx.to_u64() ^ cookie.to_u64()
+}
+
+@overflow(wrap)
+pub fn cm_flat_cell_addr(base_ptr: u64, cell: u32) -> u64 {
+    base_ptr + 0x1004u64 + cell.to_u64()
+}
+
+@overflow(wrap)
+pub fn io_is_power_intercept(major: u8, minor: u8) -> bool {
+    major == IRP_MJ_POWER_B21 && (minor == 2u8 || minor == 3u8)
+}
+
+@export("nb_fast_KeGetCurrentNodeNumber")
+@overflow(wrap)
+pub fn nb_fast_ke_get_current_node_number() -> u16 needs { Hal } {
+    let prcb = Hal.gs_load_u64(PRCB_GS_OFFSET_B20)
+    let node = Hal.raw_load_u64(prcb + 0xC0u64)
+    Hal.raw_load_u16(node + 0x8Au64)
+}
+
+@export("nb_fast_IofCallDriver")
+@overflow(wrap)
+pub fn nb_fast_iof_call_driver(device: u64, irp: u64) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let vmode = Hal.raw_load_u32(base + NT_RVA_B21_IOP_DRV_VERIFIER_MODE)
+    if vmode != 0u32 {
+        if vmode == 3u32 {
+            return Hal.call_va2(base + NT_RVA_B21_IOP_VERIFIER_CALL_3, device, irp).to_u32()
+        }
+        return Hal.call_va3(base + NT_RVA_B21_IOP_VERIFIER_CALL_OTHER, device, irp, Hal.retaddr()).to_u32()
+    }
+    let loc = Hal.raw_load_u8(irp + IRP_CURRENT_LOCATION_OFFSET) - 1u8
+    Hal.raw_store_u8(irp + IRP_CURRENT_LOCATION_OFFSET, loc)
+    if loc.to_i8() <= 0i8 {
+        let _ = Hal.call_va5(base + NT_RVA_B21_KE_BUGCHECK_EX, 0x35u64, irp, 0u64, 0u64, 0u64)
+        return 0u32
+    }
+    let sp = Hal.raw_load_u64(irp + IRP_CURRENT_STACK_OFFSET) - IO_STACK_LOCATION_SIZE
+    Hal.raw_store_u64(irp + IRP_CURRENT_STACK_OFFSET, sp)
+    Hal.raw_store_u64(sp + 0x28u64, device)
+    let major = Hal.raw_load_u8(sp)
+    if major == IRP_MJ_POWER_B21 {
+        let minor = Hal.raw_load_u8(sp + 1u64)
+        if io_is_power_intercept(major, minor) {
+            return Hal.call_va2(base + NT_RVA_B21_PO_HANDLE_POWER_IRP, irp, 0u64).to_u32()
+        }
+    }
+    let drv = Hal.raw_load_u64(device + 0x08u64)
+    let fn_ptr = Hal.raw_load_u64(drv + 0x70u64 + (major.to_u64() << 3u64))
+    Hal.call_va2(fn_ptr, device, irp).to_u32()
+}
+
+@export("nb_fast_sub_1408651c0")
+@overflow(wrap)
+pub fn nb_fast_sub_1408651c0(_unused: u64, cell_ref: u64) needs { Hal } {
+    Hal.raw_store_u64(cell_ref, 0x0000_0000_FFFF_FFFFu64)
+}
+
+@export("nb_fast_sub_14085e4e0")
+@overflow(wrap)
+pub fn nb_fast_sub_14085e4e0(hive: u64, cell_ref: u64) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let cell = Hal.raw_load_u32(cell_ref)
+    let p = Hal.call_va2(base + NT_RVA_B21_HVP_GET_CELL, hive, cell.to_u64())
+    if p == 0u64 {
+        let _ = Hal.call_va5(base + NT_RVA_B21_KE_BUGCHECK_EX, 0x51u64, 1u64, hive, cell.to_u64(), 0x2CDu64)
+    }
+    Hal.raw_store_u16(cell_ref + 4u64, 0u16)
+    Hal.raw_store_u64(cell_ref, 0x0000_0000_FFFF_FFFFu64)
+    0u64
+}
+
+@export("nb_fast_sub_14085d200")
+@overflow(wrap)
+pub fn nb_fast_sub_14085d200(hive: u64, cell: u32, cell_ref_out: u64) -> u64 needs { Hal } {
+    if cell == 0xFFFF_FFFFu32 {
+        let _ = Hal.call_va5(
+            Hal.image_base() + NT_RVA_B21_KE_BUGCHECK_EX,
+            0x51u64, 0x32u64, 1u64, hive, 0xFFFF_FFFFu64,
+        )
+    }
+    let base_ptr = Hal.raw_load_u64(hive + 0x40u64)
+    Hal.raw_store_u32(cell_ref_out, cell)
+    cm_flat_cell_addr(base_ptr, cell)
+}
+
+@overflow(wrap)
+priv fn leave_critical_region_thread_impl(thread: u64) needs { Hal } {
+    let next = Hal.raw_load_u16(thread + KTHREAD_KERNEL_APC_DISABLE_OFFSET) + 1u16
+    Hal.raw_store_u16(thread + KTHREAD_KERNEL_APC_DISABLE_OFFSET, next)
+    if next == 0u16 {
+        let head = thread + KTHREAD_APC_LIST_OFFSET
+        if Hal.raw_load_u64(head) != head && Hal.raw_load_u16(thread + KTHREAD_SPECIAL_APC_DISABLE_OFFSET) == 0u16 {
+            let _ = Hal.call_va0(Hal.image_base() + NT_RVA_B20_KI_CHECK_KERNEL_APC)
+        }
+    }
+}
+
+@export("nb_fast_sub_140275bf0")
+@overflow(wrap)
+pub fn nb_fast_sub_140275bf0(thread: u64) needs { Hal } {
+    leave_critical_region_thread_impl(thread)
+}
+
+@overflow(wrap)
+priv fn obf_deref_slow_b21(base: u64, hdr: u64, obj: u64, next_cnt: u64) -> u64 needs { Hal } {
+    let hcnt = Hal.raw_load_u64(hdr + 0x08u64)
+    if hcnt != 0u64 {
+        let idx = ob_type_index_decode(
+            hdr,
+            Hal.raw_load_u8(hdr + 0x18u64),
+            Hal.raw_load_u8(base + NT_RVA_B21_OB_TYPE_COOKIE),
+        )
+        let otype = Hal.raw_load_u64(base + NT_RVA_B21_OB_TYPE_TABLE + (idx << 3u64))
+        let _ = Hal.call_va5(base + NT_RVA_B21_KE_BUGCHECK_EX, 0x18u64, otype, obj, 1u64, hcnt)
+        return next_cnt
+    }
+    if next_cnt.to_i64() < 0i64 {
+        let _ = Hal.call_va5(base + NT_RVA_B21_KE_BUGCHECK_EX, 0x18u64, 0u64, obj, 2u64, next_cnt)
+        return next_cnt
+    }
+    let thr = Hal.gs_load_u64(KTHREAD_GS_OFFSET_B20)
+    if Hal.raw_load_u16(thr + KTHREAD_SPECIAL_APC_DISABLE_OFFSET) == 0u16
+        && (Hal.call_va0(base + NT_RVA_B21_KE_CAN_DELETE_OBJ) & 0xFFu64) != 0u64
+        && Hal.read_cr8().to_u8() == 0u8
+    {
+        let info_mask = Hal.raw_load_u8(hdr + 0x1Au64)
+        if (info_mask & 0x40u8) != 0u8 {
+            let off = Hal.raw_load_u8(base + NT_RVA_B21_OB_INFO_MASK_OFF + (info_mask & 0x7Fu8).to_u64()).to_u64()
+            let name_info = Hal.raw_load_u64(hdr - off)
+            if Hal.raw_load_u8(name_info + 0x18u64) != 0u8 {
+                let _ = Hal.call_va1(base + NT_RVA_B21_OB_NAME_CLEANUP, name_info)
+            }
+        }
+        if Hal.raw_load_u32(base + NT_RVA_B21_OB_TRACE_ENABLED) != 0u32 {
+            let _ = Hal.call_va1(base + NT_RVA_B21_OB_REMOVE_TRACE, hdr)
+        }
+        let _ = Hal.call_va2(base + NT_RVA_B21_OB_REMOVE_OBJECT, hdr, 0u64)
+        return next_cnt
+    }
+    let head_addr = base + NT_RVA_B21_OB_DEFER_HEAD
+    let prev_head = Hal.raw_load_u64(head_addr)
+    while true {
+        Hal.raw_store_u64(hdr + 0x08u64, prev_head)
+        let seen = Hal.atomic_cmpxchg_u64(head_addr, prev_head, hdr)
+        if seen == prev_head {
+            break
+        }
+        prev_head = seen
+    }
+    if prev_head == 0u64 {
+        if (Hal.call_va0(base + NT_RVA_B21_KE_GET_EFF_IRQL) & 0xFFu64) <= 2u64 {
+            let _ = Hal.call_va2(base + NT_RVA_B21_EX_QUEUE_WORK_ITEM, base + NT_RVA_B21_OB_DEFER_WORK_ITEM, 0u64)
+        } else {
+            let _ = Hal.call_va3(base + NT_RVA_B21_KE_INSERT_QUEUE_DPC, base + NT_RVA_B21_OB_DEFER_DPC, 0u64, 0u64)
+        }
+    }
+    next_cnt
+}
+
+@overflow(wrap)
+priv fn obf_deref_impl_b21(obj: u64, tag: u32) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let hdr = obj - OB_HEADER_SIZE_B21
+    if Hal.raw_load_u32(base + NT_RVA_B21_OB_TRACE_ENABLED) != 0u32 {
+        let _ = Hal.call_va4(base + NT_RVA_B21_OB_TRACE_FN, hdr, 0u64, 1u64, tag.to_u64())
+    }
+    let next_cnt = Hal.atomic_xadd_u64(hdr, 0xFFFF_FFFF_FFFF_FFFFu64) - 1u64
+    if next_cnt.to_i64() > 0i64 {
+        return next_cnt
+    }
+    obf_deref_slow_b21(base, hdr, obj, next_cnt)
+}
+
+@export("nb_fast_ObfDereferenceObject")
+@overflow(wrap)
+pub fn nb_fast_obf_dereference_object(obj: u64) -> u64 needs { Hal } {
+    obf_deref_impl_b21(obj, OB_DEFAULT_TAG_B21)
+}
+
+@export("nb_fast_ObfDereferenceObjectWithTag")
+@overflow(wrap)
+pub fn nb_fast_obf_dereference_object_with_tag(obj: u64, tag: u32) -> u64 needs { Hal } {
+    obf_deref_impl_b21(obj, tag)
+}
