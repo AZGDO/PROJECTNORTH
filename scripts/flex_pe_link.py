@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v79_lockbt_ccflags_ea_gated_lkf_dead_shadow
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v39_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v40_ehcap12_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -121,6 +121,8 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_140242cb4",
     "nb_fast_sub_140350244",
     "nb_fast_sub_140245020",
+    "nb_fast_sub_140241ddc",
+    "nb_fast_sub_14022d490",
 })
 
 WIN11_26100_CTXE_JNE_RVA = 0xBF01C2
@@ -8763,9 +8765,11 @@ def _has_seh_enter(text: str) -> bool:
     return "fear_seh_enter$" in text or "fear_seh_enter_pm$" in text
 
 
-def _is_eh_asynch_safe_fn(body: str) -> bool:
+def _is_eh_asynch_safe_fn(body: str, *, max_spans: int = 12) -> bool:
     """Return True iff every `fear_seh_enter[_pm]..leave` span in `body` is balanced,
-    contains no atomic/cmpxchg/xadd/lock ops, and has no branches crossing span boundaries.
+    contains no atomic/cmpxchg/xadd/lock ops, has no branches crossing span boundaries,
+    and the function has at most `max_spans` SEH scopes (above that LLVM WinEHPrepare
+    expands `$ehgcr_*` funclets dramatically, e.g. 64.8 KB for 79-scope NtQueryInformationToken).
     """
     if not _has_seh_enter(body):
         return False
@@ -8795,7 +8799,7 @@ def _is_eh_asynch_safe_fn(body: str) -> bool:
                 or "fear_lock_" in ln
             ):
                 return False
-    if in_s or not spans:
+    if in_s or not spans or len(spans) > max_spans:
         return False
     for bi, li in spans:
         inner_lines = lines[bi + 1 : li]

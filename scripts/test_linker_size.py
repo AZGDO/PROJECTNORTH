@@ -3539,7 +3539,14 @@ entry_alloca:
             '  ret i64 %v\n'
             '}\n'
         )
-        safe = fpl._find_eh_asynch_safe_fns(clean_ir + esc_ir + atom_ir)
+        many_body = "\n".join(
+            f'  %e{i} = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$1"(i64 1)\n'
+            f'  %v{i} = load volatile i64, ptr %p, align 8\n'
+            f'  %l{i} = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$2"(i64 1)'
+            for i in range(13)
+        )
+        many_ir = f'define i64 @many_fn(ptr %p) #0 {{\nentry:\n{many_body}\n  ret i64 %v0\n}}\n'
+        safe = fpl._find_eh_asynch_safe_fns(clean_ir + esc_ir + atom_ir + many_ir)
         self.assertEqual(safe, frozenset({"clean_fn"}))
 
         asm = (

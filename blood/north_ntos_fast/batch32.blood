@@ -61,6 +61,11 @@ pub fn cmd_hdr_valid_b32(ver: u16, sz: u16) -> bool {
 }
 
 @overflow(wrap)
+pub fn vs_commit_succeeded_b32(raw_ret: u64) -> bool {
+    raw_ret.to_u32() != 0u32
+}
+
+@overflow(wrap)
 fn vs_page_delta_at_b32(cursor: u64, heap_key: u64) -> u64 needs { Hal } {
     (cursor.to_u32() ^ heap_key.to_u32() ^ Hal.raw_load_u32(cursor + 8u64)).to_u64() & 0xFFu64
 }
@@ -193,7 +198,7 @@ pub fn nb_fast_sub_140354108(
             units.to_u64(),
             lock_ctx,
         )
-        if (ok & 0xFFu64) == 0u64 {
+        if !vs_commit_succeeded_b32(ok) {
             if (Hal.raw_load_u8(vs_ctx + 5u64) & 1u8) == 0u8 {
                 let _ = Hal.call_va2(base + NT_RVA_B32_VS_UNLOCK, Hal.raw_load_u8(vs_ctx + 3u64).to_u64(), lock_ctx)
             }

@@ -459,3 +459,12 @@ test "batch41 popcnt, pfn_index, and ipi_req_type helpers" {
     assert ipi_req_type_b41(1u32) == 4u32
     assert ipi_req_type_b41(2u32) == 3u32
 }
+
+test "batch32 vs_commit_succeeded_b32 keeps full 32-bit eax" {
+    assert !vs_commit_succeeded_b32(0u64)
+    assert !vs_commit_succeeded_b32(0x1_0000_0000u64)
+    assert vs_commit_succeeded_b32(1u64)
+    assert vs_commit_succeeded_b32(0x100u64)
+    assert vs_commit_succeeded_b32(0x200u64)
+    assert vs_commit_succeeded_b32(0x8000_0000u64)
+}
