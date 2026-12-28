@@ -19,6 +19,8 @@ extern service Hal {
     fn raw_store_u32(addr: u64, val: u32) = "flex_native_store_u32";
     fn raw_store_u64(addr: u64, val: u64) = "flex_native_store_u64";
     fn atomic_xadd_u32(addr: u64, val: u32) -> u32 = "hal_flex_xadd_u32";
+    fn atomic_xadd_u64(addr: u64, val: u64) -> u64 = "hal_flex_xadd_u64";
+    fn atomic_btr_u32(addr: u64, bit: u32) -> u8 = "hal_flex_lock_btr_u32";
     fn atomic_rmw_u32(op: u32, addr: u64, val: u32) -> u32 = "hal_flex_lock_rmw_u32";
     fn atomic_xchg_u32(addr: u64, val: u32) -> u32 = "hal_flex_xchg_u32";
     fn atomic_xchg_u64(addr: u64, val: u64) -> u64 = "hal_flex_xchg_u64";
@@ -28,6 +30,9 @@ extern service Hal {
     fn gs_load_u32(off: u64) -> u32 = "flex_native_gs_load_u32";
     fn gs_load_u64(off: u64) -> u64 = "flex_native_gs_load_u64";
     fn read_cr8() -> u64 = "hal_flex_read_cr8";
+    fn image_base() -> u64 = "flex_native_image_base";
+    fn call_va2(va: u64, a0: u64, a1: u64) -> u64 = "hal_flex_call_va2";
+    fn call_va3(va: u64, a0: u64, a1: u64, a2: u64) -> u64 = "hal_flex_call_va3";
 }
 
 // ---------------------------------------------------------------------------

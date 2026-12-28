@@ -3192,6 +3192,149 @@ entry_alloca:
         t_sysv = fpl._emit_direct_enter_trampoline(0x2000000, 0x2000000, 0, 0, has_xmm=False, mem_kind=2, regcall=False)
         self.assertEqual(len(t_sysv) - len(t_nm), 3)
 
+    def test_bthnk_a4_compact_mode3_mode4(self) -> None:
+        c3 = fpl._emit_compact_common_trampoline(0x2000100, 0x2000000, preserve_rax=3)
+        c4 = fpl._emit_compact_common_trampoline(0x2000200, 0x2000000, preserve_rax=4)
+        self.assertEqual(len(c3), fpl.BTHNK_COMPACT_COMMON_A4_NO_RAX_SIZE)
+        self.assertEqual(len(c4), fpl.BTHNK_COMPACT_COMMON_A4_PRAX_SIZE)
+        # sub rsp, 0x20 / 0x28 and movsxd [rsp + 0x50 / 0x60]
+        self.assertIn(b"\x48\x83\xEC\x20", c3)
+        self.assertIn(b"\x4C\x63\x5C\x24\x50", c3)
+        self.assertIn(b"\x48\x83\xEC\x28", c4)
+        self.assertIn(b"\x4C\x63\x5C\x24\x60", c4)
+        self.assertNotIn(b"\xA0\x00\x00\x00", c3)
+        bmeta = fpl._build_bmeta_payload(
+            patched_total=1,
+            pay_exports={
+                "g_flex_image_base": 0x1000,
+                "g_flex_native_trap_count": 0x1008,
+                "g_flex_native_last_trap_kind": 0x1010,
+                "g_flex_native_p0_hooks": 0x1018,
+            },
+            delta_rva=0x100000,
+            rva_btext=0x200000,
+            btext_size=0x10000,
+            rva_first_blood_fn=0x200000,
+            rva_ki_init_boot_structs=0,
+            bthnk_mode="compact",
+            direct_enter_modes=[3, 4],
+        )
+        self.assertEqual(len(bmeta), fpl.BMETA_COMPACT_SIZE + 2 * fpl.DE_UNWIND_INFO_SIZE)
+        raw, srvas, pdata = fpl._emit_bthnk_bytes(
+            0x2000000, [(0x1200000, 3), (0x1200100, 4)], bthnk_mode="compact", bmeta_rva=0x2100000
+        )
+        self.assertEqual(len(srvas), 2)
+        self.assertGreater(len(raw), 300)
+        self.assertGreaterEqual(len(pdata), 7)
+
+    def test_specialize_fear_vec_sse2_ir(self) -> None:
+        ir = (
+            '%S_v = type { i64, i64, i64, i64 }\n'
+            'declare i32 @__C_specific_handler(...)\n'
+            'declare hidden fastcc void @blood$fear_out_fear_out.fear_v_bin$20dfd5dd8e54ddc77b1897e34ea69df3(ptr sret(%S_v) align 8, i64, i64, i64, ptr, ptr)\n'
+            'declare hidden fastcc void @blood$fear_out_fear_out.fear_v_un_imm$9f0bc49cb2e98fc6c636e24e9c45e7ee(ptr sret(%S_v) align 8, i64, i64, i64, ptr, i64)\n'
+            '@flex_nx_0_521d04 = dso_local alias i64 (ptr, i64, i64, i64, i64), ptr @"blood$fear_out_fear_out.f_sub_140521d04$abcd"\n'
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_sub_140521d04$abcd"(ptr %m, i64 %a0, i64 %a1, i64 %a2, i64 %a3) nounwind align 1 personality ptr @__C_specific_handler {\n'
+            '  %d = alloca %S_v, align 8\n'
+            '  %p = inttoptr i64 %a0 to ptr\n'
+            '  %q = inttoptr i64 %a1 to ptr\n'
+            '  call x86_64_sysvcc void @blood$fear_out_fear_out.fear_v_bin$20dfd5dd8e54ddc77b1897e34ea69df3(ptr sret(%S_v) align 8 %d, i64 24, i64 3, i64 128, ptr %p, ptr %q)\n'
+            '  call fastcc void @blood$fear_out_fear_out.fear_v_un_imm$9f0bc49cb2e98fc6c636e24e9c45e7ee(ptr sret(%S_v) align 8 %d, i64 52, i64 0, i64 128, ptr %d, i64 4)\n'
+            '  call fastcc void @blood$fear_out_fear_out.fear_v_bin$20dfd5dd8e54ddc77b1897e34ea69df3(ptr sret(%S_v) align 8 %d, i64 61, i64 1, i64 128, ptr %d, ptr %q)\n'
+            '  %r = load i64, ptr %d, align 8\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @caller(ptr %m, i64 %a0, i64 %a1) nounwind {\n'
+            '  %r = call x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_sub_140521d04$abcd"(ptr %m, i64 %a0, i64 %a1, i64 0, i64 0)\n'
+            '  ret i64 %r\n'
+            '}\n'
+        )
+        out, nrw, nhlp, nw64 = fpl._specialize_fear_vec_sse2_ir(ir)
+        self.assertEqual(nrw, 3)
+        self.assertEqual(nhlp, 3)
+        self.assertEqual(nw64, 1)
+        self.assertIn('define hidden win64cc i64 @"blood$fear_out_fear_out.f_sub_140521d04$abcd"', out)
+        self.assertIn('"target-features"="+sse2"', out)
+        self.assertIn('define dso_local x86_64_sysvcc i64 @flex_nx_0_521d04(', out)
+        self.assertIn('call win64cc i64 @"blood$fear_out_fear_out.f_sub_140521d04$abcd"', out)
+        opt_exe = shutil.which("opt")
+        clang_exe = shutil.which("clang")
+        if opt_exe is not None and clang_exe is not None:
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                llp = tdp / "vsse.ll"
+                sp = tdp / "vsse.s"
+                llp.write_text('target triple = "x86_64-pc-windows-msvc"\n' + out, encoding="utf-8")
+                subprocess.run([opt_exe, "-passes=default<Oz>", str(llp), "-o", str(tdp / "vsse.bc")], check=True)
+                subprocess.run(
+                    [clang_exe, "--target=x86_64-pc-windows-msvc", "-Oz", "-mno-sse", "-mno-avx", "-S", str(tdp / "vsse.bc"), "-o", str(sp)],
+                    check=True,
+                )
+                asm = sp.read_text(encoding="utf-8")
+                self.assertIn("paddd", asm)
+                self.assertIn("psrldq", asm)
+
+    def test_outline_lkf_and_pop_suffix(self) -> None:
+        lines = []
+        for i in range(8):
+            lines += [
+                f"fn_{i}:",
+                f"\t.seh_proc fn_{i}",
+                "\t.seh_endprologue",
+                "\tleaq\t64(%rsp), %r10",
+                "\tmovl\t$104, %r11d",
+                "\t#APP",
+                "\tcallq\tflex_lkf_enter_s2",
+                "\t#NO_APP",
+                "\tmovq\t%rbx, %rdi",
+                "\tcallq\tflex_nm_0_1234",
+                "\tmovq\t%r12, %rsi",
+                "\tmovq\t%r13, %rdx",
+                "\tmovq\t%r14, %rcx",
+                f"\taddq\t${1000 + i * 16}, %rsp",
+                "\tpopq\t%rbx",
+                "\tpopq\t%r12",
+                "\tpopq\t%r13",
+                "\tpopq\t%r14",
+                "\tpopq\t%r15",
+                "\tpopq\t%rbp",
+                "\tretq",
+                "\t.seh_endproc",
+            ]
+        out, n_hlp, est = fpl._outline_seh_safe_asm("\n".join(lines) + "\n")
+        self.assertGreater(n_hlp, 0)
+        self.assertGreater(est, 0)
+        self.assertIn("\tcallq\t__pn_lkf_0", out)
+        self.assertIn("leaq\t72(%rsp), %r10", out)
+        self.assertIn("jmp\tflex_lkf_enter_s2", out)
+        self.assertIn("\tjmp\t__pn_epi_0", out)
+        self.assertIn("\tcallq\t__pn_ol2_0", out)
+
+    def test_strip_private_frame_volatile_and_batch18_inlines(self) -> None:
+        ir = (
+            'define internal i64 @f(ptr %arg_0, i64 %ext) {\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %neg = add i64 %sp, -16\n'
+            '  %pos = add i64 %sp, 16\n'
+            '  %pneg = inttoptr i64 %neg to ptr\n'
+            '  %ppos = inttoptr i64 %pos to ptr\n'
+            '  %pext = inttoptr i64 %ext to ptr\n'
+            '  store volatile i64 0, ptr %pneg, align 1\n'
+            '  %v0 = load volatile i64, ptr %pneg, align 1\n'
+            '  store volatile i64 %v0, ptr %ppos, align 1\n'
+            '  %v1 = load volatile i64, ptr %pext, align 1\n'
+            '  ret i64 %v1\n'
+            '}\n'
+        )
+        out, n_fn, n_ld, n_st = fpl._strip_private_frame_volatile_ir(ir)
+        self.assertEqual((n_fn, n_ld, n_st), (1, 1, 1))
+        self.assertIn("store i64 0, ptr %pneg, align 1", out)
+        self.assertIn("%v0 = load i64, ptr %pneg, align 1", out)
+        self.assertIn("store volatile i64 %v0, ptr %ppos, align 1", out)
+        self.assertIn("%v1 = load volatile i64, ptr %pext, align 1", out)
+        for nm in ("hal_flex_lock_btr_u32", "hal_flex_call_va2", "hal_flex_call_va3"):
+            self.assertIn(nm, fpl._NATIVE_INLINE_DEFS)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

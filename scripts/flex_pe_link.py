@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v77_lkf_dead_shadow_lockbt_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v39_seh1"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v17_dm_undef_riprel_lkfsp_sarg_lkfprom_vecswar_inl_sys2_seh1_noirout_ipmask0_ol_seh_p2_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v19_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -104,8 +104,18 @@ BTHNK_INLINE_PRAX_SIZE = 88
 BTHNK_COMPACT_COMMON_NO_RAX_SIZE = 103
 BTHNK_COMPACT_COMMON_PRAX_SIZE = 108
 BTHNK_COMPACT_COMMON_PASS_RAX_SIZE = 120
+BTHNK_COMPACT_COMMON_A4_NO_RAX_SIZE = 51
+BTHNK_COMPACT_COMMON_A4_PRAX_SIZE = 53
 BTHNK_COMPACT_STUB_SIZE = 10
 VALID_BTHNK_MODES = ("inline", "compact")
+
+_NB_FAST_ARGC_GT4 = frozenset({
+    "nb_fast_HalFlushCommonBuffer",
+    "nb_fast_FsRtlGetNextBaseMcbEntry",
+    "nb_fast_FsRtlGetNextExtraCreateParameter",
+    "nb_fast_RtlInitializeGenericTable",
+    "nb_fast_RtlInitializeGenericTableAvl",
+})
 
 WIN11_26100_CTXE_JNE_RVA = 0xBF01C2
 WIN11_26100_CTXE_JNE_BYTES = bytes.fromhex("0f858a5e0200")
@@ -222,6 +232,27 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         '  %r = call { i64, i64, i8 } asm sideeffect "lock cmpxchg16b ($3); sete $2", "={ax},={dx},=q,r,{ax},{dx},{bx},{cx},~{dirflag},~{fpsr},~{flags},~{memory}"(ptr %p, i64 %exp_lo, i64 %exp_hi, i64 %des_lo, i64 %des_hi)\n'
         "  %ok = extractvalue { i64, i64, i8 } %r, 2\n"
         "  ret i8 %ok\n"
+        "}"
+    ),
+    "hal_flex_lock_btr_u32": (
+        "define available_externally i8 @hal_flex_lock_btr_u32(i64 %addr, i32 %bit) alwaysinline nounwind {\n"
+        "  %p = inttoptr i64 %addr to ptr\n"
+        '  %r = call i8 asm sideeffect "lock btrl $2, ($1); setb $0", "=q,r,r,~{dirflag},~{fpsr},~{flags},~{memory}"(ptr %p, i32 %bit)\n'
+        "  ret i8 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va2": (
+        "define available_externally i64 @hal_flex_call_va2(i64 %va, i64 %a0, i64 %a1) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = tail call i64 %fn(i64 %a0, i64 %a1)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va3": (
+        "define available_externally i64 @hal_flex_call_va3(i64 %va, i64 %a0, i64 %a1, i64 %a2) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = tail call i64 %fn(i64 %a0, i64 %a1, i64 %a2)\n"
+        "  ret i64 %r\n"
         "}"
     ),
 }
@@ -5258,7 +5289,7 @@ def _split_top_level_call_parens(text: str, open_end: int) -> tuple[list[str], s
 
 
 _FEAR_VEC_CALL_RE = re.compile(
-    r'^(\s*(?:tail |notail |musttail )?call fastcc void )@"?blood\$fear_out_fear_out\.fear_v_(bin|un|bin_imm|un_imm)\$[0-9a-f]+"?'
+    r'^(\s*(?:tail |notail |musttail )?call (?:fastcc|x86_64_sysvcc) void )@"?blood\$fear_out_fear_out\.fear_v_(bin|un|bin_imm|un_imm)\$[0-9a-f]+"?'
     r'\(ptr sret\((%[\w.$]+)\)(?: align (\d+))? (%[\w.$-]+), i64 (\d+), i64 (\d+), i64 (\d+), '
     r'ptr (%[\w.$-]+)(?:, ptr (%[\w.$-]+))?(?:, i64 (-?\d+|%[\w.$-]+))?\)((?: #\d+)?)$',
     re.MULTILINE,
@@ -5582,6 +5613,367 @@ def _emit_fear_vec_swar_helper(
     return None
 
 
+def _emit_fear_vec_sse2_helper(
+    sym: str,
+    sret_ty: str,
+    kind: str,
+    intr: int,
+    sub: int,
+    bits: int,
+    imm: int | None,
+) -> tuple[str, bool] | None:
+    """Emit an `alwaysinline` SSE2 LLVM IR helper (`target-features=+sse2`, zero AVX, align-1).
+
+    Falls back to `_emit_fear_vec_swar_helper` for SSSE3/rare ops (e.g. `pshufb`).
+    """
+    n128 = 2 if bits >= 256 else 1
+    ec = 3 if sub == 0 else sub
+    eb_map = {1: 8, 2: 16, 3: 32, 4: 64}
+    if ec not in eb_map:
+        return None
+    eb = eb_map[ec]
+    lanes = 128 // eb
+    vty = f"<{lanes} x i{eb}>"
+
+    def _ldv(ptr: str, off: int, ty: str, nm: str) -> str:
+        p = ptr if off == 0 else f"%{nm}_p"
+        g = "" if off == 0 else f"  {p} = getelementptr inbounds i8, ptr {ptr}, i64 {off}\n"
+        return g + f"  %{nm} = load {ty}, ptr {p}, align 1\n"
+
+    def _stv(ptr: str, off: int, ty: str, val: str, nm: str) -> str:
+        p = ptr if off == 0 else f"%{nm}_p"
+        g = "" if off == 0 else f"  {p} = getelementptr inbounds i8, ptr {ptr}, i64 {off}\n"
+        return g + f"  store {ty} {val}, ptr {p}, align 1\n"
+
+    def _zero_hi(b: list[str]) -> None:
+        if n128 == 1:
+            b.append(_stv("%dst", 16, "<2 x i64>", "zeroinitializer", "zh"))
+
+    def _wrap(sig_args: str, body: str) -> tuple[str, bool]:
+        return (
+            f'define available_externally fastcc void @{sym}(ptr sret({sret_ty}) align 8 %dst{sig_args}) alwaysinline nounwind "target-features"="+sse2" {{\n'
+            f"{body}  ret void\n}}",
+            True,
+        )
+
+    b: list[str] = []
+    if kind == "bin":
+        if intr in (16, 17, 18, 19):
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<2 x i64>", f"a{l}"))
+                b.append(_ldv("%b", l * 16, "<2 x i64>", f"b{l}"))
+            for l in range(n128):
+                if intr == 16:
+                    b.append(f"  %r{l} = and <2 x i64> %a{l}, %b{l}\n")
+                elif intr == 17:
+                    b.append(f"  %r{l} = or <2 x i64> %a{l}, %b{l}\n")
+                elif intr == 18:
+                    b.append(f"  %r{l} = xor <2 x i64> %a{l}, %b{l}\n")
+                else:
+                    b.append(f"  %na{l} = xor <2 x i64> %a{l}, <i64 -1, i64 -1>\n")
+                    b.append(f"  %r{l} = and <2 x i64> %na{l}, %b{l}\n")
+                b.append(_stv("%dst", l * 16, "<2 x i64>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr in (24, 25):
+            op = "add" if intr == 24 else "sub"
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, vty, f"a{l}"))
+                b.append(_ldv("%b", l * 16, vty, f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = {op} {vty} %a{l}, %b{l}\n")
+                b.append(_stv("%dst", l * 16, vty, f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 42 and eb in (8, 16, 32):
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, vty, f"a{l}"))
+                b.append(_ldv("%b", l * 16, vty, f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %c{l} = icmp eq {vty} %a{l}, %b{l}\n")
+                b.append(f"  %r{l} = sext <{lanes} x i1> %c{l} to {vty}\n")
+                b.append(_stv("%dst", l * 16, vty, f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr in (48, 49) and eb in (16, 32, 64):
+            op = "shl" if intr == 48 else "lshr"
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, vty, f"a{l}"))
+            b.append(_ldv("%b", 0, "i64", "cnt"))
+            b.append(f"  %oob = icmp uge i64 %cnt, {eb}\n")
+            b.append("  %cs = select i1 %oob, i64 0, i64 %cnt\n")
+            b.append(f"  %ce = trunc i64 %cs to i{eb}\n" if eb < 64 else "  %ce = add i64 %cs, 0\n")
+            b.append(f"  %ins = insertelement {vty} poison, i{eb} %ce, i64 0\n")
+            mask_z = ", ".join("i32 0" for _ in range(lanes))
+            b.append(f"  %cv = shufflevector {vty} %ins, {vty} poison, <{lanes} x i32> <{mask_z}>\n")
+            for l in range(n128):
+                b.append(f"  %s{l} = {op} {vty} %a{l}, %cv\n")
+                b.append(f"  %r{l} = select i1 %oob, {vty} zeroinitializer, {vty} %s{l}\n")
+                b.append(_stv("%dst", l * 16, vty, f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr in (62, 63):
+            half = lanes // 2
+            off = half if intr == 63 else 0
+            mask = ", ".join(f"i32 {x}" for k in range(half) for x in (off + k, lanes + off + k))
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, vty, f"a{l}"))
+                b.append(_ldv("%b", l * 16, vty, f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = shufflevector {vty} %a{l}, {vty} %b{l}, <{lanes} x i32> <{mask}>\n")
+                b.append(_stv("%dst", l * 16, vty, f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr in (67, 68):
+            m = "i32 0, i32 2" if intr == 67 else "i32 3, i32 1"
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<2 x i64>", f"a{l}"))
+                b.append(_ldv("%b", l * 16, "<2 x i64>", f"b{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = shufflevector <2 x i64> %a{l}, <2 x i64> %b{l}, <2 x i32> <{m}>\n")
+                b.append(_stv("%dst", l * 16, "<2 x i64>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        return _emit_fear_vec_swar_helper(sym, sret_ty, kind, intr, sub, bits, imm)
+    if kind == "un":
+        if intr == 64:
+            b.append(_ldv("%a", 0, f"i{eb}", "v0"))
+            b.append(f"  %ins = insertelement {vty} poison, i{eb} %v0, i64 0\n")
+            mask_z = ", ".join("i32 0" for _ in range(lanes))
+            b.append(f"  %r = shufflevector {vty} %ins, {vty} poison, <{lanes} x i32> <{mask_z}>\n")
+            for l in range(n128):
+                b.append(_stv("%dst", l * 16, vty, "%r", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        if intr == 100:
+            b.append(_stv("%dst", 0, "<2 x i64>", "zeroinitializer", "sd0"))
+            b.append(_stv("%dst", 16, "<2 x i64>", "zeroinitializer", "sd1"))
+            return _wrap(", ptr %a", "".join(b))
+        return _emit_fear_vec_swar_helper(sym, sret_ty, kind, intr, sub, bits, imm)
+    if kind == "un_imm" and imm is not None:
+        if intr in (51, 52):
+            sh = imm & 0xFF
+            if sh >= 16:
+                b.append(_stv("%dst", 0, "<2 x i64>", "zeroinitializer", "sd0"))
+                b.append(_stv("%dst", 16, "<2 x i64>", "zeroinitializer", "sd1"))
+                return _wrap(", ptr %a", "".join(b))
+            if intr == 52:
+                idxs = [i + sh for i in range(16)]
+            else:
+                idxs = [i - sh if i >= sh else 16 for i in range(16)]
+            mask = ", ".join(f"i32 {x}" for x in idxs)
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<16 x i8>", f"a{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = shufflevector <16 x i8> %a{l}, <16 x i8> zeroinitializer, <16 x i32> <{mask}>\n")
+                b.append(_stv("%dst", l * 16, "<16 x i8>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        if intr == 58:
+            mask = ", ".join(f"i32 {(imm >> (k * 2)) & 3}" for k in range(4))
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<4 x i32>", f"a{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = shufflevector <4 x i32> %a{l}, <4 x i32> poison, <4 x i32> <{mask}>\n")
+                b.append(_stv("%dst", l * 16, "<4 x i32>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        if intr in (59, 60):
+            idxs = [((imm >> (k * 2)) & 3) if (intr == 59 and k < 4) else (4 + ((imm >> ((k - 4) * 2)) & 3) if (intr == 60 and k >= 4) else k) for k in range(8)]
+            mask = ", ".join(f"i32 {x}" for x in idxs)
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<8 x i16>", f"a{l}"))
+            for l in range(n128):
+                b.append(f"  %r{l} = shufflevector <8 x i16> %a{l}, <8 x i16> poison, <8 x i32> <{mask}>\n")
+                b.append(_stv("%dst", l * 16, "<8 x i16>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        return _emit_fear_vec_swar_helper(sym, sret_ty, kind, intr, sub, bits, imm)
+    if kind == "bin_imm" and imm is not None:
+        if intr == 92:
+            sh = imm & 0xFF
+            idxs = [k + sh if k + sh < 32 else 0 for k in range(16)]
+            # Concat %b (0..15) and %a (16..31); indices >= 32 become 0 via second shuffle mask.
+            for l in range(n128):
+                b.append(_ldv("%a", l * 16, "<16 x i8>", f"a{l}"))
+                b.append(_ldv("%b", l * 16, "<16 x i8>", f"b{l}"))
+            for l in range(n128):
+                if sh >= 32:
+                    b.append(_stv("%dst", l * 16, "<16 x i8>", "zeroinitializer", f"sd{l}"))
+                elif sh >= 16:
+                    zidxs = [k + sh - 16 if k + sh < 32 else 16 for k in range(16)]
+                    zm = ", ".join(f"i32 {x}" for x in zidxs)
+                    b.append(f"  %r{l} = shufflevector <16 x i8> %a{l}, <16 x i8> zeroinitializer, <16 x i32> <{zm}>\n")
+                    b.append(_stv("%dst", l * 16, "<16 x i8>", f"%r{l}", f"sd{l}"))
+                else:
+                    pm = ", ".join(f"i32 {x}" for x in idxs)
+                    b.append(f"  %r{l} = shufflevector <16 x i8> %b{l}, <16 x i8> %a{l}, <16 x i32> <{pm}>\n")
+                    b.append(_stv("%dst", l * 16, "<16 x i8>", f"%r{l}", f"sd{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 86:
+            pos = imm & (lanes - 1)
+            b.append(_ldv("%a", 0, vty, "a0"))
+            b.append(_ldv("%b", 0, f"i{eb}", "bv"))
+            b.append(f"  %r = insertelement {vty} %a0, i{eb} %bv, i64 {pos}\n")
+            b.append(_stv("%dst", 0, vty, "%r", "sd0"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        return _emit_fear_vec_swar_helper(sym, sret_ty, kind, intr, sub, bits, imm)
+    return _emit_fear_vec_swar_helper(sym, sret_ty, kind, intr, sub, bits, imm)
+
+
+def _specialize_fear_vec_sse2_ir(text: str) -> tuple[str, int, int, int]:
+    """Lower constant-opcode `fear_v_*` calls to `alwaysinline` SSE2 LLVM IR helpers.
+
+    Runs after `_convert_internal_fastcc_to_sysv`. Every non-address-taken caller of an
+    SSE2 helper is converted to `win64cc` + `"target-features"="+sse2"` (preserving
+    `xmm6..15` per MS-x64 ABI), and its `@flex_n*` `x86_64_sysvcc` alias becomes a tiny
+    `x86_64_sysvcc -> win64cc` tail wrapper so `.bthnk` stays untouched.
+    """
+    if "fear_v_" not in text:
+        return text, 0, 0, 0
+    # First rewrite calls with SSE2 helpers (falling back to SWAR for pshufb/rare ops).
+    helpers: dict[str, str] = {}
+    sse_helpers: set[str] = set()
+    n_rw = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal n_rw
+        pfx, kind, sret_ty, sret_al, dst, intr_s, sub_s, bits_s, a_arg, b_arg, imm_s, trail = m.groups()
+        intr, sub, bits = int(intr_s), int(sub_s), int(bits_s)
+        imm_val: int | None = None
+        if kind in ("bin_imm", "un_imm"):
+            if imm_s is None or imm_s.startswith("%"):
+                return m.group(0)
+            imm_val = int(imm_s)
+            sym = f"__pn_vec_sse_{kind}_{intr}_{sub}_{bits}_{imm_val & 0xFF}"
+        else:
+            sym = f"__pn_vec_sse_{kind}_{intr}_{sub}_{bits}"
+        if sym not in helpers:
+            res = _emit_fear_vec_sse2_helper(sym, sret_ty, kind, intr, sub, bits, imm_val)
+            if res is None:
+                return m.group(0)
+            helpers[sym] = res[0]
+            if '"target-features"="+sse2"' in res[0]:
+                sse_helpers.add(sym)
+        al_str = f" align {sret_al}" if sret_al else ""
+        args_tail = f", ptr {a_arg}" + (f", ptr {b_arg}" if b_arg is not None else "")
+        n_rw += 1
+        pfx_out = pfx.replace("x86_64_sysvcc ", "fastcc ", 1)
+        return f"{pfx_out}@{sym}(ptr sret({sret_ty}){al_str} {dst}{args_tail}){trail}"
+
+    out = _FEAR_VEC_CALL_RE.sub(_repl, text)
+    if not helpers:
+        return text, 0, 0, 0
+    decls: list[str] = []
+    if any("llvm.memcpy.p0.p0.i64" in body for body in helpers.values()):
+        if "declare void @llvm.memcpy.p0.p0.i64(" not in out:
+            decls.append("declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg) nounwind")
+    if not sse_helpers:
+        out = out.rstrip() + "\n" + "\n".join(decls + list(helpers.values())) + "\n"
+        return out, n_rw, len(helpers), 0
+
+    # Find defs calling any SSE2 helper; convert safe ones to win64cc + "+sse2".
+    sse_re = re.compile(r"@(" + "|".join(re.escape(s) for s in sorted(sse_helpers)) + r")\(")
+    def_hdr_re = re.compile(r'^define\s+[^\n]*@(?:"([^"]+)"|([^\s(]+))\(([^)]*)\)([^\n]*)\{\s*$')
+    alias_re = re.compile(r'^@(flex_n[exsmr]_\d+_[0-9a-f]+)\s*=\s*dso_local\s+alias\s+(i64 \([^)]*\)),\s*ptr\s+@(?:"([^"]+)"|([^\s\n]+))\s*$')
+    lines = out.splitlines()
+    sse_fns: set[str] = set()
+    cur_sym: str | None = None
+    cur_uses_sse = False
+    for ln in lines:
+        if ln.startswith("define "):
+            dm = def_hdr_re.match(ln)
+            cur_sym = (dm.group(1) or dm.group(2)) if dm else None
+            cur_uses_sse = False
+        elif cur_sym is not None:
+            if sse_re.search(ln):
+                cur_uses_sse = True
+            if ln.startswith("}"):
+                if cur_uses_sse:
+                    sse_fns.add(cur_sym)
+                cur_sym = None
+                cur_uses_sse = False
+
+    # Keep any address-taken SSE2 target (outside direct call/invoke and @flex_n* alias) on SWAR.
+    addr_taken: set[str] = set()
+    if sse_fns:
+        sym_ref_re = re.compile(r'@(?:"([^"]+)"|([\w.$]+))')
+        for ln in lines:
+            if ln.startswith("define ") or alias_re.match(ln):
+                continue
+            if "call " in ln or "invoke " in ln:
+                # Only allow direct callee position (before '('); flag any operand reference.
+                ci = ln.find("(")
+                tail = ln[ci:] if ci >= 0 else ""
+                for rm in sym_ref_re.finditer(tail):
+                    s = rm.group(1) or rm.group(2)
+                    if s in sse_fns:
+                        addr_taken.add(s)
+            else:
+                for rm in sym_ref_re.finditer(ln):
+                    s = rm.group(1) or rm.group(2)
+                    if s in sse_fns:
+                        addr_taken.add(s)
+    sse_fns -= addr_taken
+    # If any address-taken fn still calls an SSE2 helper, revert to pure SWAR for safety.
+    if addr_taken:
+        return _specialize_fear_vec_ir(text) + (0,)
+
+    # Rewrite @flex_n* aliases to x86_64_sysvcc -> win64cc tail wrappers, defs to win64cc + "+sse2",
+    # and direct call/invoke sites to win64cc.
+    call_re = re.compile(
+        r'^(\s*(?:%[\w.$-]+\s*=\s*)?(?:(?:tail|notail|musttail)\s+)?(?:call|invoke)\s+[^\n]*?)\b(?:x86_64_sysvcc|fastcc)\s+([^\n]*?@(?:"([^"]+)"|([^\s(]+))\()'
+    )
+    new_lines: list[str] = []
+    wrappers: list[str] = []
+    n_w64 = 0
+    for ln in lines:
+        am = alias_re.match(ln)
+        if am is not None:
+            asym, fsig, q_tgt, u_tgt = am.groups()
+            tgt = q_tgt or u_tgt
+            if tgt in sse_fns and fsig.startswith("i64 (") and fsig.endswith(")"):
+                ptys = [p.strip() for p in fsig[5:-1].split(",") if p.strip()]
+                fparams = ", ".join(f"{t} %p{i}" for i, t in enumerate(ptys))
+                fargs = ", ".join(f"{t} %p{i}" for i, t in enumerate(ptys))
+                qt = f'@"{tgt}"' if "$" in tgt else f"@{tgt}"
+                wrappers.append(
+                    f"define dso_local x86_64_sysvcc i64 @{asym}({fparams}) nounwind {{\n"
+                    f"  %r = tail call win64cc i64 {qt}({fargs})\n"
+                    f"  ret i64 %r\n}}"
+                )
+                continue
+        if ln.startswith("define "):
+            dm = def_hdr_re.match(ln)
+            sym = (dm.group(1) or dm.group(2)) if dm else None
+            if sym in sse_fns:
+                if "x86_64_sysvcc " in ln:
+                    ln = ln.replace("x86_64_sysvcc ", "win64cc ", 1)
+                elif "fastcc " in ln:
+                    ln = ln.replace("fastcc ", "win64cc ", 1)
+                elif "win64cc " not in ln:
+                    ln = re.sub(r"^(define\s+(?:hidden\s+|internal\s+|dso_local\s+|private\s+)*)", r"\1win64cc ", ln, count=1)
+                if '"target-features"' not in ln:
+                    # LLVM IR requires fn attrs (incl. string attrs) before `align`/`section`/`personality`.
+                    cands_i = [ln.rfind(tok) for tok in (" align ", " section ", " personality ") if ln.rfind(tok) >= 0]
+                    bi = min(cands_i) if cands_i else ln.rfind("{")
+                    ln = ln[:bi] + ' "target-features"="+sse2"' + ln[bi:] if cands_i else ln[:bi] + '"target-features"="+sse2" ' + ln[bi:]
+                n_w64 += 1
+        elif ("call " in ln or "invoke " in ln) and " asm " not in ln:
+            cm = call_re.match(ln)
+            if cm is not None:
+                tgt = cm.group(3) or cm.group(4)
+                if tgt in sse_fns:
+                    ln = ln.replace("x86_64_sysvcc ", "win64cc ", 1) if "x86_64_sysvcc " in ln[cm.end(1) - 1:] else ln.replace("fastcc ", "win64cc ", 1)
+        new_lines.append(ln)
+    new_lines.extend(decls)
+    new_lines.extend(wrappers)
+    new_lines.extend(helpers.values())
+    return "\n".join(new_lines) + "\n", n_rw, len(helpers), n_w64
+
+
 def _specialize_fear_vec_ir(text: str) -> tuple[str, int, int]:
     """Replace constant-opcode `fear_v_{bin,un,bin_imm,un_imm}` calls with compact pure-GPR
     LLVM IR SWAR helpers (zero SSE/AVX, zero V256 software loops, alias-safe).
@@ -5612,7 +6004,8 @@ def _specialize_fear_vec_ir(text: str) -> tuple[str, int, int]:
         al_str = f" align {sret_al}" if sret_al else ""
         args_tail = f", ptr {a_arg}" + (f", ptr {b_arg}" if b_arg is not None else "")
         n_rw += 1
-        return f"{pfx}@{sym}(ptr sret({sret_ty}){al_str} {dst}{args_tail}){trail}"
+        pfx_out = pfx.replace("x86_64_sysvcc ", "fastcc ", 1)
+        return f"{pfx_out}@{sym}(ptr sret({sret_ty}){al_str} {dst}{args_tail}){trail}"
 
     out = _FEAR_VEC_CALL_RE.sub(_repl, text)
     if not helpers:
@@ -5843,6 +6236,89 @@ def _downgrade_de_mem_modes_ir(text: str) -> tuple[str, dict[str, str], int, int
     )
     out = rep_re.sub(lambda rm: rm.group(1) + renames[rm.group(2)], text)
     return out, renames, n_nm, n_ns, n_nr
+
+
+_PRIV_NV_ADD_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*add(?:\s+(?:nuw|nsw))*\s+i64\s+(%[\w.$-]+),\s+(-?\d+)\s*$")
+_PRIV_NV_I2P_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*inttoptr\s+i64\s+(%[\w.$-]+)\s+to\s+ptr\s*$")
+_PRIV_NV_GEP_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*getelementptr(?:\s+inbounds)?\s+i8,\s+ptr\s+(%[\w.$-]+),\s+i64\s+(-?\d+)\s*$")
+_PRIV_NV_LD_SP_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*load\s+i64,\s+ptr\s+%arg_0\b")
+_PRIV_NV_LKF_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*extractvalue\s+\{\s*i64,\s*ptr\s*\}\s+%__lkf_r_[\w.$]+,\s*0\b")
+_PRIV_NV_LKF_P_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*alloca\s+\[(\d+)\s+x\s+i8\]")
+_PRIV_NV_VOL_LD_RE = re.compile(r"^(\s*%[\w.$-]+\s*=\s*load\s+)volatile\s+([^\n]*?\bptr\s+(%[\w.$-]+)\b[^\n]*)$")
+_PRIV_NV_VOL_ST_RE = re.compile(r"^(\s*store\s+)volatile\s+([^\n]*?,\s+ptr\s+(%[\w.$-]+)\b[^\n]*)$")
+
+
+def _strip_private_frame_volatile_ir(text: str) -> tuple[str, int, int, int]:
+    """Drop `volatile` only on loads/stores strictly inside a function's own private stack frame.
+
+    Matches `inttoptr(entry_sp + offset)` with `offset < 0` and in-bounds `%__lkf_*` alloca GEPs.
+    Private stack slots are never MMIO; LLVM's non-volatile memory model still preserves every
+    store/load across calls, atomics, fences, and remaining volatile operations when an address escapes.
+    Returns `(new_text, n_fns, n_loads, n_stores)`.
+    """
+    if " volatile " not in text:
+        return text, 0, 0, 0
+    lead_nl = not text.startswith("\n")
+    chunks = ("\n" + text if lead_nl else text).split("\ndefine ")
+    out_parts = [chunks[0]]
+    n_fns = n_ld = n_st = 0
+    for ch in chunks[1:]:
+        if " volatile " not in ch:
+            out_parts.append(ch)
+            continue
+        lines = ch.splitlines()
+        sp_off: dict[str, int] = {}
+        lkf_ptr: dict[str, tuple[str, int, int]] = {}
+        for ln in lines:
+            m = _PRIV_NV_LD_SP_RE.match(ln)
+            if m is not None:
+                sp_off[m.group(1)] = 0
+                continue
+            m = _PRIV_NV_LKF_RE.match(ln)
+            if m is not None:
+                sp_off[m.group(1)] = 0
+                continue
+            m = _PRIV_NV_LKF_P_RE.match(ln)
+            if m is not None and m.group(1).startswith("%__lkf_"):
+                lkf_ptr[m.group(1)] = (m.group(1), 0, int(m.group(2)))
+                continue
+            m = _PRIV_NV_ADD_RE.match(ln)
+            if m is not None and m.group(2) in sp_off:
+                sp_off[m.group(1)] = sp_off[m.group(2)] + int(m.group(3))
+        priv_ptrs: set[str] = {p for p, (_, o, sz) in lkf_ptr.items() if 0 <= o < sz}
+        for ln in lines:
+            m = _PRIV_NV_I2P_RE.match(ln)
+            if m is not None and m.group(2) in sp_off and sp_off[m.group(2)] < 0:
+                priv_ptrs.add(m.group(1))
+                continue
+            m = _PRIV_NV_GEP_RE.match(ln)
+            if m is not None and m.group(2) in lkf_ptr:
+                b, o, sz = lkf_ptr[m.group(2)]
+                no = o + int(m.group(3))
+                lkf_ptr[m.group(1)] = (b, no, sz)
+                if 0 <= no < sz:
+                    priv_ptrs.add(m.group(1))
+        if priv_ptrs:
+            fn_hit = False
+            for i, ln in enumerate(lines):
+                if " volatile " not in ln:
+                    continue
+                m = _PRIV_NV_VOL_LD_RE.match(ln)
+                if m is not None and m.group(3) in priv_ptrs:
+                    lines[i] = m.group(1) + m.group(2)
+                    n_ld += 1
+                    fn_hit = True
+                    continue
+                m = _PRIV_NV_VOL_ST_RE.match(ln)
+                if m is not None and m.group(3) in priv_ptrs:
+                    lines[i] = m.group(1) + m.group(2)
+                    n_st += 1
+                    fn_hit = True
+            if fn_hit:
+                n_fns += 1
+        out_parts.append("\n".join(lines))
+    res = "\ndefine ".join(out_parts)
+    return (res[1:] if lead_nl and res.startswith("\n") else res), n_fns, n_ld, n_st
 
 
 def _scrub_zero_p0_calls_ir(text: str) -> tuple[str, int, int]:
@@ -9040,7 +9516,9 @@ def build_payload_dll(
                 sup_opt_passes = (
                     f"internalize,globaldce,default<O{flex_opt}>,"
                     "function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),"
-                    "mergefunc,globaldce,function(adce),mergefunc,globaldce"
+                    "mergefunc,globaldce,function(adce),mergefunc,globaldce,"
+                    "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
+                    "mergefunc,globaldce"
                 )
                 sh_key = hashlib.sha256()
                 sh_key.update(
@@ -9060,8 +9538,11 @@ def build_payload_dll(
                 sh_key.update(inspect.getsource(_hoist_sargs_from_lkf_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_promote_lkf_slots_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_emit_fear_vec_swar_helper).encode("utf-8"))
+                sh_key.update(inspect.getsource(_emit_fear_vec_sse2_helper).encode("utf-8"))
+                sh_key.update(inspect.getsource(_specialize_fear_vec_sse2_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_specialize_fear_vec_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_downgrade_de_mem_modes_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_strip_private_frame_volatile_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_scrub_zero_p0_calls_ir).encode("utf-8"))
                 if regcall_internal:
                     sh_key.update(inspect.getsource(_convert_internal_sysv_to_regcall_ir).encode("utf-8"))
@@ -9131,15 +9612,17 @@ def build_payload_dll(
                         dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
                         dm_txt, n_hs_fn, n_hs_ops, n_hs_b = _hoist_sargs_from_lkf_ir(dm_txt)
                         dm_txt, n_lp_fn, n_lp_ops = _promote_lkf_slots_ir(dm_txt, lkf_preserves_arg0)
-                        dm_txt, n_vw_ops, n_vw_hlp = _specialize_fear_vec_ir(dm_txt)
                         dm_txt, n_sv = _convert_internal_fastcc_to_sysv(dm_txt, api_syms=api_set)
+                        dm_txt, n_vw_ops, n_vw_hlp, n_vw_w64 = _specialize_fear_vec_sse2_ir(dm_txt)
+                        dm_txt, n_nv_fn, n_nv_ld, n_nv_st = _strip_private_frame_volatile_ir(dm_txt)
                         full_dm_ll.write_text(dm_txt, encoding="utf-8")
                         opt_in = full_dm_ll
                         print(
                             f"  dead-mem/arg pass: scrubbed_args={n_da:,} dead_mem_stores={n_ds:,} "
                             f"sargs_hoist={n_hs_fn:,} fns / {n_hs_ops:,} ops / -{n_hs_b:,} B "
                             f"lkf_promoted={n_lp_fn:,} fns / {n_lp_ops:,} ops "
-                            f"vec_swar={n_vw_ops:,} ops / {n_vw_hlp} hlp sysv_rw={n_sv:,}"
+                            f"vec_sse2={n_vw_ops:,} ops / {n_vw_hlp} hlp / {n_vw_w64} win64 "
+                            f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st sysv_rw={n_sv:,}"
                         )
                     bbe.run([
                         opt_exe,
@@ -9160,17 +9643,20 @@ def build_payload_dll(
                             include_outlined=True,
                         )
                         ol_ir_txt, de_renames, n_de_nm, n_de_ns, n_de_nr = _downgrade_de_mem_modes_ir(ol_ir_txt)
+                        ol_ir_txt, n_nv2_fn, n_nv2_ld, n_nv2_st = _strip_private_frame_volatile_ir(ol_ir_txt)
                         ol_ir_txt, n_zp_def, n_zp_call = _scrub_zero_p0_calls_ir(ol_ir_txt)
                         n_rc_d = n_rc_c = 0
                         if regcall_internal:
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_zp_call or n_rc_d or n_rc_c:
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_zp_call or n_rc_d or n_rc_c:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
                             if n_ol_sv:
                                 print(f"  outlined->sysvcc pass: rewrote {n_ol_sv:,} defs/calls")
                             if de_renames:
                                 print(f"  de mem-mode pass: no_mem={n_de_nm:,} sp_only={n_de_ns:,} low32={n_de_nr:,}")
+                            if n_nv2_ld or n_nv2_st:
+                                print(f"  post-opt priv_nv pass: fns={n_nv2_fn:,} ld={n_nv2_ld:,} st={n_nv2_st:,}")
                             if n_zp_call:
                                 print(f"  zero-p0 pass: defs={n_zp_def:,} scrubbed_calls={n_zp_call:,}")
                             if n_rc_d or n_rc_c:
@@ -9463,9 +9949,21 @@ def _emit_compact_common_trampoline(common_rva: int, anchor_rva: int, *, preserv
       0 (False): normal — do not save/restore RAX (`103` B).
       1 (True):  preserve_rax — restore entry RAX after call (`108` B).
       2:         pass_rax — pass entry RAX as 9th arg `a8` (`[rsp+0x40]`), keep returned RAX (`119` B).
+      3:         argc<=4 no_rax — `sub rsp, 0x20`, zero stack-arg copies (`51` B, `96` B stack).
+      4:         argc<=4 prax — `push rax; ... sub rsp, 0x28`, zero stack-arg copies (`56` B, `104` B stack).
     """
     mode = int(preserve_rax)
-    if mode == 2:
+    if mode == 3:
+        head = _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x20"
+        tail = b"\x48\x83\xC4\x20" + _POP_VOLATILE_BASE + b"\x48\x83\xC4\x08\xC3"
+        # movsxd r11, dword ptr [rsp + 0x50] (0x20 frame + 0x30 pushed rcx..r11)
+        movsxd = b"\x4C\x63\x5C\x24\x50"
+    elif mode == 4:
+        head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x28"
+        tail = b"\x48\x83\xC4\x28" + _POP_VOLATILE_BASE + b"\x58\x48\x83\xC4\x08\xC3"
+        # movsxd r11, dword ptr [rsp + 0x60] (0x28 frame + 0x38 pushed rax,rcx..r11)
+        movsxd = b"\x4C\x63\x5C\x24\x60"
+    elif mode == 2:
         head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x58" + _COPY_STACK_ARGS_A4_A7_PASSRAX98
         tail = b"\x48\x83\xC4\x58" + _POP_VOLATILE_BASE + b"\x48\x83\xC4\x10\xC3"
         # movsxd r11, dword ptr [rsp + 0x90]
@@ -9767,6 +10265,61 @@ def _outline_seh_safe_asm(
                 _sp_start = None
                 _sp_has_handler = False
 
+    # Pass 0 (`flex_lkf_enter*` trampolines): fold repeated
+    # `[movq %rsp, %r10 | leaq N(%rsp), %r10]; movl $imm, %r11d; #APP; callq flex_lkf_enter*; #NO_APP`
+    # (14-16 B) into `callq __pn_lkf_<id>` (5 B) with zero extra stack depth (`jmp flex_lkf_enter*`).
+    _lkf_lea_re = re.compile(r"^leaq\s+(-?\d+)\(%rsp\),\s+%r10$")
+    _lkf_imm_re = re.compile(r"^movl\t\$(\d+),\s+%r11d$")
+    _lkf_call_re = re.compile(r"^callq\t(flex_lkf_enter[a-z0-9_]*)$")
+    lkf_sites: list[tuple[int, int, int, int, int, str]] = []
+    _i0 = 0
+    _n_ol = len(out_lines)
+    while _i0 < _n_ol:
+        if _i0 in skip_seh_lines:
+            _i0 += 1
+            continue
+        _cm0 = _lkf_call_re.match(out_lines[_i0].strip().split("#", 1)[0].strip())
+        if _cm0 is not None:
+            _tgt0 = _cm0.group(1)
+            # Walk back past `#APP`, blanks, comments to `movl $imm, %r11d`.
+            _j = _i0 - 1
+            while _j >= 0 and (not out_lines[_j].strip() or out_lines[_j].strip().startswith(("#", "//"))):
+                _j -= 1
+            _im0 = _lkf_imm_re.match(out_lines[_j].strip().split("#", 1)[0].strip()) if _j >= 0 and _j not in skip_seh_lines else None
+            if _im0 is not None:
+                _k = _j - 1
+                while _k >= 0 and (not out_lines[_k].strip() or out_lines[_k].strip().startswith(("#", "//"))):
+                    _k -= 1
+                _rsp_off: int | None = None
+                if _k >= 0 and _k not in skip_seh_lines:
+                    _sk = out_lines[_k].strip().split("#", 1)[0].strip()
+                    if _sk == "movq\t%rsp, %r10":
+                        _rsp_off = 0
+                    else:
+                        _lm0 = _lkf_lea_re.match(_sk)
+                        if _lm0 is not None:
+                            _rsp_off = int(_lm0.group(1))
+                if _rsp_off is not None:
+                    # Find closing `#NO_APP` line if present so we don't strand directives.
+                    lkf_sites.append((_k, _j, _i0, _rsp_off, int(_im0.group(1)), _tgt0))
+        _i0 += 1
+    lkf_groups: dict[tuple[int, int, str], list[tuple[int, int, int]]] = {}
+    for _k, _j, _c, _off, _imm, _tgt in lkf_sites:
+        lkf_groups.setdefault((_off, _imm, _tgt), []).append((_k, _j, _c))
+    lkf_helpers: list[tuple[int, int, int, str]] = []
+    for (_off, _imm, _tgt), _slist in sorted(lkf_groups.items(), key=lambda kv: -len(kv[1])):
+        _site_b = 14 if _off == 0 else 16
+        _hlp_b = (4 if (_off + 8) <= 127 else 7) + 6 + 5  # leaq + movl + jmp
+        _save = len(_slist) * (_site_b - 5) - _hlp_b
+        if len(_slist) >= 2 and _save >= 4:
+            _lid = len(lkf_helpers)
+            lkf_helpers.append((_lid, _off + 8, _imm, _tgt))
+            est_saved += _save
+            for _k, _j, _c in _slist:
+                out_lines[_k] = ""
+                out_lines[_j] = ""
+                out_lines[_c] = f"\tcallq\t__pn_lkf_{_lid}"
+
     # Pass 1 (tail-call setup outliner): outline repeated `<setup insns>; callq <sym>`
     # BEFORE pure-body outlining because folding `callq <sym>` -> `jmp <sym>` saves an extra
     # 5 B/site with zero extra stack depth and exact `%rsp % 16 == 8` alignment at `<sym>`.
@@ -10043,7 +10596,7 @@ def _outline_seh_safe_asm(
         if cands:
             cands.sort(reverse=True)
             by_len: dict[int, set[tuple[str, ...]]] = {}
-            for _, plen, pat in cands[:500000]:
+            for _, plen, pat in cands[:1500000]:
                 by_len.setdefault(plen, set()).add(pat)
 
             used = [bytearray(len(ins)) for _, ins, _ in runs]
@@ -10097,6 +10650,11 @@ def _outline_seh_safe_asm(
         for hid, pat in enumerate(helpers)
         if any("%rsp" in ins for ins in pat)
     }
+    safe_t_helpers: set[str] = {
+        f"__pn_ol_t_{tid}"
+        for tid, (tgt, pat) in enumerate(t_helpers)
+        if tgt.startswith("flex_nm_") and not any("%rsp" in ins for ins in pat)
+    }
     p2_runs: list[tuple[list[int], list[str], list[bool]]] = []
     p2_li: list[int] = []
     p2_tgts: list[str] = []
@@ -10108,12 +10666,12 @@ def _outline_seh_safe_asm(
         mid_ok = False
         if ln.startswith("\tcallq\t__pn_ol_"):
             tgt = ln.split("\t")[-1]
-            mid_ok = (not tgt.startswith("__pn_ol_t_")) and (tgt not in rsp_helpers)
+            mid_ok = ((not tgt.startswith("__pn_ol_t_")) or (tgt in safe_t_helpers)) and (tgt not in rsp_helpers)
         else:
             cm2 = _OL_CALL_SYM_RE.match(ln.strip())
             if cm2 is not None and not cm2.group(1).startswith(_OL_FORBID_CALL_PFX):
                 tgt = cm2.group(1)
-                mid_ok = False
+                mid_ok = tgt.startswith("flex_nm_")
         if tgt:
             p2_li.append(idx)
             p2_tgts.append(tgt)
@@ -10151,7 +10709,7 @@ def _outline_seh_safe_asm(
     if p2_cands:
         p2_cands.sort(reverse=True)
         p2_by_len: dict[int, set[tuple[str, ...]]] = {}
-        for _, plen, t in p2_cands[:60000]:
+        for _, plen, t in p2_cands[:200000]:
             p2_by_len.setdefault(plen, set()).add(t)
         p2_used = [bytearray(len(tgts)) for _, tgts, _ in p2_runs]
         for plen in sorted(p2_by_len.keys(), reverse=True):
@@ -10273,23 +10831,50 @@ def _outline_seh_safe_asm(
         epi_groups.setdefault((iv, pops_t, elen), []).append(idxs)
 
     epi_helpers: list[tuple[int, int, tuple[str, ...], int]] = []
+    used_epi_sites: set[int] = set()
     for (iv, pops_t, elen), idxs_list in sorted(epi_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][2] - 5)):
         cnt = len(idxs_list)
         # Account for 12 B .pdata + ~16 B .xdata + elen B stub text.
         meta_cost = 12 + (16 if iv > 128 else 12) + elen
         net = cnt * (elen - 5) - meta_cost
-        if cnt >= 4 and net >= 8:
+        if cnt >= 3 and net >= 8:
             eid = len(epi_helpers)
             epi_helpers.append((eid, iv, pops_t, elen))
             est_saved += cnt * (elen - 5) - elen
+            for m_idxs in idxs_list:
+                used_epi_sites.add(m_idxs[-1])
+                for p in m_idxs[:-1]:
+                    out_lines[p] = ""
+                out_lines[m_idxs[-1]] = f"\tjmp\t__pn_epi_{eid}"
+
+    # Fallback: share pure `popq ...; retq` tails after unique `addq $imm, %rsp`.
+    pop_suffix_groups: dict[tuple[tuple[str, ...], int], list[list[int]]] = {}
+    for idxs, _iv, pops_t, _elen in epi_sites:
+        if idxs[-1] in used_epi_sites or not pops_t:
+            continue
+        p_elen = sum(1 if r in ("rbx", "rbp", "rsi", "rdi") else 2 for r in pops_t) + 1
+        if 6 <= p_elen <= 255:
+            p_idxs = [p for p in idxs if out_lines[p].strip().split("#", 1)[0].strip() in (".seh_endepilogue", "retq") or _epi_pop_re.match(out_lines[p].strip().split("#", 1)[0].strip())]
+            if len(p_idxs) >= len(pops_t) + 1:
+                pop_suffix_groups.setdefault((pops_t, p_elen), []).append(p_idxs)
+    for (pops_t, p_elen), idxs_list in sorted(pop_suffix_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][1] - 5)):
+        cnt = len(idxs_list)
+        meta_cost = 24 + p_elen
+        net = cnt * (p_elen - 5) - meta_cost
+        if cnt >= 4 and net >= 8:
+            eid = len(epi_helpers)
+            epi_helpers.append((eid, 0, pops_t, p_elen))
+            est_saved += cnt * (p_elen - 5) - p_elen
             for m_idxs in idxs_list:
                 for p in m_idxs[:-1]:
                     out_lines[p] = ""
                 out_lines[m_idxs[-1]] = f"\tjmp\t__pn_epi_{eid}"
 
-    if not helpers and not t_helpers and not p2_helpers and not epi_helpers:
+    if not lkf_helpers and not helpers and not t_helpers and not p2_helpers and not epi_helpers:
         return asm_text, 0, 0
     raw_helpers: list[tuple[str, tuple[str, ...]]] = []
+    for _lid, _roff, _rimm, _rtgt in lkf_helpers:
+        raw_helpers.append((f"__pn_lkf_{_lid}", (f"leaq\t{_roff}(%rsp), %r10", f"movl\t${_rimm}, %r11d", f"jmp\t{_rtgt}")))
     for hid, pat in enumerate(helpers):
         raw_helpers.append((f"__pn_ol_{hid}", pat + ("retq",)))
     for tid, (tgt, pat) in enumerate(t_helpers):
@@ -10341,7 +10926,7 @@ def _outline_seh_safe_asm(
         out_lines.extend(epi_pdata)
         out_lines.append("\t.text")
     _ = (n_ff, n_pf)
-    return "\n".join(out_lines) + "\n", len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved
+    return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved
 
 
 def _encode_de_mode(rax_mode: int, bkt: int, has_xmm: bool, mem_kind: int = 0) -> int:
@@ -10591,10 +11176,33 @@ def _build_bmeta_payload(
         payload[BMETA_COMPACT_PRAX_OFF : BMETA_COMPACT_PRAX_OFF + len(uw_common_prax)] = uw_common_prax
         payload[BMETA_COMPACT_PASS_RAX_OFF : BMETA_COMPACT_PASS_RAX_OFF + len(uw_common_pass_rax)] = uw_common_pass_rax
         for idx, dm in enumerate(de_modes):
-            rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(dm)
-            uw_de = _direct_enter_unwind_info(
-                DE_KFRAME_BUCKETS[bkt], has_xmm=has_xmm, rax_mode=rax_m, mem_kind=mem_kind
-            )
+            if dm in (3, 4):
+                uw_de = _pack_unwind_info(
+                    15 if dm == 4 else 14,
+                    (
+                        [
+                            _unwind_code(15, 2, 4),  # ALLOC_SMALL 0x28
+                            _unwind_code(11, 0, 11), _unwind_code(9, 0, 10), _unwind_code(7, 0, 9),
+                            _unwind_code(5, 0, 8), _unwind_code(3, 0, 2), _unwind_code(2, 0, 1),
+                            _unwind_code(1, 0, 0),
+                            _unwind_code(0, 2, 0),   # ALLOC_SMALL 0x08 (delta pushed by stub)
+                        ]
+                        if dm == 4
+                        else [
+                            _unwind_code(14, 2, 3),  # ALLOC_SMALL 0x20
+                            _unwind_code(10, 0, 11), _unwind_code(8, 0, 10), _unwind_code(6, 0, 9),
+                            _unwind_code(4, 0, 8), _unwind_code(2, 0, 2), _unwind_code(1, 0, 1),
+                            _unwind_code(0, 2, 0),   # ALLOC_SMALL 0x08 (delta pushed by stub)
+                        ]
+                    ),
+                )
+                assert len(uw_de) <= DE_UNWIND_INFO_SIZE, len(uw_de)
+                uw_de = uw_de + b"\x00" * (DE_UNWIND_INFO_SIZE - len(uw_de))
+            else:
+                rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(dm)
+                uw_de = _direct_enter_unwind_info(
+                    DE_KFRAME_BUCKETS[bkt], has_xmm=has_xmm, rax_mode=rax_m, mem_kind=mem_kind
+                )
             off = BMETA_COMPACT_SIZE + idx * DE_UNWIND_INFO_SIZE
             payload[off : off + len(uw_de)] = uw_de
     return bytes(payload)
@@ -10621,6 +11229,8 @@ def _plan_bthnk_stubs(
                 mode = _encode_de_mode(rax_m, bkt, has_xmm, 0)
             if rax_m == 0 and ent_rva in rax_set:
                 mode = _encode_de_mode(1, bkt, has_xmm, mem_kind)
+        elif mode == 3 and ent_rva in rax_set:
+            mode = 4
         elif mode == 0 and ent_rva in rax_set:
             mode = 1
         key = (target_new_rva, mode)
@@ -10637,12 +11247,16 @@ def _plan_bthnk_stubs(
 
 def _estimate_bthnk_size(unique_stubs: list[tuple[int, int]], bthnk_mode: str, *, regcall: bool = False) -> int:
     if bthnk_mode == "compact":
-        de_modes = sorted({m for _, m in unique_stubs if m >= 10})
-        de_bytes = sum(
-            len(_emit_direct_enter_trampoline(0, 0, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm, mem_kind=mem_kind, regcall=regcall))
-            for m in de_modes
-            for rax_m, bkt, has_xmm, mem_kind in [_decode_de_mode_ex(m)]
-        )
+        de_modes = sorted({m for _, m in unique_stubs if m in (3, 4) or m >= 10})
+        de_bytes = 0
+        for m in de_modes:
+            if m == 3:
+                de_bytes += BTHNK_COMPACT_COMMON_A4_NO_RAX_SIZE
+            elif m == 4:
+                de_bytes += BTHNK_COMPACT_COMMON_A4_PRAX_SIZE
+            else:
+                rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(m)
+                de_bytes += len(_emit_direct_enter_trampoline(0, 0, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm, mem_kind=mem_kind, regcall=regcall))
         return (
             BTHNK_COMPACT_COMMON_NO_RAX_SIZE
             + BTHNK_COMPACT_COMMON_PRAX_SIZE
@@ -10681,21 +11295,26 @@ def _emit_bthnk_bytes(
         pdata.append((common_no_rax_rva, common_no_rax_rva + len(common_no_rax), bmeta_rva + BMETA_COMPACT_NO_RAX_OFF))
         pdata.append((common_prax_rva, common_prax_rva + len(common_prax), bmeta_rva + BMETA_COMPACT_PRAX_OFF))
         pdata.append((common_pass_rax_rva, common_pass_rax_rva + len(common_pass_rax), bmeta_rva + BMETA_COMPACT_PASS_RAX_OFF))
-        de_modes = sorted({m for _, m in unique_stubs if m >= 10})
+        de_modes = sorted({m for _, m in unique_stubs if m in (3, 4) or m >= 10})
         de_common_rvas: dict[int, int] = {}
         for idx, dm in enumerate(de_modes):
-            rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(dm)
             dm_rva = bthnk_rva + len(buf)
-            dm_bytes = _emit_direct_enter_trampoline(
-                dm_rva, bthnk_rva, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm, mem_kind=mem_kind, regcall=regcall
-            )
+            if dm in (3, 4):
+                dm_bytes = _emit_compact_common_trampoline(dm_rva, bthnk_rva, preserve_rax=dm)
+                expected_sz = BTHNK_COMPACT_COMMON_A4_NO_RAX_SIZE if dm == 3 else BTHNK_COMPACT_COMMON_A4_PRAX_SIZE
+                assert len(dm_bytes) == expected_sz, (dm, len(dm_bytes))
+            else:
+                rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(dm)
+                dm_bytes = _emit_direct_enter_trampoline(
+                    dm_rva, bthnk_rva, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm, mem_kind=mem_kind, regcall=regcall
+                )
             buf.extend(dm_bytes)
             de_common_rvas[dm] = dm_rva
             pdata.append((dm_rva, dm_rva + len(dm_bytes), bmeta_rva + BMETA_COMPACT_SIZE + idx * DE_UNWIND_INFO_SIZE))
         uw_stub_rva = bmeta_rva + BMETA_COMPACT_STUB_OFF
         for target_new_rva, rax_mode in unique_stubs:
             srva = bthnk_rva + len(buf)
-            if rax_mode >= 10:
+            if rax_mode in (3, 4) or rax_mode >= 10:
                 target_common = de_common_rvas[rax_mode]
             elif rax_mode == 2:
                 target_common = common_pass_rax_rva
@@ -10711,7 +11330,7 @@ def _emit_bthnk_bytes(
         uw_no_rax_rva = bmeta_rva + BMETA_INLINE_NO_RAX_OFF
         uw_prax_rva = bmeta_rva + BMETA_INLINE_PRAX_OFF
         for target_new_rva, rax_mode in unique_stubs:
-            if rax_mode == 2 or rax_mode >= 10:
+            if rax_mode in (2, 3, 4) or rax_mode >= 10:
                 raise SystemExit("ERROR: preserve_rax=2 / direct_enter requires --bthnk-mode compact")
             srva = bthnk_rva + len(buf)
             stub = _emit_ltcg_thunk(srva, target_new_rva, preserve_rax=bool(rax_mode))
@@ -10938,11 +11557,12 @@ def _patch_manifest_trampolines(
                 if b_rva in orig_dvrt_bytes:
                     raise SystemExit(f"ERROR: Win11 DVRT entry overlaps 5-byte trampoline at RVA 0x{ent.rva:x} ({ent.name})")
             if ltcg_preserve_regs and not sym.startswith("flex_zw_"):
-                ent_mode = (
-                    _encode_de_mode(int(ent.preserve_rax), de_bkt, de_has_xmm, de_mem_kind if int(ent.preserve_rax) != 2 else 0)
-                    if de_bkt >= 0
-                    else int(ent.preserve_rax)
-                )
+                if de_bkt >= 0:
+                    ent_mode = _encode_de_mode(int(ent.preserve_rax), de_bkt, de_has_xmm, de_mem_kind if int(ent.preserve_rax) != 2 else 0)
+                elif sym.startswith("nb_fast_") and sym not in _NB_FAST_ARGC_GT4 and int(ent.preserve_rax) in (0, 1):
+                    ent_mode = 3 if int(ent.preserve_rax) == 0 else 4
+                else:
+                    ent_mode = int(ent.preserve_rax)
                 ltcg_patches.append((foff, ent.rva, target_new_rva, ent_mode))
             else:
                 rel32 = _check_rel32(ent.rva, target_new_rva, "E9")
@@ -11176,7 +11796,7 @@ def merge_pe_dropin(
         unique_stubs, patch_stub_map, folded_stubs = _plan_bthnk_stubs(
             ltcg_patches, ltcg_preserve_rax_rvas, icf_thunks=icf_thunks
         )
-    used_de_modes: list[int] = sorted({m for _, m in unique_stubs if m >= 10}) if (want_bthnk and bthnk_mode == "compact") else []
+    used_de_modes: list[int] = sorted({m for _, m in unique_stubs if m in (3, 4) or m >= 10}) if (want_bthnk and bthnk_mode == "compact") else []
     bthnk_est_size = _estimate_bthnk_size(unique_stubs, bthnk_mode, regcall=regcall_internal) if want_bthnk else 0
     bthnk_pdata_count = (
         len(unique_stubs) + (3 + len(used_de_modes) if bthnk_mode == "compact" else 0)

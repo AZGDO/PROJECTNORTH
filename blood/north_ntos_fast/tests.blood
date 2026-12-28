@@ -180,3 +180,12 @@ test "slist alignment depth and sequence helpers" {
     assert slist_align_push(0x0001_FFFFu64) == 0x0003_0000u64
     assert slist_align_flush(0x0005_1234u64) == 0x0005_0000u64
 }
+
+test "batch18 rundown wait-block and iof complete dispatch" {
+    assert rundown_wait_block_ptr(0xFFFF_AA00_1234_5679u64) == 0xFFFF_AA00_1234_5678u64
+    assert rundown_wait_block_ptr(0x0000_0000_0000_0001u64) == 0u64
+    assert iof_complete_target_rva(0u32) == NT_RVA_IOPF_COMPLETE_REQUEST
+    assert iof_complete_target_rva(3u32) == NT_RVA_IO_VERIFIER_COMPLETE_3
+    assert iof_complete_target_rva(1u32) == NT_RVA_IO_VERIFIER_COMPLETE_OTHER
+    assert iof_complete_target_rva(2u32) == NT_RVA_IO_VERIFIER_COMPLETE_OTHER
+}

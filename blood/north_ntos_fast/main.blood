@@ -395,6 +395,10 @@ pub fn main() {
     let _ = nb_fast_exp_interlocked_pop_entry_slist(0u64)
     let _ = nb_fast_exp_interlocked_push_entry_slist(0u64, 0u64)
     let _ = nb_fast_exp_interlocked_flush_slist(0u64)
+    nb_fast_ex_release_rundown_protection(0u64)
+    nb_fast_exf_release_rundown_protection(0u64)
+    nb_fast_ex_release_rundown_ca(0u64)
+    nb_fast_iof_complete_request(0u64, 0u8)
     }
     }
 }

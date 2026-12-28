@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-18 hot NT dispatch & rundown-release routines
+// (see analysis/specs/NT-IO-FAST-0001.md; target-build RVAs apply to
+//  Win11 26H2 10.0.26100.9457):
+//   - ExfReleaseRundownProtection          (0x3cb2f0, wdm.h — 1,209 call sites)
+//   - ExReleaseRundownProtection           (0x3cb320, wdm.h)
+//   - ExReleaseRundownProtectionCacheAware (0x25f680, ntddk.h)
+//   - IofCompleteRequest                   (0x2b22e0, wdm.h — 0x7f stack path)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_KE_SET_EVENT: u64 = 0x0025_B3E0u64
+pub const NT_RVA_IOPF_COMPLETE_REQUEST: u64 = 0x002B_2318u64
+pub const NT_RVA_IO_VERIFIER_COMPLETE_3: u64 = 0x004A_97E8u64
+pub const NT_RVA_IO_VERIFIER_COMPLETE_OTHER: u64 = 0x00BB_4768u64
+pub const NT_RVA_IOP_VERIFIER_MODE: u64 = 0x00FC_6E14u64
+
+pub const RUNDOWN_ACTIVE_BIT: u64 = 1u64
+pub const RUNDOWN_COUNT_MASK: u64 = 0xFFFF_FFFF_FFFF_FFFEu64
+pub const RUNDOWN_WAIT_EVENT_OFFSET: u64 = 0x08u64
+pub const RUNDOWN_WAIT_FLAGS_OFFSET: u64 = 0x20u64
+
+@overflow(wrap)
+pub fn rundown_wait_block_ptr(ref_val: u64) -> u64 {
+    ref_val & RUNDOWN_COUNT_MASK
+}
+
+@overflow(wrap)
+pub fn iof_complete_target_rva(verifier_mode: u32) -> u64 {
+    if verifier_mode == 0u32 {
+        NT_RVA_IOPF_COMPLETE_REQUEST
+    } else if verifier_mode == 3u32 {
+        NT_RVA_IO_VERIFIER_COMPLETE_3
+    } else {
+        NT_RVA_IO_VERIFIER_COMPLETE_OTHER
+    }
+}
+
+@overflow(wrap)
+priv fn ex_release_rundown_slow(wait_block: u64, check_flag: bool) needs { Hal } {
+    let prev = Hal.atomic_xadd_u64(wait_block, 0xFFFF_FFFF_FFFF_FFFFu64)
+    if prev == 1u64 {
+        if check_flag && Hal.atomic_btr_u32(wait_block + RUNDOWN_WAIT_FLAGS_OFFSET, 0u32) != 0u8 {
+            return
+        }
+        let va = Hal.image_base() + NT_RVA_KE_SET_EVENT
+        let _ = Hal.call_va3(va, wait_block + RUNDOWN_WAIT_EVENT_OFFSET, 0u64, 0u64)
+    }
+}
+
+@export("nb_fast_ExReleaseRundownProtection")
+@overflow(wrap)
+pub fn nb_fast_ex_release_rundown_protection(ref_ptr: u64) needs { Hal } {
+    while true {
+        let old = Hal.raw_load_u64(ref_ptr)
+        if (old & RUNDOWN_ACTIVE_BIT) != 0u64 {
+            ex_release_rundown_slow(rundown_wait_block_ptr(old), true)
+            return
+        }
+        let prev = Hal.atomic_cmpxchg_u64(ref_ptr, old, old - 2u64)
+        if prev == old {
+            return
+        }
+    }
+}
+
+@export("nb_fast_ExfReleaseRundownProtection")
+@overflow(wrap)
+pub fn nb_fast_exf_release_rundown_protection(ref_ptr: u64) needs { Hal } {
+    let old = Hal.raw_load_u64(ref_ptr) & RUNDOWN_COUNT_MASK
+    let prev = Hal.atomic_cmpxchg_u64(ref_ptr, old, old - 2u64)
+    if prev != old {
+        nb_fast_ex_release_rundown_protection(ref_ptr)
+    }
+}
+
+@export("nb_fast_ExReleaseRundownProtectionCacheAware")
+@overflow(wrap)
+pub fn nb_fast_ex_release_rundown_ca(ref_ptr: u64) needs { Hal } {
+    let slot = rundown_ca_slot(ref_ptr)
+    while true {
+        let old = Hal.raw_load_u64(slot)
+        if (old & RUNDOWN_ACTIVE_BIT) != 0u64 {
+            if old == 1u64 {
+                slot = Hal.raw_load_u64(ref_ptr + RUNDOWN_CA_RUNREFS_OFFSET)
+                continue
+            }
+            ex_release_rundown_slow(rundown_wait_block_ptr(old), false)
+            return
+        }
+        let prev = Hal.atomic_cmpxchg_u64(slot, old, old - 2u64)
+        if prev == old {
+            return
+        }
+    }
+}
+
+@export("nb_fast_IofCompleteRequest")
+@overflow(wrap)
+pub fn nb_fast_iof_complete_request(irp: u64, priority_boost: u8) needs { Hal } {
+    let base = Hal.image_base()
+    let mode = Hal.raw_load_u32(base + NT_RVA_IOP_VERIFIER_MODE)
+    let target = base + iof_complete_target_rva(mode)
+    let _ = Hal.call_va2(target, irp, priority_boost.to_u64())
+}
