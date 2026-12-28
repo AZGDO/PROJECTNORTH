@@ -1,0 +1,244 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-33: `0x7f(8)` frame-bloat hotspot reduction
+// (see analysis/specs/NT-HOT-FRAME-FAST-0001.md §2; zero DVRT movabs):
+//   - sub_1408fc054 (0x8fc054 — PnP FilteredConfigVector query/cache/persist,
+//     2 chunks 1,191 B, PAGE, native frame 0xf8 B vs flex alloca 304 B)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B33_REG_ROOT_HANDLE: u64 = 0x00E6_6398u64
+pub const NT_RVA_B33_PROP_QUERY: u64 = 0x00A7_7DD4u64
+pub const NT_RVA_B33_IRP_QUERY: u64 = 0x008F_AD28u64
+pub const NT_RVA_B33_RES_LIST_SIZE: u64 = 0x008F_C408u64
+pub const NT_RVA_B33_REQ_SECONDARY: u64 = 0x008F_C494u64
+pub const NT_RVA_B33_RES_NORMALIZE: u64 = 0x0073_CD54u64
+pub const NT_RVA_B33_RES_FILTER: u64 = 0x00AD_605Cu64
+pub const NT_RVA_B33_RES_MERGE: u64 = 0x0073_D120u64
+pub const NT_RVA_B33_RES_FINAL: u64 = 0x00A9_6408u64
+pub const NT_RVA_B33_DEV_OPEN_KEY: u64 = 0x008E_E250u64
+pub const NT_RVA_B33_ZW_SET_VALUE_KEY: u64 = 0x006A_AA10u64
+pub const NT_RVA_B33_ZW_CLOSE: u64 = 0x006A_9FF0u64
+pub const NT_RVA_B33_MEMMOVE: u64 = 0x006C_3640u64
+pub const NT_RVA_B33_EX_ALLOC_POOL2: u64 = 0x00B8_00F0u64
+pub const NT_RVA_B33_EX_FREE_POOL_WITH_TAG: u64 = 0x00B8_0870u64
+
+pub const POOL_FLAG_PAGED_B33: u64 = 0x100u64
+pub const POOL_TAG_PP_B33: u64 = 0x2020_7050u64 // 'Pp  ' LE
+pub const STATUS_NO_MEMORY_B33: u32 = 0xC000_0017u32
+pub const STATUS_OBJECT_NAME_NOT_FOUND_B33: u32 = 0xC000_0034u32
+pub const STATUS_INSUFFICIENT_RESOURCES_B33: u32 = 0xC000_009Au32
+pub const STATUS_NOT_SUPPORTED_B33: u32 = 0xC000_00BBu32
+
+@overflow(wrap)
+pub fn nt_failed_b33(st: u32) -> bool {
+    (st & 0x8000_0000u32) != 0u32
+}
+
+@overflow(wrap)
+pub fn boot_cfg_needs_filter_b33(boot_ptr: u64, sz: u32, kind: u32) -> bool {
+    boot_ptr == 0u64 || sz == 0u32 || kind != 5u32
+}
+
+@overflow(wrap)
+fn b33_store_filtered_config_ustr(hdr_ptr: u64, buf_ptr: u64) needs { Hal } {
+    // UTF-16LE "FilteredConfigVector\0" (20 chars = 0x28 B, with NUL = 0x2a B).
+    Hal.raw_store_u64(buf_ptr + 0x00u64, 0x0074_006C_0069_0046u64) // "Filt"
+    Hal.raw_store_u64(buf_ptr + 0x08u64, 0x0064_0065_0072_0065u64) // "ered"
+    Hal.raw_store_u64(buf_ptr + 0x10u64, 0x0066_006E_006F_0043u64) // "Conf"
+    Hal.raw_store_u64(buf_ptr + 0x18u64, 0x0065_0056_0067_0069u64) // "igVe"
+    Hal.raw_store_u64(buf_ptr + 0x20u64, 0x0072_006F_0074_0063u64) // "ctor"
+    Hal.raw_store_u16(buf_ptr + 0x28u64, 0u16)
+    Hal.raw_store_u16(hdr_ptr + 0x00u64, 0x0028u16)
+    Hal.raw_store_u16(hdr_ptr + 0x02u64, 0x002Au16)
+    Hal.raw_store_u32(hdr_ptr + 0x04u64, 0u32)
+    Hal.raw_store_u64(hdr_ptr + 0x08u64, buf_ptr)
+}
+
+@export("nb_fast_sub_1408fc054")
+@overflow(wrap)
+pub fn nb_fast_sub_1408fc054(dev_obj: u64, mode: u32, out_buf_p: u64, out_len_p: u64) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    Hal.raw_store_u64(out_buf_p, 0u64)
+    Hal.raw_store_u32(out_len_p, 0u32)
+    let devnode = Hal.raw_load_u64(Hal.raw_load_u64(dev_obj + 0x138u64) + 0x28u64)
+
+    let desc: [u64; 9] = [0u64; 9] // 0x48 B descriptor (also reused as 0x40 B UTF-16/USTR buffer in step 3e)
+    let slots: [u64; 4] = [0u64; 4] // [0]=tmp/has_merged, [1]=req/final/key, [2]=boot/combined, [3]=merged
+    let desc_p = Hal.buf_ptr(mut desc)
+    let slots_p = Hal.buf_ptr(mut slots)
+    let tmp_p = slots_p
+    let req_p = slots_p + 0x08u64
+    let boot_p = slots_p + 0x10u64
+    let merged_p = slots_p + 0x18u64
+
+    if mode == 0u32 {
+        if (Hal.raw_load_u32(devnode + 0x18Cu64) & 1u32) != 0u32 {
+            let st = (Hal.call_va5(base + NT_RVA_B33_PROP_QUERY, dev_obj, 0u64, 7u64, out_buf_p, out_len_p) & 0xFFFF_FFFFu64).to_u32()
+            if st == STATUS_OBJECT_NAME_NOT_FOUND_B33 { return 0u32 }
+            return st
+        }
+        Hal.raw_store_u16(desc_p, 0x0A1Bu16)
+        let st = (Hal.call_va5(base + NT_RVA_B33_IRP_QUERY, dev_obj, desc_p, STATUS_NOT_SUPPORTED_B33.to_u64(), 0u64, out_buf_p) & 0xFFFF_FFFFu64).to_u32()
+        if st == STATUS_NOT_SUPPORTED_B33 {
+            Hal.raw_store_u64(out_buf_p, 0u64)
+        } else if nt_failed_b33(st) {
+            return st
+        }
+        let sz = (Hal.call_va1(base + NT_RVA_B33_RES_LIST_SIZE, Hal.raw_load_u64(out_buf_p)) & 0xFFFF_FFFFu64).to_u32()
+        Hal.raw_store_u32(out_len_p, sz)
+        return 0u32
+    }
+
+    // Step 3a: try cached FilteredConfigVector (property type 2).
+    let req: u64 = 0u64
+    let st_a = (Hal.call_va5(base + NT_RVA_B33_PROP_QUERY, dev_obj, 0u64, 2u64, out_buf_p, tmp_p) & 0xFFFF_FFFFu64).to_u32()
+    if st_a != STATUS_OBJECT_NAME_NOT_FOUND_B33 {
+        let cur = Hal.raw_load_u64(out_buf_p)
+        if cur != 0u64 {
+            let norm = Hal.call_va3(base + NT_RVA_B33_RES_NORMALIZE, dev_obj, cur, 0u64)
+            let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, cur, 0u64)
+            Hal.raw_store_u64(out_buf_p, norm)
+        }
+        let out_cur = Hal.raw_load_u64(out_buf_p)
+        if out_cur == 0u64 {
+            Hal.raw_store_u64(out_buf_p, 0u64)
+            Hal.raw_store_u32(out_len_p, 0u32)
+            return STATUS_INSUFFICIENT_RESOURCES_B33
+        }
+        Hal.raw_store_u32(out_len_p, Hal.raw_load_u32(out_cur))
+        req = out_cur
+    } else {
+        // Step 3b: basic requirements (property type 1) with fallbacks.
+        Hal.raw_store_u64(req_p, 0u64)
+        let st_b = (Hal.call_va5(base + NT_RVA_B33_PROP_QUERY, dev_obj, 1u64, 1u64, req_p, tmp_p) & 0xFFFF_FFFFu64).to_u32()
+        if st_b == STATUS_OBJECT_NAME_NOT_FOUND_B33 {
+            if (Hal.raw_load_u32(devnode + 0x18Cu64) & 1u32) != 0u32 {
+                let st_b2 = (Hal.call_va5(base + NT_RVA_B33_PROP_QUERY, dev_obj, 1u64, 2u64, req_p, tmp_p) & 0xFFFF_FFFFu64).to_u32()
+                if st_b2 != STATUS_OBJECT_NAME_NOT_FOUND_B33 && nt_failed_b33(st_b2) {
+                    return st_b2
+                }
+            } else {
+                let cached = Hal.raw_load_u64(devnode + 0x1B8u64)
+                if cached != 0u64 {
+                    let csz = Hal.raw_load_u32(cached).to_u64()
+                    let buf = Hal.call_va3(base + NT_RVA_B33_EX_ALLOC_POOL2, POOL_FLAG_PAGED_B33, csz, POOL_TAG_PP_B33)
+                    if buf == 0u64 {
+                        return STATUS_NO_MEMORY_B33
+                    }
+                    let _ = Hal.call_va3(base + NT_RVA_B33_MEMMOVE, buf, cached, csz)
+                    Hal.raw_store_u64(req_p, buf)
+                } else {
+                    let st_b3 = (Hal.call_va2(base + NT_RVA_B33_REQ_SECONDARY, dev_obj, req_p) & 0xFFFF_FFFFu64).to_u32()
+                    if st_b3 == STATUS_NOT_SUPPORTED_B33 {
+                        Hal.raw_store_u64(req_p, 0u64)
+                    } else if nt_failed_b33(st_b3) {
+                        return st_b3
+                    }
+                }
+            }
+        }
+        req = Hal.raw_load_u64(req_p)
+
+        // Step 3c: boot config (type 4) + filter/merge.
+        Hal.raw_store_u64(boot_p, 0u64)
+        let st_c = (Hal.call_va5(base + NT_RVA_B33_PROP_QUERY, dev_obj, 0u64, 4u64, boot_p, tmp_p) & 0xFFFF_FFFFu64).to_u32()
+        let boot = Hal.raw_load_u64(boot_p)
+        let b_sz: u32 = if boot != 0u64 { Hal.raw_load_u32(boot) } else { 0u32 }
+        let b_kind: u32 = if boot != 0u64 { Hal.raw_load_u32(boot + 4u64) } else { 0u32 }
+        if !nt_failed_b33(st_c) && boot_cfg_needs_filter_b33(boot, b_sz, b_kind) {
+            Hal.raw_store_u64(merged_p, 0u64)
+            Hal.raw_store_u64(tmp_p, 0u64)
+            let st2 = (Hal.call_va4(base + NT_RVA_B33_RES_FILTER, req, boot, merged_p, tmp_p) & 0xFFFF_FFFFu64).to_u32()
+            if boot != 0u64 {
+                let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, boot, 0u64)
+            }
+            if nt_failed_b33(st2) {
+                if req != 0u64 {
+                    let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, req, 0u64)
+                }
+                return st2
+            }
+            let merged = Hal.raw_load_u64(merged_p)
+            let has_merged = Hal.raw_load_u32(tmp_p)
+            let need_merge = (Hal.raw_load_u32(devnode + 0x18Cu64) & 1u32) == 0u32
+                && (has_merged == 0u32 || (req != 0u64 && Hal.raw_load_u32(req + 0x1Cu64) > 1u32))
+            if need_merge {
+                Hal.raw_store_u64(boot_p, 0u64)
+                let st3 = (Hal.call_va3(base + NT_RVA_B33_RES_MERGE, merged, req, boot_p) & 0xFFFF_FFFFu64).to_u32()
+                if req != 0u64 {
+                    let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, req, 0u64)
+                }
+                if merged != 0u64 {
+                    let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, merged, 0u64)
+                }
+                if nt_failed_b33(st3) {
+                    return st3
+                }
+                req = Hal.raw_load_u64(boot_p)
+            } else {
+                if req != 0u64 {
+                    let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, req, 0u64)
+                }
+                req = merged
+            }
+        } else if boot != 0u64 {
+            let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, boot, 0u64)
+        }
+    }
+
+    // Step 3d: final transform & output copy (QUIRK-PNP-FCV-0001: failure returns 0 with req).
+    Hal.raw_store_u64(req_p, 0u64)
+    let st_d = (Hal.call_va3(base + NT_RVA_B33_RES_FINAL, dev_obj, req, req_p) & 0xFFFF_FFFFu64).to_u32()
+    if nt_failed_b33(st_d) {
+        Hal.raw_store_u64(out_buf_p, req)
+        let rlen: u32 = if req != 0u64 { Hal.raw_load_u32(req) } else { 0u32 }
+        Hal.raw_store_u32(out_len_p, rlen)
+        return 0u32
+    }
+    let final_raw = Hal.raw_load_u64(req_p)
+    if final_raw == 0u64 {
+        Hal.raw_store_u32(out_len_p, 0u32)
+        Hal.raw_store_u64(out_buf_p, 0u64)
+    } else {
+        let flen = Hal.raw_load_u32(final_raw)
+        Hal.raw_store_u32(out_len_p, flen)
+        let obuf = Hal.call_va3(base + NT_RVA_B33_EX_ALLOC_POOL2, POOL_FLAG_PAGED_B33, flen.to_u64(), POOL_TAG_PP_B33)
+        if obuf == 0u64 {
+            let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, final_raw, 0u64)
+            return STATUS_INSUFFICIENT_RESOURCES_B33
+        }
+        let _ = Hal.call_va3(base + NT_RVA_B33_MEMMOVE, obuf, final_raw, flen.to_u64())
+        let _ = Hal.call_va2(base + NT_RVA_B33_EX_FREE_POOL_WITH_TAG, final_raw, 0u64)
+        Hal.raw_store_u64(out_buf_p, obuf)
+    }
+
+    // Step 3e: persist "FilteredConfigVector" to registry (QUIRK-PNP-FCV-0002: ignores errors).
+    let root_h = Hal.raw_load_u64(base + NT_RVA_B33_REG_ROOT_HANDLE)
+    Hal.raw_store_u64(req_p, 0u64)
+    let st_e = (Hal.call_va8(
+        base + NT_RVA_B33_DEV_OPEN_KEY,
+        root_h,
+        Hal.raw_load_u64(devnode + 0x30u64),
+        0x13u64,
+        0u64,
+        0x20019u64,
+        1u64,
+        req_p,
+        0u64,
+    ) & 0xFFFF_FFFFu64).to_u32()
+    if !nt_failed_b33(st_e) {
+        let kh = Hal.raw_load_u64(req_p)
+        b33_store_filtered_config_ustr(desc_p, desc_p + 0x10u64)
+        let _ = Hal.call_va6(
+            base + NT_RVA_B33_ZW_SET_VALUE_KEY,
+            kh,
+            desc_p,
+            0u64,
+            0x0Au64, // REG_RESOURCE_REQUIREMENTS_LIST
+            Hal.raw_load_u64(out_buf_p),
+            Hal.raw_load_u32(out_len_p).to_u64(),
+        )
+        let _ = Hal.call_va1(base + NT_RVA_B33_ZW_CLOSE, kh)
+    }
+    0u32
+}

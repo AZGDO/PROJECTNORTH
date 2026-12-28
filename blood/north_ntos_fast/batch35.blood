@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-35: high-call-count hot-callee port
+// (see analysis/specs/NT-LOCK-HVL-FAST-0001.md §3; zero DVRT;
+//  note 0x22b560 is already implemented in batch20.blood):
+//   - sub_140285f3c (0x285f3c — register bugcheck/triage dump block, 738 E8 callers, 129 B)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B35_TRIAGE_TABLE: u64 = 0x00F8_CFE0u64
+pub const NT_RVA_B35_TRIAGE_COUNT: u64 = 0x00F8_DFE0u64
+pub const NT_RVA_B35_TRIAGE_CTX: u64 = 0x00E6_5FA0u64
+pub const NT_RVA_B35_TRIAGE_INSERT: u64 = 0x0028_400Cu64
+pub const NT_RVA_B35_KE_ADD_TRIAGE_BLOCK: u64 = 0x005B_1F00u64
+
+pub const TRIAGE_TABLE_CAP_B35: u32 = 0x100u32
+
+@overflow(wrap)
+pub fn triage_pack_hdr_b35(count: u32, cap: u32) -> u64 {
+    count.to_u64() | (cap.to_u64() << 32u64)
+}
+
+@export("nb_fast_sub_140285f3c")
+@overflow(wrap)
+pub fn nb_fast_sub_140285f3c(addr: u64, size: u32) -> u8 needs { Hal } {
+    let base = Hal.image_base()
+    let desc: [u64; 2] = [0u64; 2]
+    let desc_p = Hal.buf_ptr(mut desc)
+    let cur_cnt = Hal.raw_load_u32(base + NT_RVA_B35_TRIAGE_COUNT)
+    Hal.raw_store_u64(desc_p, triage_pack_hdr_b35(cur_cnt, TRIAGE_TABLE_CAP_B35))
+    Hal.raw_store_u64(desc_p + 8u64, base + NT_RVA_B35_TRIAGE_TABLE)
+
+    let ok = (Hal.call_va5(base + NT_RVA_B35_TRIAGE_INSERT, 1u64, desc_p, desc_p, addr, size.to_u64()) & 0xFFu64).to_u8()
+    // QUIRK-KE-TRIAGE-0001: plain store back to 0xf8dfe0; calls KeAddTriageDumpDataBlock regardless of `ok`.
+    Hal.raw_store_u32(base + NT_RVA_B35_TRIAGE_COUNT, Hal.raw_load_u32(desc_p))
+
+    let ctx = Hal.raw_load_u64(base + NT_RVA_B35_TRIAGE_CTX)
+    if ctx != 0u64 {
+        let _ = Hal.call_va3(base + NT_RVA_B35_KE_ADD_TRIAGE_BLOCK, ctx, addr, size.to_u64())
+    }
+    ok
+}

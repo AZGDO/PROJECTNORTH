@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v79_lockbt_ccflags_ea_gated_lkf_dead_shadow
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v36_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v38_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -116,6 +116,7 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_RtlInitializeGenericTable",
     "nb_fast_RtlInitializeGenericTableAvl",
     "nb_fast_bsearch_s",
+    "nb_fast_sub_140354108",
 })
 
 WIN11_26100_CTXE_JNE_RVA = 0xBF01C2
@@ -319,6 +320,63 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         "  %fn = inttoptr i64 %va to ptr\n"
         "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4)\n"
         "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va6": (
+        "define available_externally i64 @hal_flex_call_va6(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va7": (
+        "define available_externally i64 @hal_flex_call_va7(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va8": (
+        "define available_externally i64 @hal_flex_call_va8(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_fastfail": (
+        "define available_externally void @hal_flex_fastfail(i32 %code) alwaysinline nounwind {\n"
+        '  call void asm sideeffect "int $$0x29", "{cx},~{memory}"(i32 %code)\n'
+        "  ret void\n"
+        "}"
+    ),
+    "hal_flex_read_rflags": (
+        "define available_externally i64 @hal_flex_read_rflags() alwaysinline nounwind {\n"
+        '  %v = call i64 asm sideeffect "pushfq; popq $0", "=r,~{memory}"()\n'
+        "  ret i64 %v\n"
+        "}"
+    ),
+    "hal_flex_rdtsc": (
+        "define available_externally i64 @hal_flex_rdtsc() alwaysinline nounwind {\n"
+        '  %r = call { i32, i32 } asm sideeffect "rdtsc", "={ax},={dx},~{memory}"()\n'
+        "  %lo = extractvalue { i32, i32 } %r, 0\n"
+        "  %hi = extractvalue { i32, i32 } %r, 1\n"
+        "  %lo64 = zext i32 %lo to i64\n"
+        "  %hi64 = zext i32 %hi to i64\n"
+        "  %sh = shl i64 %hi64, 32\n"
+        "  %v = or i64 %sh, %lo64\n"
+        "  ret i64 %v\n"
+        "}"
+    ),
+    "hal_flex_monitorx": (
+        "define available_externally void @hal_flex_monitorx(i64 %addr, i32 %ext, i32 %hint) alwaysinline nounwind {\n"
+        '  call void asm sideeffect ".byte 0x0f, 0x01, 0xfa", "{ax},{cx},{dx},~{memory}"(i64 %addr, i32 %ext, i32 %hint)\n'
+        "  ret void\n"
+        "}"
+    ),
+    "hal_flex_mwaitx": (
+        "define available_externally void @hal_flex_mwaitx(i32 %ext, i32 %hint, i32 %timeout) alwaysinline nounwind {\n"
+        '  call void asm sideeffect ".byte 0x0f, 0x01, 0xfb", "{ax},{cx},{bx},~{memory}"(i32 %ext, i32 %hint, i32 %timeout)\n'
+        "  ret void\n"
         "}"
     ),
     "hal_flex_retaddr": (
@@ -6181,9 +6239,16 @@ _NB_FAST_FEAR_DEF_RE = re.compile(
 )
 
 
+_NB_FAST_SKIP_INTERNAL_REDIRECT = frozenset({
+    # `fear_out` already emits a 1-instruction `return 1` without touching `mem.sp`.
+    "nb_fast_HalFlushCommonBuffer",
+})
+
+
 def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple[str, str, list[str], bool]]:
     """Build `{fear_name_or_sub_rva: (nb_sym, ret_ty, arg_tys, sext_ret)}` from `--fast-dir`
-    for `safe=1`, `preserve_rax=0`, `argc <= 4`, scalar `{void,i8,i16,i32,i64}` functions.
+    for `safe=1`, `preserve_rax=0`, `argc <= 6`, scalar `{void,i8,i16,i32,i64}` functions.
+    For `argc > 4`, stack args 4..5 are read from `*(mem.sp + 0x28 + (i - 4) * 8)`.
     """
     if fast_dir is None:
         return {}
@@ -6196,6 +6261,10 @@ def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple
             rty, sym, raw_args = m.groups()
             atys = [a.strip().split()[0] for a in raw_args.split(",") if a.strip()]
             sigs[sym] = (rty, atys)
+            if sym.startswith("nb_fast_") and len(atys) > 4 and sym not in _NB_FAST_ARGC_GT4:
+                raise SystemExit(
+                    f"ERROR: {sym} has {len(atys)} args (>4) in {pp.name} but is missing from _NB_FAST_ARGC_GT4"
+                )
     out: dict[str, tuple[str, str, list[str], bool]] = {}
     for ln in man_p.read_text(encoding="utf-8").splitlines()[1:]:
         ps = ln.split("\t")
@@ -6204,11 +6273,15 @@ def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple
         rva_s, _, name, _, nsym = ps[:5]
         if not nsym or name == "sub_1406c3a40" or rva_s.lower() == "0x6c3a40":
             continue
+        if nsym in _NB_FAST_SKIP_INTERNAL_REDIRECT:
+            continue
         sig = sigs.get(nsym)
         if sig is None:
             continue
         rty, atys = sig
-        if len(atys) > 4:
+        if len(atys) > 6:
+            continue
+        if len(atys) > 4 and nsym not in _NB_FAST_ARGC_GT4:
             continue
         if rty not in ("void", "i8", "i16", "i32", "i64") or any(a not in ("i8", "i16", "i32", "i64") for a in atys):
             continue
@@ -6226,6 +6299,7 @@ def _redirect_internal_nb_fast_ir(
 ) -> tuple[str, int]:
     """Replace duplicate `fear_out` definitions matching pure-Blood `nb_fast_*` routines
     with tiny `win64cc` forwarding bodies so LLVM inlines/eliminates the bloated copies.
+    Args 0..3 map to `%arg_1..%arg_4`; args 4..5 are loaded from `*(mem.sp + 0x28/0x30)`.
     """
     if not redirect_map or "blood$fear_out_fear_out.f_" not in text:
         return text, 0
@@ -6244,19 +6318,32 @@ def _redirect_internal_nb_fast_ir(
         nsym, rty, atys, sext_r = spec
         # Parse available %arg_k parameters from the fear_out signature (skipping %arg_0).
         p_found = set(re.findall(r"%arg_\d+\b", params_s))
-        if any(f"%arg_{i + 1}" not in p_found for i in range(len(atys))):
+        n_reg = min(len(atys), 4)
+        if any(f"%arg_{i + 1}" not in p_found for i in range(n_reg)):
+            return m.group(0)
+        if len(atys) > 4 and not re.search(r"\bptr\b[^,\n]*%arg_0\b", params_s):
             return m.group(0)
         lines: list[str] = ["entry:"]
+        if len(atys) > 4:
+            # `Mem.sp` lives at byte offset 0 of `%arg_0`; Win64 stack args 4..5 are at `[rsp+0x28/0x30]`.
+            lines.append("  %nbf_sp = load i64, ptr %arg_0, align 8")
         call_args: list[str] = []
         for i, aty in enumerate(atys):
-            src_a = f"%arg_{i + 1}"
-            if aty == "i64":
-                call_args.append(f"i64 {src_a}")
+            a_attr = " zeroext" if aty in ("i8", "i16") else ""
+            if i < 4:
+                src_a = f"%arg_{i + 1}"
+                if aty == "i64":
+                    call_args.append(f"i64 {src_a}")
+                else:
+                    tmp = f"%t{i}"
+                    lines.append(f"  {tmp} = trunc i64 {src_a} to {aty}")
+                    call_args.append(f"{aty}{a_attr} {tmp}")
             else:
-                tmp = f"%t{i}"
-                lines.append(f"  {tmp} = trunc i64 {src_a} to {aty}")
-                a_attr = " zeroext" if aty in ("i8", "i16") else ""
-                call_args.append(f"{aty}{a_attr} {tmp}")
+                off = 0x28 + (i - 4) * 8
+                lines.append(f"  %nbf_sa{i} = add i64 %nbf_sp, {off}")
+                lines.append(f"  %nbf_sp{i} = inttoptr i64 %nbf_sa{i} to ptr")
+                lines.append(f"  %t{i} = load {aty}, ptr %nbf_sp{i}, align 1")
+                call_args.append(f"{aty}{a_attr} %t{i}")
         args_str = ", ".join(call_args)
         if rty == "void":
             lines.append(f"  call win64cc void @{nsym}({args_str})")
@@ -8229,6 +8316,194 @@ def _elide_unobserved_lkf_orig_ir(text: str) -> tuple[str, int, int]:
         cur = end
     out_parts.append(text[cur:])
     return "".join(out_parts), n_fns, n_ops
+
+
+_POST_LKF_ALLOCA_RE = re.compile(r"^\s*(%__lkf_\w+)\s*=\s*alloca\s+\[(\d+)\s*x\s*i8\],\s*align\s+16$")
+_POST_LKF_P2I_RE = re.compile(r"^(%[\w.]+)\s*=\s*ptrtoint\s+ptr\s+(%[\w.]+)\s+to\s+i64$")
+_POST_LKF_I2P_RE = re.compile(r"^(%[\w.]+)\s*=\s*inttoptr\s+i64\s+(%[\w.]+)\s+to\s+ptr$")
+_POST_LKF_GEP_RE = re.compile(r"^(%[\w.]+)\s*=\s*getelementptr(?:\s+inbounds)?\s+i8,\s*ptr\s+(%[\w.]+),\s*i64\s+(-?\d+)$")
+_POST_LKF_ADD_RE = re.compile(r"^(%[\w.]+)\s*=\s*add(?:\s+nuw|\s+nsw)*\s+i64\s+(%[\w.]+),\s*(-?\d+)$")
+_POST_LKF_LD_RE = re.compile(r"^%[\w.]+\s*=\s*load(?:\s+volatile)?\s+([^,]+),\s*ptr\s+(%[\w.]+)(?:,|$)")
+_POST_LKF_ST_RE = re.compile(r"^store(?:\s+volatile)?\s+([^,]+)\s+(%[\w.\-]+|\-?\d+|null|undef|poison|true|false|zeroinitializer),\s*ptr\s+(%[\w.]+)(?:,|$)")
+_POST_LKF_TOK_RE = re.compile(r"%[\w.]+")
+_POST_LKF_TY_SZ = {
+    "i1": 1, "i8": 1, "i16": 2, "i32": 4, "i64": 8, "ptr": 8,
+    "<2 x i64>": 16, "<4 x i32>": 16, "<8 x i16>": 16, "<16 x i8>": 16,
+}
+
+
+def _shrink_post_opt_lkf_allocas_ir(text: str) -> tuple[str, int, int]:
+    """Shrink dead post-opt `%__lkf_*` allocas after `lkf_orig`/`dead_lkf_sp` elimination.
+
+    Soundness:
+    - Only transforms functions with a single `%__lkf_* = alloca [SZ x i8], align 16` whose
+      derived pointers/ints never escape outside known scalar/vector loads, stores, and
+      `store i64 %v, ptr %arg_0`.
+    - When `%__lkf_*` still stores a frame top `K` to `%arg_0`, `[0, K)` is preserved for
+      callees and only unused top tail `align16(max(max_live, K)) < SZ` is trimmed.
+    - When no `store` to `%arg_0` remains, trims to exact 16-byte-aligned `[lo, hi)` window
+      (or removes the dead `alloca` completely if zero loads/stores remain), rewriting
+      constant offsets directly from `%__lkf_*` so every `inbounds` stays non-negative.
+    """
+    if "%__lkf_" not in text:
+        return text, 0, 0
+    n_fns = 0
+    b_saved = 0
+
+    def _proc_fn(m: re.Match[str]) -> str:
+        nonlocal n_fns, b_saved
+        hdr, body = m.group(1), m.group(3)
+        end_b = "}"
+        if "%__lkf_" not in body:
+            return m.group(0)
+        lines = body.splitlines()
+        alloc_hits = []
+        for idx, ln in enumerate(lines):
+            am = _POST_LKF_ALLOCA_RE.match(ln)
+            if am is not None:
+                alloc_hits.append((idx, am.group(1), int(am.group(2))))
+        if len(alloc_hits) != 1:
+            return m.group(0)
+        alloc_idx, var, sz = alloc_hits[0]
+        p_off: dict[str, int] = {var: 0}
+        i_off: dict[str, int] = {}
+        deriv_idxs: set[int] = set()
+        for _ in range(8):
+            changed = False
+            for idx, ln in enumerate(lines):
+                if idx == alloc_idx or idx in deriv_idxs:
+                    continue
+                s = ln.strip()
+                if "%__lkf_" not in s and not any(t in s for t in ("ptrtoint", "inttoptr", "getelementptr", " = add ")):
+                    continue
+                mp = _POST_LKF_P2I_RE.match(s)
+                if mp is not None and mp.group(2) in p_off:
+                    i_off[mp.group(1)] = p_off[mp.group(2)]
+                    deriv_idxs.add(idx)
+                    changed = True
+                    continue
+                mi = _POST_LKF_I2P_RE.match(s)
+                if mi is not None and mi.group(2) in i_off:
+                    p_off[mi.group(1)] = i_off[mi.group(2)]
+                    deriv_idxs.add(idx)
+                    changed = True
+                    continue
+                mg = _POST_LKF_GEP_RE.match(s)
+                if mg is not None and mg.group(2) in p_off:
+                    p_off[mg.group(1)] = p_off[mg.group(2)] + int(mg.group(3))
+                    deriv_idxs.add(idx)
+                    changed = True
+                    continue
+                ma = _POST_LKF_ADD_RE.match(s)
+                if ma is not None and ma.group(2) in i_off:
+                    i_off[ma.group(1)] = i_off[ma.group(2)] + int(ma.group(3))
+                    deriv_idxs.add(idx)
+                    changed = True
+            if not changed:
+                break
+        toks = set(p_off) | set(i_off)
+        min_o = sz
+        max_o = 0
+        stores_arg0: list[int] = []
+        mem_idxs: dict[int, tuple[str, int, str]] = {}
+        for idx, ln in enumerate(lines):
+            if idx == alloc_idx or idx in deriv_idxs:
+                continue
+            s = ln.strip()
+            if not s or "%" not in s:
+                continue
+            ltoks = _POST_LKF_TOK_RE.findall(s)
+            if not any(t in toks for t in ltoks):
+                continue
+            ml = _POST_LKF_LD_RE.match(s)
+            if ml is not None and ml.group(2) in p_off:
+                ty = ml.group(1).strip()
+                w = _POST_LKF_TY_SZ.get(ty)
+                if w is None:
+                    return m.group(0)
+                o = p_off[ml.group(2)]
+                if o < 0 or o + w > sz:
+                    return m.group(0)
+                min_o = min(min_o, o)
+                max_o = max(max_o, o + w)
+                mem_idxs[idx] = ("ld", o, ml.group(2))
+                continue
+            ms = _POST_LKF_ST_RE.match(s)
+            if ms is not None:
+                ty, val_tok, dst_tok = ms.group(1).strip(), ms.group(2), ms.group(3)
+                if dst_tok == "%arg_0" and ty == "i64" and val_tok in i_off:
+                    k_off = i_off[val_tok]
+                    if k_off < 0 or k_off > sz:
+                        return m.group(0)
+                    stores_arg0.append(k_off)
+                    continue
+                if dst_tok in p_off and val_tok not in toks:
+                    w = _POST_LKF_TY_SZ.get(ty)
+                    if w is None:
+                        return m.group(0)
+                    o = p_off[dst_tok]
+                    if o < 0 or o + w > sz:
+                        return m.group(0)
+                    min_o = min(min_o, o)
+                    max_o = max(max_o, o + w)
+                    mem_idxs[idx] = ("st", o, dst_tok)
+                    continue
+            return m.group(0)
+        if stores_arg0:
+            hi = max(max_o, max(stores_arg0))
+            new_sz = ((hi + 15) // 16) * 16
+            if not (0 < new_sz < sz):
+                return m.group(0)
+            indent = lines[alloc_idx][: len(lines[alloc_idx]) - len(lines[alloc_idx].lstrip())]
+            lines[alloc_idx] = f"{indent}{var} = alloca [{new_sz} x i8], align 16"
+            n_fns += 1
+            b_saved += sz - new_sz
+            return hdr + "\n".join(lines) + "\n" + end_b
+        # Zero stores to %arg_0: completely private local buffer.
+        if max_o == 0:
+            out_lines = [ln for i, ln in enumerate(lines) if i != alloc_idx and i not in deriv_idxs]
+            n_fns += 1
+            b_saved += sz
+            return hdr + "\n".join(out_lines) + "\n" + end_b
+        lo = (min_o // 16) * 16
+        new_sz = ((max_o - lo + 15) // 16) * 16
+        if not (0 < new_sz < sz):
+            return m.group(0)
+        if lo == 0:
+            indent = lines[alloc_idx][: len(lines[alloc_idx]) - len(lines[alloc_idx].lstrip())]
+            lines[alloc_idx] = f"{indent}{var} = alloca [{new_sz} x i8], align 16"
+            n_fns += 1
+            b_saved += sz - new_sz
+            return hdr + "\n".join(lines) + "\n" + end_b
+        # Rewrite window-shifted derivations cleanly: drop old deriv_idxs and anchor each
+        # directly accessed pointer right before its load/store as `gep i8, ptr %var, i64 (off - lo)`.
+        # Wait: ensure `var` dominates all mem_idxs (alloca is in entry block).
+        out_lines = []
+        seq = 0
+        for i, ln in enumerate(lines):
+            if i == alloc_idx:
+                indent = ln[: len(ln) - len(ln.lstrip())]
+                out_lines.append(f"{indent}{var} = alloca [{new_sz} x i8], align 16")
+            elif i in deriv_idxs:
+                continue
+            elif i in mem_idxs:
+                kind, o, old_p = mem_idxs[i]
+                new_o = o - lo
+                indent = ln[: len(ln) - len(ln.lstrip())]
+                if new_o == 0:
+                    repl_p = var
+                else:
+                    seq += 1
+                    repl_p = f"%__lkfs_{seq}"
+                    out_lines.append(f"{indent}{repl_p} = getelementptr inbounds i8, ptr {var}, i64 {new_o}")
+                out_lines.append(re.sub(rf"{re.escape(old_p)}(?![A-Za-z0-9_.])", repl_p, ln))
+            else:
+                out_lines.append(ln)
+        n_fns += 1
+        b_saved += sz - new_sz
+        return hdr + "\n".join(out_lines) + "\n" + end_b
+
+    return _LKF_ANY_FN_DEF_RE.sub(_proc_fn, text), n_fns, b_saved
 
 
 def _eliminate_dead_lkf_sp_pairs(
@@ -10996,10 +11271,11 @@ def build_payload_dll(
                                 _post_lkf_ok.add(_nm_ck.strip('"'))
                         ol_ir_txt, n_post_sp = _eliminate_dead_lkf_sp_pairs(ol_ir_txt, _post_lkf_ok, allow_empty=True)
                         n_post_sp += n_pre_sp
+                        ol_ir_txt, n_lkfs_fn, n_lkfs_b = _shrink_post_opt_lkf_allocas_ir(ol_ir_txt)
                         n_rc_d = n_rc_c = 0
                         if regcall_internal:
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_rc_d or n_rc_c:
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_rc_d or n_rc_c:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
                             if n_ol_sv:
@@ -11018,6 +11294,8 @@ def build_payload_dll(
                                 print(f"  bthnk-only lkf_orig pass: fns={n_uorig_fn:,} ops={n_uorig_op:,}")
                             if n_post_sp:
                                 print(f"  post-opt dead lkf sp pass: deleted_stores={n_post_sp:,}")
+                            if n_lkfs_b:
+                                print(f"  post-opt lkf alloca shrink: fns={n_lkfs_fn:,} saved={n_lkfs_b:,} B")
                             if n_rc_d or n_rc_c:
                                 print(f"  regcall pass: defs={n_rc_d:,} calls={n_rc_c:,}")
                     else:
@@ -12127,6 +12405,46 @@ def _outline_seh_safe_asm(
                     deleted_lines.add(_p)
                 out_lines[_ik] = f"\tcallq\t__pn_cr8_{_cid}"
 
+    # Pass 0c_t (`__pn_tcr8_*`): fold `movq %cr8, %rXX; callq __pn_cr8_<id>` (9 B)
+    # into `callq __pn_tcr8_<tid>` (5 B; helper `movq %cr8, %rXX; jmp __pn_cr8_<id>` = 9 B).
+    _tcr8_re = re.compile(r"^movq\t%cr8,\s+(%r[a-z0-9]+)$")
+    _tcr8_call_re = re.compile(r"^callq\t(__pn_cr8_\d+)$")
+    tcr8_groups: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    _it = 0
+    while _it < _n_ol:
+        if _it in skip_seh_lines or _it in deleted_lines:
+            _it += 1; continue
+        _mt = _tcr8_re.match(out_lines[_it].strip())
+        if _mt is not None:
+            _dreg = _mt.group(1)
+            _jt = _it + 1
+            _ok_gap = True
+            while _jt < _n_ol:
+                _stj = out_lines[_jt].strip()
+                if _jt in deleted_lines or not _stj or _stj in ("#APP", "#NO_APP") or _stj.startswith("//"):
+                    _jt += 1; continue
+                if _stj.endswith(":") or _stj.startswith(".") or _jt in skip_seh_lines:
+                    _ok_gap = False
+                break
+            if _ok_gap and _jt < _n_ol:
+                _mc = _tcr8_call_re.match(out_lines[_jt].strip())
+                if _mc is not None:
+                    tcr8_groups.setdefault((_dreg, _mc.group(1)), []).append((_it, _jt))
+                    _it = _jt + 1
+                    continue
+        _it += 1
+    tcr8_helpers: list[tuple[int, str, str]] = []
+    for (_dreg, _ctgt), _tlist in sorted(tcr8_groups.items(), key=lambda kv: -len(kv[1])):
+        _save_t = len(_tlist) * 4 - 9
+        if len(_tlist) >= 3 and _save_t >= 3:
+            _tid = len(tcr8_helpers)
+            tcr8_helpers.append((_tid, _dreg, _ctgt))
+            est_saved += _save_t
+            for _ia, _ib in _tlist:
+                out_lines[_ia] = ""
+                deleted_lines.add(_ia)
+                out_lines[_ib] = f"\tcallq\t__pn_tcr8_{_tid}"
+
     # Pass 1 (tail-call setup outliner): outline repeated `<setup insns>; callq <sym>`
     # BEFORE pure-body outlining because folding `callq <sym>` -> `jmp <sym>` saves an extra
     # 5 B/site with zero extra stack depth and exact `%rsp % 16 == 8` alignment at `<sym>`.
@@ -12498,10 +12816,10 @@ def _outline_seh_safe_asm(
             continue
         tgt = ""
         mid_ok = False
-        if ln.startswith("\tcallq\t__pn_ol_") or ln.startswith("\tcallq\t__pn_gs_") or ln.startswith("\tcallq\t__pn_cr8_"):
+        if ln.startswith("\tcallq\t__pn_ol_") or ln.startswith("\tcallq\t__pn_gs_") or ln.startswith("\tcallq\t__pn_cr8_") or ln.startswith("\tcallq\t__pn_tcr8_"):
             tgt = ln.split("\t")[-1]
             mid_ok = (
-                tgt.startswith(("__pn_gs_", "__pn_cr8_"))
+                tgt.startswith(("__pn_gs_", "__pn_cr8_", "__pn_tcr8_"))
                 or (((not tgt.startswith("__pn_ol_t_")) or (tgt in safe_t_helpers)) and (tgt not in rsp_helpers))
             )
         else:
@@ -12708,7 +13026,7 @@ def _outline_seh_safe_asm(
                 out_lines[m_idxs[-1]] = f"\tjmp\t__pn_epi_{eid}"
 
     # Pass 3b (`__pn_epix_*`) disabled: bisected to Win11 0x3030 RtlRaiseStatus(0xC0000005) at 0x2b931f.
-    if not lkf_helpers and not gs_helpers and not cr8_helpers and not helpers and not t_helpers and not p2_helpers and not epi_helpers:
+    if not lkf_helpers and not gs_helpers and not cr8_helpers and not tcr8_helpers and not helpers and not t_helpers and not p2_helpers and not epi_helpers:
         return asm_text, 0, 0
     raw_helpers: list[tuple[str, tuple[str, ...]]] = []
     for _lid, _roff, _rimm, _rtgt in lkf_helpers:
@@ -12717,6 +13035,8 @@ def _outline_seh_safe_asm(
         raw_helpers.append((f"__pn_gs_{_gid}", (f"movl\t${_imm_s}, %{_r32}", f"mov{_gs_sz}\t%gs:(%{_r64}), %{_dst}", "retq")))
     for _cid, _c_imm, _cmp_s in cr8_helpers:
         raw_helpers.append((f"__pn_cr8_{_cid}", (f"movl\t${_c_imm}, %eax", "movq\t%rax, %cr8", _cmp_s, "retq")))
+    for _tid, _dreg, _ctgt in tcr8_helpers:
+        raw_helpers.append((f"__pn_tcr8_{_tid}", (f"movq\t%cr8, {_dreg}", f"jmp\t{_ctgt}")))
     for hid, pat in enumerate(helpers):
         raw_helpers.append((f"__pn_ol_{hid}", pat + ("retq",)))
     for tid, (tgt, pat) in enumerate(t_helpers):
@@ -12769,7 +13089,7 @@ def _outline_seh_safe_asm(
         out_lines.append("\t.text")
     _ = (n_ff, n_pf)
     print(
-        f"  outliner breakdown: lkf={len(lkf_helpers)} gs={len(gs_helpers)} cr8={len(cr8_helpers)} "
+        f"  outliner breakdown: lkf={len(lkf_helpers)} gs={len(gs_helpers)} cr8={len(cr8_helpers)} tcr8={len(tcr8_helpers)} "
         f"ol={len(helpers)} t={len(t_helpers)} p2={len(p2_helpers)} epi={len(epi_helpers)}"
     )
     return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(gs_helpers) + len(cr8_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved

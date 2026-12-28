@@ -24,7 +24,6 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import build_blood_efi as bbe  # noqa: E402
 import flex_pe_link as fpl  # noqa: E402
 
-SKIP_SHARDS = {f"{i:04d}-" for i in range(25, 33)}  # LLVM 19 -mno-sse2 SplitVectorResult on unused std SIMD shards
 _ATTR_RE = re.compile(r"^(attributes #\d+ = \{)([^}]*)(\})", re.MULTILINE)
 _FN_DEF_RE = re.compile(r"^define\b[^\n]*@(?:nb_fast_\w+|\"blood\$[^\"]+\")", re.MULTILINE)
 _FN_ALIGN64_RE = re.compile(r"^(define\b[^\n]*?)\balign\s+64\b", re.MULTILINE)
@@ -93,9 +92,9 @@ def main() -> int:
     pp_files: list[tuple[pathlib.Path, bool]] = []
     gs58_hits = 0
     for ll in raw_lls:
-        if any(ll.name.startswith(p) for p in SKIP_SHARDS):
-            continue
         txt = ll.read_text(encoding="utf-8")
+        if "-shard_" in ll.name and "const_shard_" not in ll.name and "blood$north_ntos_fast" not in txt:
+            continue
         if ll.name.endswith("-entry.ll"):
             ec_txt, _ = bbe.extract_entry_consts_text(
                 txt, fpl.TARGET_TRIPLE, source_name="native_entry_consts", strip_fn_names=True

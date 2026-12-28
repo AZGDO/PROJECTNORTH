@@ -1,0 +1,377 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-34: `0x7f(8)` frame-bloat hotspot reduction
+// (see analysis/specs/NT-HOT-FRAME-FAST-0001.md §1 & Task #5 micro-contract;
+//  2 chunks 1,860 B, .text, zero DVRT movabs, flex alloca 672 B -> 280 B):
+//   - sub_140268b90 (0x268b90 — master clock-tick SystemTime/InterruptTime/TickCount updater)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B34_TL_DESC: u64 = 0x0004_859Du64
+pub const NT_RVA_B34_TL_PROV: u64 = 0x00E0_7080u64
+pub const NT_RVA_B34_AFF_GLOBAL: u64 = 0x00E0_AB70u64
+pub const NT_RVA_B34_AFF_SIZE: u64 = 0x00E0_AB72u64
+pub const NT_RVA_B34_REM_I32: u64 = 0x00E6_6884u64
+pub const NT_RVA_B34_WIN_A0: u64 = 0x00E6_68A0u64
+pub const NT_RVA_B34_WIN_98: u64 = 0x00E6_6898u64
+pub const NT_RVA_B34_SUPPRESS_A72C: u64 = 0x00F0_AA28u64
+pub const NT_RVA_B34_PERIOD_768: u64 = 0x00F2_2768u64
+pub const NT_RVA_B34_PERIOD_770: u64 = 0x00F2_2770u64
+pub const NT_RVA_B34_DPC_780: u64 = 0x00F2_2780u64
+pub const NT_RVA_B34_DPC_7C0: u64 = 0x00F2_27C0u64
+pub const NT_RVA_B34_DPC_7C2: u64 = 0x00F2_27C2u64
+pub const NT_RVA_B34_SUPPRESS_7C2: u64 = 0x00F2_27F8u64
+pub const NT_RVA_B34_CLOCK_LOCK: u64 = 0x00F2_2800u64
+pub const NT_RVA_B34_PENDING_TIME: u64 = 0x00F2_2808u64
+pub const NT_RVA_B34_STATE_MODE: u64 = 0x00F2_2A78u64
+pub const NT_RVA_B34_PERIOD_CNT: u64 = 0x00F2_2ACCu64
+pub const NT_RVA_B34_KUSER_PTR: u64 = 0x00FC_5008u64
+pub const NT_RVA_B34_PERIOD_RELOAD: u64 = 0x00FC_52A8u64
+pub const NT_RVA_B34_SPIN_MASK: u64 = 0x00FC_52ACu64
+pub const NT_RVA_B34_PROC_COUNT: u64 = 0x00FC_6AC0u64
+pub const NT_RVA_B34_DYN_TICK_FLAG: u64 = 0x00FC_6AC5u64
+pub const NT_RVA_B34_QUANTUM: u64 = 0x00FC_6AE0u64
+pub const NT_RVA_B34_DIRECT_INT_FLAG: u64 = 0x00FC_6AE5u64
+pub const NT_RVA_B34_HVL_SPIN_FLAGS: u64 = 0x00FC_6AF8u64
+pub const NT_RVA_B34_PERIOD_768_EN: u64 = 0x00FC_6AFCu64
+pub const NT_RVA_B34_SEQ_RETRY_EN: u64 = 0x00FC_6B39u64
+pub const NT_RVA_B34_SKEW_TOL: u64 = 0x00FC_6B7Cu64
+pub const NT_RVA_B34_WIN_98_THRESH: u64 = 0x00FC_6BF8u64
+pub const NT_RVA_B34_RECIP_SHIFT: u64 = 0x00FC_6C06u64
+pub const NT_RVA_B34_WIN_A0_THRESH: u64 = 0x00FC_6C2Cu64
+pub const NT_RVA_B34_IRQL_TRACE_EN: u64 = 0x00FC_6D60u64
+pub const NT_RVA_B34_PERIOD_768_STEP: u64 = 0x00FC_6DF8u64
+pub const NT_RVA_B34_DELTA_THRESH: u64 = 0x00FC_70A0u64
+pub const NT_RVA_B34_RECIP_MULT: u64 = 0x00FC_7358u64
+
+pub const NT_RVA_B34_SAVE_CLI: u64 = 0x0022_13E0u64
+pub const NT_RVA_B34_SEQ_WAIT_EVEN: u64 = 0x0026_A900u64
+pub const NT_RVA_B34_QPC: u64 = 0x0036_DE20u64
+pub const NT_RVA_B34_QPC_TO_INT: u64 = 0x0026_A990u64
+pub const NT_RVA_B34_QPC_TO_SYS: u64 = 0x0026_A918u64
+pub const NT_RVA_B34_SEQ_TRYLOCK: u64 = 0x0026_AA38u64
+pub const NT_RVA_B34_SEQ_LOCK: u64 = 0x0026_AA14u64
+pub const NT_RVA_B34_HVL_SPIN_PREP: u64 = 0x0022_B560u64
+pub const NT_RVA_B34_HVL_SPIN_NOTIFY: u64 = 0x0022_B530u64
+pub const NT_RVA_B34_SET_STATE_MODE: u64 = 0x003C_0C80u64
+pub const NT_RVA_B34_KE_INSERT_DPC: u64 = 0x0021_1450u64
+pub const NT_RVA_B34_PRCB_DEFERRED: u64 = 0x0027_9DD0u64
+pub const NT_RVA_B34_IRQL_RAISE_TR: u64 = 0x004F_50ECu64
+pub const NT_RVA_B34_IRQL_LOWER_TR: u64 = 0x004F_5088u64
+pub const NT_RVA_B34_QUERY_A548: u64 = 0x0026_A548u64
+pub const NT_RVA_B34_TARGET_TIME: u64 = 0x0021_3CC0u64
+pub const NT_RVA_B34_TL_WRITE: u64 = 0x0042_9BC0u64
+pub const NT_RVA_B34_CLOCK_A580: u64 = 0x0026_A580u64
+pub const NT_RVA_B34_CLOCK_A72C: u64 = 0x0026_A72Cu64
+pub const NT_RVA_B34_CLOCK_AA6C: u64 = 0x0026_AA6Cu64
+pub const NT_RVA_B34_AFF_COMBINE: u64 = 0x0026_7EACu64
+pub const NT_RVA_B34_CLOCK_TAIL: u64 = 0x0026_91D0u64
+
+pub const KUSER_SHARED_INT_TIME_B34: u64 = 0xFFFF_F780_0000_0008u64
+pub const KUSER_SHARED_TICK_COUNT_B34: u64 = 0xFFFF_F780_0000_0320u64
+pub const KAFFINITY_EX_HDR_B34: u64 = 0x0020_0001u64
+
+// Exact upper 64 bits of unsigned 64x64->128 product (no u128 runtime helper needed).
+@overflow(wrap)
+pub fn mul_u64_hi_b34(a: u64, b: u64) -> u64 {
+    let a0 = a & 0xFFFF_FFFFu64
+    let a1 = a >> 32u64
+    let b0 = b & 0xFFFF_FFFFu64
+    let b1 = b >> 32u64
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let mid = (p00 >> 32u64) + (p01 & 0xFFFF_FFFFu64) + (p10 & 0xFFFF_FFFFu64)
+    p11 + (p01 >> 32u64) + (p10 >> 32u64) + (mid >> 32u64)
+}
+
+@overflow(wrap)
+pub fn tick_window_hit_b34(int_lo: u32, prev_lo: u32, skew_tol: u32, thresh: u32) -> bool {
+    (int_lo - prev_lo + skew_tol - 1u32) >= thresh
+}
+
+@overflow(wrap)
+pub fn clock_state_flag_b34(mode: u32) -> bool {
+    ((mode - 1u32) & 0xFFFF_FFFDu32) == 0u32
+}
+
+@overflow(wrap)
+fn b34_zero_buf_qwords(ptr: u64, qwords: u64) needs { Hal } {
+    let i: u64 = 0u64
+    while i < qwords {
+        Hal.raw_store_u64(ptr + (i << 3u64), 0u64)
+        i = i + 1u64
+    }
+}
+
+@overflow(wrap)
+fn b34_set_tl_desc(base_p: u64, idx: u64, data_p: u64, sz: u64) needs { Hal } {
+    let p = base_p + (idx << 4u64)
+    Hal.raw_store_u64(p, data_p)
+    Hal.raw_store_u64(p + 8u64, sz)
+}
+
+@export("nb_fast_sub_140268b90")
+@overflow(wrap)
+pub fn nb_fast_sub_140268b90(flag_a: u8, flag_b: u8, param_c: u32) needs { Hal } {
+    let base = Hal.image_base()
+    // Single 0x108-byte stack buffer (reused for KAFFINITY_EX [0x108 B] and TL EVENT_DATA_DESCRIPTOR [0xa0 B]).
+    let work_buf: [u64; 33] = [0u64; 33]
+    // Scratch slots for &delta (0), TL payload values (1..8) / &target_out (0).
+    let scratch: [u64; 8] = [0u64; 8]
+    let work_p = Hal.buf_ptr(mut work_buf)
+    let scr_p = Hal.buf_ptr(mut scratch)
+
+    let kprcb = Hal.gs_load_u64(0x20u64)
+    let tick_count = Hal.raw_load_u64(KUSER_SHARED_TICK_COUNT_B34)
+    let kuser = Hal.raw_load_u64(base + NT_RVA_B34_KUSER_PTR)
+    let seq_ptr = kuser + 0x340u64
+
+    // Step 2: save IF, cli, mark *(KPRCB+0x8eb8) bit 21.
+    let prev_if = (Hal.call_va0(base + NT_RVA_B34_SAVE_CLI) & 0xFFu64).to_u8()
+
+    // Step 3: seqlock read / optional trylock loop.
+    let retry_en = Hal.raw_load_u8(base + NT_RVA_B34_SEQ_RETRY_EN) != 0u8
+    let locked = false
+    let skip_update = false
+    let delta: u64 = 0u64
+    let int_time: u64 = 0u64
+    while true {
+        let seq = Hal.call_va1(base + NT_RVA_B34_SEQ_WAIT_EVEN, seq_ptr)
+        let qpc = Hal.call_va1(base + NT_RVA_B34_QPC, 0u64)
+        Hal.raw_store_u64(scr_p, 0u64)
+        int_time = Hal.call_va2(base + NT_RVA_B34_QPC_TO_INT, qpc, scr_p)
+        delta = Hal.raw_load_u64(scr_p)
+        if !retry_en {
+            if Hal.raw_load_u64(seq_ptr) == seq {
+                break
+            }
+            continue
+        }
+        if Hal.raw_load_u64(seq_ptr) != seq {
+            continue
+        }
+        if delta <= Hal.raw_load_u64(base + NT_RVA_B34_DELTA_THRESH) {
+            int_time = Hal.raw_load_u64(KUSER_SHARED_INT_TIME_B34)
+            tick_count = Hal.raw_load_u64(KUSER_SHARED_TICK_COUNT_B34)
+            skip_update = true
+            break
+        }
+        let got = Hal.call_va1(base + NT_RVA_B34_SEQ_TRYLOCK, seq_ptr) & 0xFFu64
+        if got != 0u64 {
+            locked = true
+            break
+        }
+    }
+
+    // Step 4: master time update (exact High2Time -> Low+High1 -> rem -> seq_ptr order).
+    if !skip_update {
+        if !retry_en && delta <= Hal.raw_load_u64(base + NT_RVA_B34_DELTA_THRESH) {
+            skip_update = true
+        }
+    }
+    if !skip_update {
+        if !locked {
+            let _ = Hal.call_va1(base + NT_RVA_B34_SEQ_LOCK, seq_ptr)
+        }
+        let qpc2 = Hal.call_va1(base + NT_RVA_B34_QPC, 0u64)
+        let sys_time = Hal.call_va1(base + NT_RVA_B34_QPC_TO_SYS, qpc2)
+        Hal.raw_store_u64(scr_p, 0u64)
+        int_time = Hal.call_va2(base + NT_RVA_B34_QPC_TO_INT, qpc2, scr_p)
+        delta = Hal.raw_load_u64(scr_p)
+
+        Hal.raw_store_u32(kuser + 0x1Cu64, (sys_time >> 32u64).to_u32())
+        Hal.raw_store_u64(kuser + 0x14u64, sys_time)
+        Hal.raw_store_u32(kuser + 0x10u64, (int_time >> 32u64).to_u32())
+        Hal.raw_store_u64(kuser + 0x08u64, int_time)
+        Hal.raw_store_u64(kuser + 0x348u64, qpc2)
+        Hal.raw_store_u64(kuser + 0x350u64, qpc2)
+
+        let rem = Hal.raw_load_u32(base + NT_RVA_B34_REM_I32).to_u64().to_i64() - delta.to_i64()
+        if rem > 0i64 {
+            Hal.raw_store_u32(base + NT_RVA_B34_REM_I32, rem.to_u64().to_u32())
+        } else {
+            let quantum = Hal.raw_load_u32(base + NT_RVA_B34_QUANTUM).to_u64()
+            rem = rem + quantum.to_i64()
+            let tick_inc: u64 = 1u64
+            if rem <= 0i64 {
+                let neg_rem = (0i64 - rem).to_u64()
+                let mult = Hal.raw_load_u64(base + NT_RVA_B34_RECIP_MULT)
+                let shift = (Hal.raw_load_u8(base + NT_RVA_B34_RECIP_SHIFT) & 63u8).to_u64()
+                let hi64 = mul_u64_hi_b34(mult, neg_rem)
+                let q = (hi64 >> shift) + 1u64
+                rem = rem + (quantum * q).to_i64()
+                tick_inc = q + 1u64
+            }
+            let new_tick = tick_count + tick_inc
+            tick_count = new_tick
+            Hal.raw_store_u32(kuser + 0x328u64, (new_tick >> 32u64).to_u32())
+            Hal.raw_store_u64(kuser + 0x320u64, new_tick)
+            Hal.raw_store_u32(base + NT_RVA_B34_REM_I32, rem.to_u64().to_u32())
+        }
+        // Release seqlock (plain store, odd -> even).
+        Hal.raw_store_u64(seq_ptr, Hal.raw_load_u64(seq_ptr) + 1u64)
+    }
+
+    // Step 5: clock spinlock 0xf22800 (lock bts bit 0 / release to 0).
+    let lock_addr = base + NT_RVA_B34_CLOCK_LOCK
+    let spin: u32 = 0u32
+    let spin_mask = Hal.raw_load_u32(base + NT_RVA_B34_SPIN_MASK)
+    let hvl_spin = (Hal.raw_load_u32(base + NT_RVA_B34_HVL_SPIN_FLAGS) & 0x40u32) != 0u32
+    while Hal.atomic_bts_u64(lock_addr, 0u32) != 0u8 {
+        while Hal.raw_load_u64(lock_addr) != 0u64 {
+            spin = spin + 1u32
+            if (spin & spin_mask) == 0u32 && hvl_spin {
+                let _ = Hal.call_va1(base + NT_RVA_B34_HVL_SPIN_PREP, spin.to_u64())
+                let _ = Hal.call_va0(base + NT_RVA_B34_HVL_SPIN_NOTIFY)
+            }
+            Hal.pause()
+        }
+    }
+    let pend_time = Hal.raw_load_u64(base + NT_RVA_B34_PENDING_TIME)
+    if pend_time != 0u64 && int_time >= pend_time && Hal.raw_load_u32(base + NT_RVA_B34_STATE_MODE) == 2u32 {
+        let _ = Hal.call_va1(base + NT_RVA_B34_SET_STATE_MODE, 1u64)
+        if Hal.raw_load_u64(base + NT_RVA_B34_SUPPRESS_7C2) == 0u64 {
+            let pnum = Hal.raw_load_u32(kprcb + 0x24u64)
+            Hal.raw_store_u16(base + NT_RVA_B34_DPC_7C2, (pnum + 0x800u32).to_u16())
+        }
+        let _ = Hal.call_va3(base + NT_RVA_B34_KE_INSERT_DPC, base + NT_RVA_B34_DPC_7C0, 0u64, 0u64)
+    }
+    let state_flag = clock_state_flag_b34(Hal.raw_load_u32(base + NT_RVA_B34_STATE_MODE))
+    let _ = Hal.atomic_xchg_u64(lock_addr, 0u64)
+
+    // Step 6: restore interrupts if prev_if != 0.
+    if prev_if != 0u8 {
+        let pending_ptr = Hal.raw_load_u64(kprcb + 0x8EB8u64)
+        if pending_ptr != 0u64 {
+            let old = Hal.raw_load_u32(pending_ptr)
+            while true {
+                let desired = old & 0xFFDF_FFFFu32 // clear bit 21 (0x200000)
+                let seen = Hal.atomic_cmpxchg_u32(pending_ptr, old, desired)
+                if seen == old {
+                    if (old & 0x0020_0000u32) != 0u32 {
+                        let _ = Hal.call_va1(base + NT_RVA_B34_PRCB_DEFERRED, kprcb)
+                    }
+                    break
+                }
+                old = seen
+            }
+        }
+        Hal.sti()
+    }
+
+    // Step 7: window updates and optional HIGH_LEVEL block.
+    let int_lo = int_time.to_u32()
+    let skew_tol = Hal.raw_load_u32(base + NT_RVA_B34_SKEW_TOL)
+    if tick_window_hit_b34(int_lo, Hal.raw_load_u32(base + NT_RVA_B34_WIN_A0), skew_tol, Hal.raw_load_u32(base + NT_RVA_B34_WIN_A0_THRESH)) {
+        Hal.raw_store_u64(base + NT_RVA_B34_WIN_A0, int_time)
+    }
+    if tick_window_hit_b34(int_lo, Hal.raw_load_u32(base + NT_RVA_B34_WIN_98), skew_tol, Hal.raw_load_u32(base + NT_RVA_B34_WIN_98_THRESH)) {
+        Hal.raw_store_u64(base + NT_RVA_B34_WIN_98, int_time)
+    }
+
+    let dyn_tick = Hal.raw_load_u8(base + NT_RVA_B34_DYN_TICK_FLAG) != 0u8
+    if dyn_tick {
+        let prev_irql = Hal.read_cr8() & 0xFFu64
+        Hal.write_cr8(0x0Fu64)
+        let irql_trace = Hal.raw_load_u32(base + NT_RVA_B34_IRQL_TRACE_EN) != 0u32
+        if irql_trace {
+            let _ = Hal.call_va2(base + NT_RVA_B34_IRQL_RAISE_TR, prev_irql, 0x0Fu64)
+        }
+        let qret = (Hal.call_va0(base + NT_RVA_B34_QUERY_A548) & 0xFFFF_FFFFu64).to_u32()
+        let r14b: u8 = if qret == 0u32 { 1u8 } else { 0u8 }
+        let target_time = int_time
+        if Hal.raw_load_u8(base + NT_RVA_B34_DIRECT_INT_FLAG) == 0u8 {
+            target_time = Hal.call_va1(base + NT_RVA_B34_TARGET_TIME, scr_p)
+        }
+        let thresh_98_s = Hal.raw_load_u32(base + NT_RVA_B34_WIN_98_THRESH).to_i32().to_i64()
+        let r15 = Hal.raw_load_u64(base + NT_RVA_B34_WIN_98) + thresh_98_s.to_u64()
+        let rdi: u64 = if r15.to_i64() > 0i64 { r15 } else { target_time - r15 }
+        Hal.raw_store_u64(kprcb + 0x95A8u64, rdi)
+        let cur_skew = Hal.raw_load_u32(base + NT_RVA_B34_SKEW_TOL)
+        Hal.raw_store_u32(kprcb + 0x95B0u64, cur_skew)
+        let b_old = Hal.raw_load_u8(kprcb + 0x95B4u64)
+        Hal.raw_store_u8(kprcb + 0x95B4u64, (b_old & 0xFDu8) | (r14b << 1u8) | 1u8)
+
+        if Hal.raw_load_u32(base + NT_RVA_B34_TL_PROV) > 5u32 {
+            Hal.raw_store_u64(scr_p + 0x00u64, target_time)
+            Hal.raw_store_u32(scr_p + 0x08u64, 1u32)
+            Hal.raw_store_u64(scr_p + 0x10u64, r15)
+            Hal.raw_store_u64(scr_p + 0x18u64, r15 - target_time)
+            Hal.raw_store_u64(scr_p + 0x20u64, int_time)
+            Hal.raw_store_u32(scr_p + 0x28u64, cur_skew)
+            Hal.raw_store_u8(scr_p + 0x30u64, r14b)
+            Hal.raw_store_u8(scr_p + 0x38u64, 0u8)
+            b34_set_tl_desc(work_p, 2u64, scr_p + 0x00u64, 8u64)
+            b34_set_tl_desc(work_p, 3u64, scr_p + 0x08u64, 4u64)
+            b34_set_tl_desc(work_p, 4u64, scr_p + 0x10u64, 8u64)
+            b34_set_tl_desc(work_p, 5u64, scr_p + 0x18u64, 8u64)
+            b34_set_tl_desc(work_p, 6u64, scr_p + 0x20u64, 8u64)
+            b34_set_tl_desc(work_p, 7u64, scr_p + 0x28u64, 4u64)
+            b34_set_tl_desc(work_p, 8u64, scr_p + 0x30u64, 1u64)
+            b34_set_tl_desc(work_p, 9u64, scr_p + 0x38u64, 1u64)
+            let _ = Hal.call_va6(
+                base + NT_RVA_B34_TL_WRITE,
+                base + NT_RVA_B34_TL_PROV,
+                base + NT_RVA_B34_TL_DESC,
+                0u64,
+                0u64,
+                10u64,
+                work_p,
+            )
+        }
+        if irql_trace {
+            let cur_irql = Hal.read_cr8() & 0xFFu64
+            let _ = Hal.call_va2(base + NT_RVA_B34_IRQL_LOWER_TR, cur_irql, prev_irql)
+        }
+        Hal.write_cr8(prev_irql)
+    }
+
+    // Step 8: periodic DPCs, broadcast, and tail.
+    if tick_count > Hal.raw_load_u64(base + NT_RVA_B34_PERIOD_770) {
+        let pcnt = Hal.raw_load_u32(base + NT_RVA_B34_PERIOD_CNT) - 1u32
+        Hal.raw_store_u32(base + NT_RVA_B34_PERIOD_CNT, pcnt)
+        Hal.raw_store_u64(base + NT_RVA_B34_PERIOD_770, tick_count)
+        if pcnt == 0u32 {
+            Hal.raw_store_u32(base + NT_RVA_B34_PERIOD_CNT, Hal.raw_load_u32(base + NT_RVA_B34_PERIOD_RELOAD))
+            let _ = Hal.call_va3(base + NT_RVA_B34_KE_INSERT_DPC, base + NT_RVA_B34_DPC_780, 0u64, 0u64)
+        }
+    }
+    if !dyn_tick {
+        let _ = Hal.call_va1(base + NT_RVA_B34_CLOCK_A580, int_time)
+    }
+    if !state_flag && Hal.raw_load_u32(base + NT_RVA_B34_SUPPRESS_A72C) == 0u32 {
+        let _ = Hal.call_va0(base + NT_RVA_B34_CLOCK_A72C)
+    }
+    let sil: u64 = 0u64
+    if Hal.raw_load_u8(base + NT_RVA_B34_PERIOD_768_EN) != 0u8
+        && tick_count > Hal.raw_load_u64(base + NT_RVA_B34_PERIOD_768)
+    {
+        let next_768 = Hal.raw_load_u64(base + NT_RVA_B34_PERIOD_768)
+            + Hal.raw_load_u32(base + NT_RVA_B34_PERIOD_768_STEP).to_u64()
+        Hal.raw_store_u64(base + NT_RVA_B34_PERIOD_768, next_768)
+        sil = 1u64
+    }
+    let nproc = Hal.raw_load_u32(base + NT_RVA_B34_PROC_COUNT)
+    if nproc > 1u32 && !dyn_tick {
+        b34_zero_buf_qwords(work_p, 33u64)
+        Hal.raw_store_u64(work_p, KAFFINITY_EX_HDR_B34)
+        let _ = Hal.call_va5(
+            base + NT_RVA_B34_CLOCK_AA6C,
+            prev_if.to_u64(),
+            nproc.to_u64(),
+            int_time >> 18u64,
+            sil,
+            work_p,
+        )
+        let aff_sz = Hal.raw_load_u16(base + NT_RVA_B34_AFF_SIZE).to_u64()
+        let _ = Hal.call_va4(
+            base + NT_RVA_B34_AFF_COMBINE,
+            base + NT_RVA_B34_AFF_GLOBAL,
+            work_p,
+            base + NT_RVA_B34_AFF_GLOBAL,
+            aff_sz,
+        )
+    }
+    let _ = Hal.call_va3(base + NT_RVA_B34_CLOCK_TAIL, flag_a.to_u64(), flag_b.to_u64(), param_c.to_u64())
+}

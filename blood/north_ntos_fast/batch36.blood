@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-36: contended push-lock exclusive acquire
+// (see analysis/specs/NT-LOCK-HVL-FAST-0001.md §1; 960 E8 callers, raw_priv,
+//  733 B, zero DVRT movabs, 16-byte aligned stack wait_block):
+//   - sub_140219490 (0x219490)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B36_SPIN_BUDGET: u64 = 0x00E6_8548u64
+pub const NT_RVA_B36_AB_BIT63_HELPER: u64 = 0x0027_9010u64
+pub const NT_RVA_B36_PUSHLOCK_WAKE: u64 = 0x0041_DFC0u64
+pub const NT_RVA_B36_KE_WAIT_SINGLE: u64 = 0x0021_7EB0u64
+pub const NT_RVA_B36_AB_REACQUIRE: u64 = 0x0021_9A30u64
+pub const NT_RVA_B36_AB_CONTEND: u64 = 0x0021_7D60u64
+pub const NT_RVA_B36_BACKOFF: u64 = 0x0021_1E20u64
+
+pub const KUSER_SHARED_MWAITX_FLAG_B36: u64 = 0xFFFF_F780_0000_0297u64
+pub const KUSER_SHARED_SPIN_DIV_B36: u64 = 0xFFFF_F780_0000_02D6u64
+pub const KUSER_SHARED_PROC_CNT_B36: u64 = 0xFFFF_F780_0000_036Au64
+
+@overflow(wrap)
+pub fn align16_up_b36(p: u64) -> u64 {
+    (p + 15u64) & 0xFFFF_FFFF_FFFF_FFF0u64
+}
+
+@overflow(wrap)
+pub fn pushlock_first_waiter_bits_b36(sc_u32: u32) -> u64 {
+    if sc_u32.to_i32() <= 1i32 { 0x03u64 } else { 0x0Bu64 }
+}
+
+@overflow(wrap)
+pub fn pushlock_first_share_cnt_b36(sc_u32: u32) -> u32 {
+    if sc_u32 == 0u32 { 0xFFFF_FFFEu32 } else { sc_u32 }
+}
+
+@overflow(wrap)
+pub fn pushlock_waiter_desired_b36(old: u64, wb: u64) -> u64 {
+    (old & 0x08u64) | wb | 0x07u64
+}
+
+@export("nb_fast_sub_140219490")
+@overflow(wrap)
+pub fn nb_fast_sub_140219490(push_lock: u64, ab_entry_in: u64, ab_obj: u64) needs { Hal } {
+    let base = Hal.image_base()
+    // QUIRK-EX-PUSHLOCK-0002: wait_block MUST be 16-byte aligned (low 4 bits hold lock flags).
+    let wb_raw: [u64; 10] = [0u64; 10]
+    let backoff_slot: [u64; 1] = [0u64; 1]
+    let wb = align16_up_b36(Hal.buf_ptr(mut wb_raw))
+    let backoff_p = Hal.buf_ptr(mut backoff_slot)
+    let ab_entry = ab_entry_in
+
+    // Step 2: main retry loop.
+    let old = Hal.raw_load_u64(push_lock)
+    while true {
+        // Step 3: uncontended exclusive fast-acquire.
+        if (old & 0x01u64) == 0u64 {
+            let seen = Hal.atomic_cmpxchg_u64(push_lock, old, old + 1u64)
+            if seen == old {
+                return
+            }
+            if ab_entry != 0u64 {
+                let _ = Hal.call_va1(base + NT_RVA_B36_AB_CONTEND, ab_entry)
+            }
+            let _ = Hal.call_va1(base + NT_RVA_B36_BACKOFF, backoff_p)
+            old = Hal.raw_load_u64(push_lock)
+            continue
+        }
+
+        // Step 4: contended path — link 16-byte-aligned wait block.
+        if ab_entry != 0u64 {
+            Hal.raw_store_u8(ab_entry, Hal.raw_load_u8(ab_entry) | 0x02u8)
+            if Hal.raw_load_u64(ab_entry).to_i64() < 0i64 {
+                let _ = Hal.call_va1(base + NT_RVA_B36_AB_BIT63_HELPER, ab_entry)
+            }
+            Hal.raw_store_u8(ab_entry + 0x09u64, 1u8)
+            Hal.raw_store_u8(ab_entry, Hal.raw_load_u8(ab_entry) & 0xFDu8)
+        }
+        Hal.raw_store_u64(wb + 0x38u64, ab_entry)
+        Hal.raw_store_u32(wb + 0x34u64, 3u32)
+        Hal.raw_store_u64(wb + 0x28u64, 0u64)
+        let optimize = false
+        let desired: u64 = 0u64
+        if (old & 0x02u64) != 0u64 {
+            Hal.raw_store_u64(wb + 0x20u64, 0u64)
+            Hal.raw_store_u32(wb + 0x30u64, 0xFFFF_FFFFu32)
+            Hal.raw_store_u64(wb + 0x18u64, old & 0xFFFF_FFFF_FFFF_FFF0u64)
+            optimize = (old & 0x04u64) == 0u64
+            desired = pushlock_waiter_desired_b36(old, wb)
+        } else {
+            let sc = (old >> 4u64).to_u32()
+            Hal.raw_store_u64(wb + 0x20u64, wb)
+            Hal.raw_store_u32(wb + 0x30u64, pushlock_first_share_cnt_b36(sc))
+            Hal.raw_store_u64(wb + 0x18u64, 0u64)
+            desired = wb | pushlock_first_waiter_bits_b36(sc)
+        }
+        let seen_c = Hal.atomic_cmpxchg_u64(push_lock, old, desired)
+        if seen_c != old {
+            let _ = Hal.call_va1(base + NT_RVA_B36_BACKOFF, backoff_p)
+            old = Hal.raw_load_u64(push_lock)
+            continue
+        }
+
+        // Step 5: optional wait-chain optimization.
+        if optimize {
+            let cur = desired
+            while true {
+                if (cur & 0x01u64) == 0u64 {
+                    let _ = Hal.call_va2(base + NT_RVA_B36_PUSHLOCK_WAKE, push_lock, cur)
+                    break
+                }
+                let head = cur & 0xFFFF_FFFF_FFFF_FFF0u64
+                let p = head
+                let last: u64 = 0u64
+                while true {
+                    last = Hal.raw_load_u64(p + 0x20u64)
+                    if last != 0u64 {
+                        break
+                    }
+                    let nxt = Hal.raw_load_u64(p + 0x18u64)
+                    Hal.raw_store_u64(nxt + 0x28u64, p)
+                    p = nxt
+                }
+                if p != head {
+                    Hal.raw_store_u64(head + 0x20u64, last)
+                }
+                let seen_o = Hal.atomic_cmpxchg_u64(push_lock, cur, cur - 4u64)
+                if seen_o == cur {
+                    break
+                }
+                cur = seen_o
+            }
+        }
+
+        // Initialize KEVENT/KGATE header inside wait_block.
+        Hal.raw_store_u16(wb + 0x00u64, 0x0001u16)
+        Hal.raw_store_u8(wb + 0x02u64, 0x06u8)
+        Hal.raw_store_u32(wb + 0x04u64, 0u32)
+        Hal.raw_store_u64(wb + 0x08u64, wb + 0x08u64)
+        Hal.raw_store_u64(wb + 0x10u64, wb + 0x08u64)
+
+        let budget = Hal.raw_load_u32(base + NT_RVA_B36_SPIN_BUDGET)
+        if Hal.raw_load_u16(KUSER_SHARED_PROC_CNT_B36) > 1u16 {
+            let flags_addr = wb + 0x34u64
+            if Hal.raw_load_u8(KUSER_SHARED_MWAITX_FLAG_B36) != 0u8 {
+                let start = Hal.rdtsc()
+                let deadline = start + budget.to_u64()
+                while true {
+                    Hal.monitorx(flags_addr, 0u32, 0u32)
+                    if (Hal.raw_load_u32(flags_addr) & 0x02u32) == 0u32 {
+                        break
+                    }
+                    let now = Hal.rdtsc()
+                    if now < start || now >= deadline {
+                        break
+                    }
+                    Hal.mwaitx(0u32, 2u32, (deadline - now).to_u32())
+                }
+            } else {
+                // QUIRK-EX-PUSHLOCK-0001: guard div-by-0 defensively if divisor uninitialized.
+                let div = Hal.raw_load_u16(KUSER_SHARED_SPIN_DIV_B36).to_u32()
+                let limit = if div != 0u32 { budget / div } else { budget }
+                let s: u32 = 0u32
+                while s < limit && (Hal.raw_load_u32(flags_addr) & 0x02u32) != 0u32 {
+                    Hal.pause()
+                    s = s + 1u32
+                }
+            }
+        }
+
+        if Hal.atomic_btr_u32(wb + 0x34u64, 1u32) != 0u8 {
+            let _ = Hal.call_va5(base + NT_RVA_B36_KE_WAIT_SINGLE, wb, 0x1Cu64, 0u64, 0u64, 0u64)
+        }
+
+        // Step 6: re-acquire AutoBoost entry and retry.
+        if ab_entry != 0u64 {
+            ab_entry = Hal.call_va3(base + NT_RVA_B36_AB_REACQUIRE, ab_obj, ab_entry, 0u64)
+        }
+        old = Hal.raw_load_u64(push_lock)
+    }
+}

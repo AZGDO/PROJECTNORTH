@@ -3917,6 +3917,40 @@ entry_alloca:
         self.assertEqual(out.count("\tcallq\t__pn_gs_0"), 4)
         self.assertIn("movl\t$392, %eax\n\tmovq\t%gs:(%rax), %rax\n\tretq", out)
 
+    def test_nb_fast_gt4_stack_arg_redirect(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            (d / "pp_0.ll").write_text(
+                "define ccc i64 @nb_fast_sub_140354108(i64 %p0, i64 %p1, i32 %p2, i32 %p3, i64 %p4) #0 {\n  ret i64 %p4\n}\n"
+                "define ccc i64 @nb_fast_bsearch_s(i64 %p0, i64 %p1, i64 %p2, i64 %p3, i64 %p4, i64 %p5) #0 {\n  ret i64 %p5\n}\n"
+                "define ccc zeroext i8 @nb_fast_HalFlushCommonBuffer(i64 %p0, i32 %p1, i64 %p2, i64 %p3, i8 zeroext %p4) #0 {\n  ret i8 1\n}\n",
+                encoding="utf-8",
+            )
+            (d / "manifest.tsv").write_text(
+                "rva\tsize\tname\texport_sym\tnative_sym\tsafe\treason\tpreserve_rax\n"
+                "0x354108\t754\tsub_140354108\t-\tnb_fast_sub_140354108\t1\t\t0\n"
+                "0x500010\t128\tbsearch_s\tnb_fast_bsearch_s\tnb_fast_bsearch_s\t1\t\t0\n"
+                "0x543780\t16\tHalFlushCommonBuffer\tnb_fast_HalFlushCommonBuffer\tnb_fast_HalFlushCommonBuffer\t1\t\t0\n",
+                encoding="utf-8",
+            )
+            rmap = fpl._load_nb_fast_redirect_map(d)
+            self.assertIn("sub_140354108", rmap)
+            self.assertIn("bsearch_s", rmap)
+            self.assertNotIn("HalFlushCommonBuffer", rmap)
+            ir = (
+                'define internal x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_sub_140354108$19ba"(ptr noalias %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\nentry:\n  ret i64 9\n}\n'
+                'define internal x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_bsearch_s$c902"(ptr noalias %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\nentry:\n  ret i64 8\n}\n'
+                'define internal x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_sub_140354108$noptr"(i64 %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\nentry:\n  ret i64 7\n}\n'
+            )
+            rw, n_rw = fpl._redirect_internal_nb_fast_ir(ir, rmap)
+            self.assertEqual(n_rw, 2)
+            self.assertIn("%nbf_sp = load i64, ptr %arg_0, align 8", rw)
+            self.assertIn("%nbf_sa4 = add i64 %nbf_sp, 40", rw)
+            self.assertIn("%nbf_sa5 = add i64 %nbf_sp, 48", rw)
+            self.assertIn("tail call win64cc i64 @nb_fast_sub_140354108(i64 %arg_1, i64 %arg_2, i32 %t2, i32 %t3, i64 %t4)", rw)
+            self.assertIn("tail call win64cc i64 @nb_fast_bsearch_s(i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4, i64 %t4, i64 %t5)", rw)
+            self.assertIn("ret i64 7", rw)  # missing ptr %arg_0 left untouched
+
     def test_v61_arg0_lkf_sp0_bthnk_elision(self) -> None:
         # 1. `_scrub_sp0_caller_sp_ir` + `_scrub_zero_p0_calls_ir`
         sp0_ir = (

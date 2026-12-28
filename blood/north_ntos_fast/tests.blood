@@ -321,3 +321,60 @@ test "batch31 unicode substring upcase helpers" {
     assert nls_needs_trie_b31(0x00C0u16)
     assert nls_needs_trie_b31(0x00E0u16)
 }
+
+test "batch32 vs heap, tagged queue, and offload cmd helpers" {
+    assert vs_decode_chunk_key_b32(0x1234_5678u64, 0xABCD_0000u64, 0x0000_FFFFu32) == (0x1234_5678u32 ^ 0xABCD_0000u32 ^ 0x0000_FFFFu32)
+    assert vs_subseg_hdr_valid_b32(0x2BEDu16, 0x0000u16)
+    assert vs_subseg_hdr_valid_b32(0x2BEDu16, 0x8000u16)
+    assert !vs_subseg_hdr_valid_b32(0x2BECu16, 0x0000u16)
+    assert tagged_q_flags_b32(0xFFFF_8000_0000_1235u64) == 5u64
+    assert tagged_q_ptr_b32(0xFFFF_8000_0000_1235u64) == 0xFFFF_8000_0000_1230u64
+    assert tagged_q_count_b32(0x2Du64) == 5u64
+    assert !cmd_hdr_valid_b32(0u16, 0x38u16)
+    assert !cmd_hdr_valid_b32(1u16, 0x37u16)
+    assert cmd_hdr_valid_b32(1u16, 0x38u16)
+    assert cmd_hdr_valid_b32(2u16, 0x40u16)
+}
+
+test "batch33 pnp filtered config vector helpers" {
+    assert !nt_failed_b33(0u32)
+    assert !nt_failed_b33(0x0000_0103u32)
+    assert nt_failed_b33(0xC000_0034u32)
+    assert nt_failed_b33(0x8000_0000u32)
+    assert boot_cfg_needs_filter_b33(0u64, 0u32, 5u32)
+    assert boot_cfg_needs_filter_b33(0x1000u64, 0u32, 5u32)
+    assert boot_cfg_needs_filter_b33(0x1000u64, 0x20u32, 4u32)
+    assert !boot_cfg_needs_filter_b33(0x1000u64, 0x20u32, 5u32)
+}
+
+test "batch34 clock-tick mul_u64_hi, window, and state helpers" {
+    assert mul_u64_hi_b34(0u64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0u64
+    assert mul_u64_hi_b34(1u64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0u64
+    assert mul_u64_hi_b34(0x1_0000_0000u64, 0x1_0000_0000u64) == 1u64
+    assert mul_u64_hi_b34(0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0xFFFF_FFFF_FFFF_FFFEu64
+    assert mul_u64_hi_b34(0x8000_0000_0000_0000u64, 0x10u64) == 8u64
+    assert tick_window_hit_b34(100u32, 90u32, 1u32, 10u32)
+    assert !tick_window_hit_b34(99u32, 90u32, 1u32, 10u32)
+    assert !clock_state_flag_b34(0u32)
+    assert clock_state_flag_b34(1u32)
+    assert !clock_state_flag_b34(2u32)
+    assert clock_state_flag_b34(3u32)
+    assert !clock_state_flag_b34(4u32)
+}
+
+test "batch35 triage block helpers" {
+    assert triage_pack_hdr_b35(7u32, 0x100u32) == 0x0000_0100_0000_0007u64
+}
+
+test "batch36 contended push-lock wait-block helpers" {
+    assert align16_up_b36(0x1000u64) == 0x1000u64
+    assert align16_up_b36(0x1001u64) == 0x1010u64
+    assert align16_up_b36(0x100Fu64) == 0x1010u64
+    assert pushlock_first_waiter_bits_b36(0u32) == 0x03u64
+    assert pushlock_first_waiter_bits_b36(1u32) == 0x03u64
+    assert pushlock_first_waiter_bits_b36(2u32) == 0x0Bu64
+    assert pushlock_first_share_cnt_b36(0u32) == 0xFFFF_FFFEu32
+    assert pushlock_first_share_cnt_b36(3u32) == 3u32
+    assert pushlock_waiter_desired_b36(0x1239u64, 0x4000u64) == 0x400Fu64
+    assert pushlock_waiter_desired_b36(0x1233u64, 0x4000u64) == 0x4007u64
+}
