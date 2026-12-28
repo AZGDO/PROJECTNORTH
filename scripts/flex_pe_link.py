@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v78_ea_gated_lkf_dead_shadow_lockbt_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v39_seh1"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v27_tm_iro10_pushpop_b21fix_nblkf_ea_strip_nbfai_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v29_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -282,6 +282,35 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         "  %fn = inttoptr i64 %va to ptr\n"
         "  %r = tail call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3)\n"
         "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va4_out_u32": (
+        "define available_externally i32 @hal_flex_call_va4_out_u32(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3) alwaysinline nounwind {\n"
+        "  %slot = alloca i64, align 8\n"
+        "  store i64 0, ptr %slot, align 8\n"
+        "  %s_i = ptrtoint ptr %slot to i64\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %s_i)\n"
+        "  %v = load i32, ptr %slot, align 4\n"
+        "  ret i32 %v\n"
+        "}"
+    ),
+    "hal_flex_cli": (
+        "define available_externally void @hal_flex_cli() alwaysinline nounwind {\n"
+        '  call void asm sideeffect "cli", "~{memory}"()\n'
+        "  ret void\n"
+        "}"
+    ),
+    "hal_flex_sti": (
+        "define available_externally void @hal_flex_sti() alwaysinline nounwind {\n"
+        '  call void asm sideeffect "sti", "~{memory}"()\n'
+        "  ret void\n"
+        "}"
+    ),
+    "hal_flex_pause": (
+        "define available_externally void @hal_flex_pause() alwaysinline nounwind {\n"
+        '  call void asm sideeffect "pause", "~{memory}"()\n'
+        "  ret void\n"
         "}"
     ),
     "hal_flex_call_va5": (
@@ -6136,7 +6165,10 @@ _NB_FAST_SIGNED_I32_RETS = frozenset({
     "memcmp", "strcmp", "strncmp", "_stricmp", "_strnicmp", "wcscmp", "wcsncmp",
     "_wcsicmp", "_wcsnicmp", "atoi", "atol", "_wtoi", "_wtol",
 })
-_NB_FAST_DEF_RE = re.compile(r"^define\s+ccc\s+(\S+)\s+@(nb_fast_[A-Za-z0-9_]+)\(([^)]*)\)", re.MULTILINE)
+_NB_FAST_DEF_RE = re.compile(
+    r"^define\s+ccc\s+(?:(?:zeroext|signext|noundef)\s+)*(\S+)\s+@(nb_fast_[A-Za-z0-9_]+)\(([^)]*)\)",
+    re.MULTILINE,
+)
 _NB_FAST_FEAR_DEF_RE = re.compile(
     r'^(define\s+[^\n]*?@"?blood\$fear_out_fear_out\.f_([A-Za-z0-9_]+)\$[0-9a-f]+"?\(((?:[^()\n]|\([^()\n]*\))*)\)[^\n]*\{\s*\n)(.*?)(^\})',
     re.MULTILINE | re.DOTALL,
@@ -6217,7 +6249,8 @@ def _redirect_internal_nb_fast_ir(
             else:
                 tmp = f"%t{i}"
                 lines.append(f"  {tmp} = trunc i64 {src_a} to {aty}")
-                call_args.append(f"{aty} {tmp}")
+                a_attr = " zeroext" if aty in ("i8", "i16") else ""
+                call_args.append(f"{aty}{a_attr} {tmp}")
         args_str = ", ".join(call_args)
         if rty == "void":
             lines.append(f"  call win64cc void @{nsym}({args_str})")
@@ -6235,15 +6268,19 @@ def _redirect_internal_nb_fast_ir(
         out_hdr = hdr
         if out_hdr.startswith("define weak hidden "):
             out_hdr = "define hidden " + out_hdr[len("define weak hidden "):]
-        if len(atys) <= 2 and "alwaysinline" not in out_hdr:
-            out_hdr = re.sub(r"(\s*\{\s*\n)$", r" alwaysinline\1", out_hdr, count=1)
+        out_hdr = re.sub(r"\s+personality\s+ptr\s+@__C_specific_handler\b", "", out_hdr)
+        if "alwaysinline" not in out_hdr:
+            rp = out_hdr.rfind(")")
+            if rp >= 0:
+                tail = re.sub(r"^(\s*(?:(?:local_)?unnamed_addr\s+)?)", r"\1alwaysinline ", out_hdr[rp + 1 :], count=1)
+                out_hdr = out_hdr[: rp + 1] + tail
         return out_hdr + "\n".join(lines) + "\n" + end_b
 
     out = _NB_FAST_FEAR_DEF_RE.sub(_repl, text)
     if not used_decls:
         return text, 0
     decls = [
-        f"declare win64cc {rty} @{nsym}({', '.join(atys)})"
+        f"declare win64cc {rty} @{nsym}({', '.join(a + (' zeroext' if a in ('i8', 'i16') else '') for a in atys)})"
         for nsym, (rty, atys) in sorted(used_decls.items())
         if f"@{nsym}(" not in text
     ]
@@ -6472,19 +6509,23 @@ def _downgrade_de_mem_modes_ir(text: str) -> tuple[str, dict[str, str], int, int
 
 
 _PRIV_NV_ADD_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*add(?:\s+(?:nuw|nsw))*\s+i64\s+(%[\w.$-]+),\s+(-?\d+)\s*$")
+_PRIV_NV_ORD_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*or\s+disjoint\s+i64\s+(%[\w.$-]+),\s+(\d+)\s*$")
+_PRIV_NV_P2I_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*ptrtoint\s+ptr\s+(%__lkf_\d+)\s+to\s+i64\s*$")
 _PRIV_NV_I2P_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*inttoptr\s+i64\s+(%[\w.$-]+)\s+to\s+ptr\s*$")
 _PRIV_NV_GEP_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*getelementptr(?:\s+inbounds)?\s+i8,\s+ptr\s+(%[\w.$-]+),\s+i64\s+(-?\d+)\s*$")
 _PRIV_NV_LD_SP_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*load\s+i64,\s+ptr\s+%arg_0\b")
 _PRIV_NV_LKF_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*extractvalue\s+\{\s*i64,\s*ptr\s*\}\s+%__lkf_r_[\w.$]+,\s*0\b")
 _PRIV_NV_LKF_P_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*alloca\s+\[(\d+)\s+x\s+i8\]")
-_PRIV_NV_VOL_LD_RE = re.compile(r"^(\s*%[\w.$-]+\s*=\s*load\s+)volatile\s+([^\n]*?\bptr\s+(%[\w.$-]+)\b[^\n]*)$")
-_PRIV_NV_VOL_ST_RE = re.compile(r"^(\s*store\s+)volatile\s+([^\n]*?,\s+ptr\s+(%[\w.$-]+)\b[^\n]*)$")
+_PRIV_NV_VOL_LD_RE = re.compile(r"^(\s*%[\w.$-]+\s*=\s*load\s+)volatile\s+(([^\s,]+)[^\n]*?\bptr\s+(%[\w.$-]+)\b[^\n]*)$")
+_PRIV_NV_VOL_ST_RE = re.compile(r"^(\s*store\s+)volatile\s+(([^\s,]+)[^\n]*?,\s+ptr\s+(%[\w.$-]+)\b[^\n]*)$")
+_PRIV_NV_LBL_RE = re.compile(r'^([A-Za-z0-9_.$"]+):(?:\s*;.*)?$')
 
 
 def _strip_private_frame_volatile_ir(text: str) -> tuple[str, int, int, int]:
     """Drop `volatile` only on loads/stores strictly inside a function's own private stack frame.
 
-    Matches `inttoptr(entry_sp + offset)` with `offset < 0` and in-bounds `%__lkf_*` alloca GEPs.
+    Matches `inttoptr(entry_sp + offset)` with `offset < 0`, in-bounds `%__lkf_*` alloca GEPs,
+    and (outside SEH functions and barrier-free self-loops) in-bounds `inttoptr(ptrtoint(%__lkf_*) + off)`.
     Private stack slots are never MMIO; LLVM's non-volatile memory model still preserves every
     store/load across calls, atomics, fences, and remaining volatile operations when an address escapes.
     Returns `(new_text, n_fns, n_loads, n_stores)`.
@@ -6500,8 +6541,10 @@ def _strip_private_frame_volatile_ir(text: str) -> tuple[str, int, int, int]:
             out_parts.append(ch)
             continue
         lines = ch.splitlines()
+        is_seh = bool(lines and "personality ptr @__C_specific_handler" in lines[0])
         sp_off: dict[str, int] = {}
         lkf_ptr: dict[str, tuple[str, int, int]] = {}
+        lkf_i_off: dict[str, tuple[str, int, int]] = {}
         for ln in lines:
             m = _PRIV_NV_LD_SP_RE.match(ln)
             if m is not None:
@@ -6518,11 +6561,44 @@ def _strip_private_frame_volatile_ir(text: str) -> tuple[str, int, int, int]:
             m = _PRIV_NV_ADD_RE.match(ln)
             if m is not None and m.group(2) in sp_off:
                 sp_off[m.group(1)] = sp_off[m.group(2)] + int(m.group(3))
+        if not is_seh and lkf_ptr:
+            for ln in lines:
+                mp = _PRIV_NV_P2I_RE.match(ln)
+                if mp is not None and mp.group(2) in lkf_ptr:
+                    b, o, sz = lkf_ptr[mp.group(2)]
+                    lkf_i_off[mp.group(1)] = (b, o, sz)
+            if lkf_i_off:
+                changed = True
+                iters = 0
+                while changed and iters < 6:
+                    changed = False
+                    iters += 1
+                    for ln in lines:
+                        ma = _PRIV_NV_ADD_RE.match(ln)
+                        if ma is not None and ma.group(2) in lkf_i_off and ma.group(1) not in lkf_i_off:
+                            b, o, sz = lkf_i_off[ma.group(2)]
+                            lkf_i_off[ma.group(1)] = (b, o + int(ma.group(3)), sz)
+                            changed = True
+                            continue
+                        mo = _PRIV_NV_ORD_RE.match(ln)
+                        if mo is not None and mo.group(2) in lkf_i_off and mo.group(1) not in lkf_i_off:
+                            b, o, sz = lkf_i_off[mo.group(2)]
+                            imm = int(mo.group(3))
+                            if o >= 0 and (o & imm) == 0:
+                                lkf_i_off[mo.group(1)] = (b, o + imm, sz)
+                                changed = True
         priv_ptrs: set[str] = {p for p, (_, o, sz) in lkf_ptr.items() if 0 <= o < sz}
+        priv_lkf_ptr: dict[str, tuple[str, int, int]] = {}
         for ln in lines:
             m = _PRIV_NV_I2P_RE.match(ln)
-            if m is not None and m.group(2) in sp_off and sp_off[m.group(2)] < 0:
-                priv_ptrs.add(m.group(1))
+            if m is not None:
+                src_i = m.group(2)
+                if src_i in sp_off and sp_off[src_i] < 0:
+                    priv_ptrs.add(m.group(1))
+                elif not is_seh and src_i in lkf_i_off:
+                    b, o, sz = lkf_i_off[src_i]
+                    if 0 <= o < sz:
+                        priv_lkf_ptr[m.group(1)] = (b, o, sz)
                 continue
             m = _PRIV_NV_GEP_RE.match(ln)
             if m is not None and m.group(2) in lkf_ptr:
@@ -6531,22 +6607,75 @@ def _strip_private_frame_volatile_ir(text: str) -> tuple[str, int, int, int]:
                 lkf_ptr[m.group(1)] = (b, no, sz)
                 if 0 <= no < sz:
                     priv_ptrs.add(m.group(1))
-        if priv_ptrs:
+        # Defensive guard: never strip volatile on a pointer loaded inside a barrier-free self-loop.
+        spin_ptrs: set[str] = set()
+        if priv_lkf_ptr:
+            cur_lbl: str | None = None
+            bb_lines: list[str] = []
+
+            def _flush_bb(lbl: str | None, bls: list[str]) -> None:
+                if not lbl or not bls:
+                    return
+                if not any(f"label %{lbl}" in bl and bl.lstrip().startswith("br ") for bl in bls):
+                    return
+                if any(
+                    k in bl
+                    for bl in bls
+                    for k in (" call ", " invoke ", "atomicrmw ", "cmpxchg ", "fence ")
+                ):
+                    return
+                for bl in bls:
+                    if "load volatile " in bl:
+                        ml = _PRIV_NV_VOL_LD_RE.match(bl)
+                        if ml is not None and ml.group(4) in priv_lkf_ptr:
+                            spin_ptrs.add(ml.group(4))
+
+            for ln in lines[1:]:
+                mlbl = _PRIV_NV_LBL_RE.match(ln)
+                if mlbl is not None:
+                    _flush_bb(cur_lbl, bb_lines)
+                    cur_lbl = mlbl.group(1)
+                    bb_lines = []
+                elif cur_lbl is not None:
+                    bb_lines.append(ln)
+            _flush_bb(cur_lbl, bb_lines)
+        if priv_ptrs or priv_lkf_ptr:
             fn_hit = False
             for i, ln in enumerate(lines):
                 if " volatile " not in ln:
                     continue
                 m = _PRIV_NV_VOL_LD_RE.match(ln)
-                if m is not None and m.group(3) in priv_ptrs:
-                    lines[i] = m.group(1) + m.group(2)
-                    n_ld += 1
-                    fn_hit = True
-                    continue
+                if m is not None:
+                    ty, ptr = m.group(3), m.group(4)
+                    if ptr in priv_ptrs:
+                        lines[i] = m.group(1) + m.group(2)
+                        n_ld += 1
+                        fn_hit = True
+                        continue
+                    info = priv_lkf_ptr.get(ptr)
+                    if info is not None and ptr not in spin_ptrs:
+                        bw = _ir_scalar_bytes(ty)
+                        if bw > 0 and info[1] + bw <= info[2]:
+                            lines[i] = m.group(1) + m.group(2)
+                            n_ld += 1
+                            fn_hit = True
+                            continue
                 m = _PRIV_NV_VOL_ST_RE.match(ln)
-                if m is not None and m.group(3) in priv_ptrs:
-                    lines[i] = m.group(1) + m.group(2)
-                    n_st += 1
-                    fn_hit = True
+                if m is not None:
+                    ty, ptr = m.group(3), m.group(4)
+                    if ptr in priv_ptrs:
+                        lines[i] = m.group(1) + m.group(2)
+                        n_st += 1
+                        fn_hit = True
+                        continue
+                    info = priv_lkf_ptr.get(ptr)
+                    if info is not None and ptr not in spin_ptrs:
+                        bw = _ir_scalar_bytes(ty)
+                        if bw > 0 and info[1] + bw <= info[2]:
+                            lines[i] = m.group(1) + m.group(2)
+                            n_st += 1
+                            fn_hit = True
+                            continue
             if fn_hit:
                 n_fns += 1
         out_parts.append("\n".join(lines))
@@ -6917,14 +7046,14 @@ def _promote_lkf_slots_ir(
 
 
 _SYSV_DEF_RE = re.compile(
-    r'^(define (?:dso_local )?(?:hidden |internal |available_externally )?(?:dso_local )?(?:fastcc )?)(?:([^\n@]*?)@("[^"]+"|[\w.$]+)\()',
+    r'^(define (?:dso_local )?(?:hidden |internal |available_externally )?(?:dso_local )?(?:(?:fastcc|win64cc) )?)(?:([^\n@]*?)@("[^"]+"|[\w.$]+)\()',
     re.MULTILINE,
 )
 _SYSV_CALL_RE = re.compile(
-    r'(?m)^(\s*(?:%[\w.$-]+\s*=\s*)?(?:(?:tail|musttail)\s+)?(?:call|invoke)\s+)(?!x86_64_sysvcc\b)(fastcc\s+)?([^\n@]*?@("[^"]+"|[\w.$]+)\()'
+    r'(?m)^(\s*(?:%[\w.$-]+\s*=\s*)?(?:(?:tail|musttail)\s+)?(?:call|invoke)\s+)(?!x86_64_sysvcc\b)((?:fastcc|win64cc)\s+)?([^\n@]*?@("[^"]+"|[\w.$]+)\()'
 )
 _SYSV_DECL_RE = re.compile(
-    r'(?m)^(declare\s+)(?!x86_64_sysvcc\b)(fastcc\s+)?([^\n@]*?@("[^"]+"|[\w.$]+)\()'
+    r'(?m)^(declare\s+)(?!x86_64_sysvcc\b)((?:fastcc|win64cc)\s+)?([^\n@]*?@("[^"]+"|[\w.$]+)\()'
 )
 _SYSV_TRAP_CALL_RE = re.compile(
     r'(?m)^(\s*(?:tail\s+)?call\s+)(?:(?:fastcc|ccc)\s+)?void\s+@__blood_trap_integer_overflow\('
@@ -6939,8 +7068,10 @@ def _convert_internal_fastcc_to_sysv(
     *,
     api_syms: frozenset[str] | set[str] = frozenset(),
     include_outlined: bool = False,
+    include_win64: bool = True,
 ) -> tuple[str, int]:
-    """Convert internal `blood$fear_out_fear_out.fear_*` (`fastcc`), optional
+    """Convert internal `blood$fear_out_fear_out.fear_*` (`fastcc`), internal simple
+    `blood$fear_out_fear_out.f_*` (`win64cc`, when `include_win64=True`), optional
     `outlined_ir_func*` (`ccc`), `@__blood_trap_integer_overflow`, and `@hal_read_gs_base`
     calls to `x86_64_sysvcc` so callers drop 32 B of dead MS-x64 shadow space per frame.
     """
@@ -6953,6 +7084,17 @@ def _convert_internal_fastcc_to_sysv(
             continue
         if sym.startswith("blood$fear_out_fear_out.fear_") and "fastcc " in raw_hdr:
             cand.add(sym)
+        elif (
+            include_win64
+            and sym.startswith("blood$fear_out_fear_out.f_")
+            and "internal " in raw_hdr
+            and "win64cc " in raw_hdr
+        ):
+            pm = _extract_balanced_params(text, m.end())
+            if pm is not None:
+                pstr = pm[0]
+                if not any(k in pstr for k in ("...", "byval", "sret", "inalloca", "float", "double", "<")) and pstr.count(",") < 6:
+                    cand.add(sym)
         elif include_outlined and sym.startswith("outlined_ir_func"):
             if "x86_64_sysvcc" not in raw_hdr and "internal " in raw_hdr:
                 cand.add(sym)
@@ -6994,6 +7136,8 @@ def _convert_internal_fastcc_to_sysv(
         pfx = m.group(1)
         if "fastcc " in pfx:
             pfx = pfx.replace("fastcc ", "x86_64_sysvcc ", 1)
+        elif "win64cc " in pfx:
+            pfx = pfx.replace("win64cc ", "x86_64_sysvcc ", 1)
         else:
             pfx = pfx + "x86_64_sysvcc "
         return f'{pfx}{m.group(2)}@{m.group(3)}('
@@ -7535,6 +7679,10 @@ _LKF_FN_DEF_RE = re.compile(
     r'^(define [^\n]*?@("?blood\$fear_out_fear_out\.[^"\s(]+"?)\([^\n]*\{\n)([\s\S]*?)^\}',
     re.MULTILINE,
 )
+_LKF_ANY_FN_DEF_RE = re.compile(
+    r'^(define [^\n]*?@("[^"]+"|[\w.$]+)\([^\n]*\{\n)([\s\S]*?)^\}',
+    re.MULTILINE,
+)
 _LKF_SAFE_CAL_RE = re.compile(
     r'@"?blood\$fear_out_fear_out\.(fear_(?:add|sub|mul|and|or|xor|neg|not|shl|shr|sar|trunc|zext|sext'
     r'|mask|eq|ne|ult|ule|ugt|uge|slt|sle|sgt|sge|select|undef|img_va|load_u\d+|store_u\d+'
@@ -7549,6 +7697,9 @@ _LKF_ALLOCA_SLOT_RE = re.compile(r"^\s*(%slot_\d+) = alloca i64, align 8\s*$")
 _LKF_SLOT_TOK_RE = re.compile(r"%slot_\d+")
 _LKF_CALL_ARG0_RE = re.compile(
     r'^\s*(?:%[\w.$-]+ = )?(?:tail )?call [^\n]*?@("?blood\$fear_out_fear_out\.[^"\s(]+"?)\(ptr [^,)]*%arg_0(?![\w.$-])'
+)
+_LKF_ANY_CALL_ARG0_RE = re.compile(
+    r'^\s*(?:%[\w.$-]+ = )?(?:tail )?call [^\n]*?@("[^"]+"|[\w.$]+)\(ptr [^,)]*%arg_0(?![\w.$-])'
 )
 
 
@@ -7600,15 +7751,23 @@ def _find_lkf_preserves_arg0(text: str) -> tuple[set[str], set[str]]:
     return good, bad
 
 
-def _eliminate_dead_lkf_sp_pairs(text: str, lkf_names: frozenset[str] | set[str]) -> tuple[str, int]:
+def _eliminate_dead_lkf_sp_pairs(
+    text: str,
+    lkf_names: frozenset[str] | set[str],
+    *,
+    allow_empty: bool = False,
+) -> tuple[str, int]:
     """Delete dead `store new_sp, (%arg_0); call G; store old_sp, (%arg_0)` pairs for `G in lkf_names`.
 
     Soundness: every `G` in `lkf_names` strictly ignores incoming `(%arg_0)` (immediately overwrites
     it with its own stack-local kframe top) and restores the saved incoming value on every `ret`.
     When `(%arg_0)` holds value epoch `E` before `store new_sp`, deleting both stores leaves
     `(%arg_0)` identically equal to `E` before, after `G` returns, and at `store old_sp`.
+    When `allow_empty=True`, also delete `store new_sp, (%arg_0); ...; store old_sp, (%arg_0)`
+    when no instruction between them reads/passes `%arg_0` (e.g. post-`opt` `deadargelim` /
+    `nb_fast_*` / `flex_nm_*` calls).
     """
-    if not lkf_names or ", ptr %arg_0" not in text:
+    if (not lkf_names and not allow_empty) or ", ptr %arg_0" not in text:
         return text, 0
     tot_del = 0
 
@@ -7670,7 +7829,7 @@ def _eliminate_dead_lkf_sp_pairs(text: str, lkf_names: frozenset[str] | set[str]
             sm = _LKF_ST_ARG0_RE.match(ln)
             if sm is not None:
                 val = sm.group(1)
-                if pend is not None and pend[2] and reg_ep.get(val) == pend[1]:
+                if pend is not None and (pend[2] or allow_empty) and reg_ep.get(val) == pend[1]:
                     kill.add(pend[0])
                     kill.add(i)
                     epoch = pend[1]
@@ -7680,7 +7839,7 @@ def _eliminate_dead_lkf_sp_pairs(text: str, lkf_names: frozenset[str] | set[str]
                 epoch += 1
                 reg_ep[val] = epoch
                 continue
-            cm = _LKF_CALL_ARG0_RE.match(ln)
+            cm = (_LKF_ANY_CALL_ARG0_RE if allow_empty else _LKF_CALL_ARG0_RE).match(ln)
             if cm is not None:
                 if cm.group(1) in lkf_names:
                     if pend is not None and not pend[2]:
@@ -7694,6 +7853,18 @@ def _eliminate_dead_lkf_sp_pairs(text: str, lkf_names: frozenset[str] | set[str]
             if "%arg_0" in ln:
                 epoch += 1
                 pend = None
+            elif allow_empty and ("call " in s or "invoke " in s):
+                # Direct calls without `%arg_0` cannot observe `%arg_0`; indirect calls reset conservatively.
+                if re.search(r"\b(?:call|invoke)\b[^\n]*?\s%", s):
+                    # Check callee token right before `(` — reject indirect `%fn(` calls.
+                    if re.search(r"\b(?:call|invoke)\b[^\n@]*%[\w.$-]+\(", s):
+                        epoch += 1
+                        pend = None
+                if "invoke " in s:
+                    epoch += 1
+                    reg_ep.clear()
+                    slot_ep.clear()
+                    pend = None
             elif s.startswith(("br ", "ret ", "switch ")):
                 epoch += 1
                 reg_ep.clear()
@@ -7704,7 +7875,7 @@ def _eliminate_dead_lkf_sp_pairs(text: str, lkf_names: frozenset[str] | set[str]
         tot_del += len(kill)
         return hdr + "\n".join(ln for i, ln in enumerate(lines) if i not in kill) + "\n}"
 
-    return _LKF_FN_DEF_RE.sub(_proc_fn, text), tot_del
+    return (_LKF_ANY_FN_DEF_RE if allow_empty else _LKF_FN_DEF_RE).sub(_proc_fn, text), tot_del
 
 
 _SEH_LD_CALL_RE = re.compile(
@@ -10041,8 +10212,6 @@ def build_payload_dll(
                     "function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),"
                     "mergefunc,globaldce,function(adce),mergefunc,globaldce,"
                     "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
-                    "mergefunc,globaldce,"
-                    "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
                     "mergefunc,globaldce"
                 )
                 nb_fast_rmap = _load_nb_fast_redirect_map(fast_dir)
@@ -10130,6 +10299,17 @@ def build_payload_dll(
                             lkf_good.update(_g)
                             lkf_bad.update(_b)
                     lkf_preserves_arg0 = frozenset(lkf_good - lkf_bad)
+                    _ms_syms: set[str] = set()
+                    for _lp in kept_ir:
+                        if "-shard_" in _lp.name:
+                            _txt_ms = _lp.read_text(encoding="utf-8", errors="ignore")
+                            if "f_sub_1406c3a40$" in _txt_ms and "@flex_memset_6c3a40(" in _txt_ms:
+                                for _mm in _LKF_FN_DEF_RE.finditer(_txt_ms):
+                                    if "f_sub_1406c3a40$" in _mm.group(2) and "@flex_memset_6c3a40(" in _mm.group(3):
+                                        if len(_mm.group(3).splitlines()) <= 4:
+                                            _ms_syms.add(_mm.group(2))
+                    if _ms_syms:
+                        lkf_preserves_arg0 = lkf_preserves_arg0 | _ms_syms
                     if nb_fast_rmap:
                         _nb_syms: set[str] = set()
                         for _lp in kept_ir:
@@ -10200,10 +10380,17 @@ def build_payload_dll(
                         ol_ir_txt, de_renames, n_de_nm, n_de_ns, n_de_nr = _downgrade_de_mem_modes_ir(ol_ir_txt)
                         ol_ir_txt, n_nv2_fn, n_nv2_ld, n_nv2_st = _strip_private_frame_volatile_ir(ol_ir_txt)
                         ol_ir_txt, n_zp_def, n_zp_call = _scrub_zero_p0_calls_ir(ol_ir_txt)
+                        _post_lkf_ok = set(lkf_preserves_arg0)
+                        for _mm_ck in _LKF_ANY_FN_DEF_RE.finditer(ol_ir_txt):
+                            _nm_ck, _bd_ck = _mm_ck.group(2), _mm_ck.group(3)
+                            if "f_sub_1406a9380$" in _nm_ck and ("53bab0" in _bd_ck) and "store " not in _bd_ck and len(_bd_ck.splitlines()) <= 35:
+                                _post_lkf_ok.add(_nm_ck)
+                                _post_lkf_ok.add(_nm_ck.strip('"'))
+                        ol_ir_txt, n_post_sp = _eliminate_dead_lkf_sp_pairs(ol_ir_txt, _post_lkf_ok, allow_empty=True)
                         n_rc_d = n_rc_c = 0
                         if regcall_internal:
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_zp_call or n_rc_d or n_rc_c:
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_zp_call or n_post_sp or n_rc_d or n_rc_c:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
                             if n_ol_sv:
@@ -10214,6 +10401,8 @@ def build_payload_dll(
                                 print(f"  post-opt priv_nv pass: fns={n_nv2_fn:,} ld={n_nv2_ld:,} st={n_nv2_st:,}")
                             if n_zp_call:
                                 print(f"  zero-p0 pass: defs={n_zp_def:,} scrubbed_calls={n_zp_call:,}")
+                            if n_post_sp:
+                                print(f"  post-opt dead lkf sp pass: deleted_stores={n_post_sp:,}")
                             if n_rc_d or n_rc_c:
                                 print(f"  regcall pass: defs={n_rc_d:,} calls={n_rc_c:,}")
                     else:
@@ -10919,6 +11108,7 @@ def _outline_seh_safe_asm(
     """
     lines = asm_text.splitlines()
     out_lines = list(lines)
+    deleted_lines: set[int] = set()
     est_saved = 0
 
     # Never outline or rewrite epilogues inside `.seh_proc` blocks that carry a `.seh_handler`.
@@ -10992,7 +11182,82 @@ def _outline_seh_safe_asm(
             for _k, _j, _c in _slist:
                 out_lines[_k] = ""
                 out_lines[_j] = ""
+                deleted_lines.add(_k)
+                deleted_lines.add(_j)
                 out_lines[_c] = f"\tcallq\t__pn_lkf_{_lid}"
+
+    # Pass 0b (`__pn_gs_*` leaf helpers): fold repeated `movl $imm, %eX; [#APP;] mov[bwlq] %gs:(%rX), %rY; [#NO_APP]`
+    # (8-10 B) into `callq __pn_gs_<id>` (5 B). EFLAGS-preserving, zero stack delta, exact register clobbers.
+    _gs_r32_to_64 = {
+        "eax": "rax", "ecx": "rcx", "edx": "rdx", "ebx": "rbx",
+        "esi": "rsi", "edi": "rdi", "ebp": "rbp",
+        "r8d": "r8", "r9d": "r9", "r10d": "r10", "r11d": "r11",
+        "r12d": "r12", "r13d": "r13", "r14d": "r14", "r15d": "r15",
+    }
+    _gs_mov_imm_re = re.compile(r"^movl\t\$(0x[0-9a-fA-F]+|\d+),\s+%([a-z0-9]+)$")
+    _gs_load_re = re.compile(r"^mov([bwlq])\t%gs:\(%([a-z0-9]+)\),\s+%([a-z0-9]+)$")
+    gs_sites: list[tuple[int, int, str, str, str, str, str]] = []
+    _in_fn_gs = False
+    _in_body_gs = False
+    _ig = 0
+    while _ig < _n_ol:
+        if _ig in skip_seh_lines:
+            _in_fn_gs = False; _in_body_gs = False; _ig += 1
+            continue
+        _stg = out_lines[_ig].strip()
+        if _stg.startswith(".seh_proc"):
+            _in_fn_gs = True; _in_body_gs = False; _ig += 1; continue
+        if _stg.startswith(".seh_endproc"):
+            _in_fn_gs = False; _in_body_gs = False; _ig += 1; continue
+        if _in_fn_gs and _stg.startswith(".seh_endprologue"):
+            _in_body_gs = True; _ig += 1; continue
+        if _in_fn_gs and _stg.startswith(".seh_startepilogue"):
+            _in_body_gs = False; _ig += 1; continue
+        if not (_in_fn_gs and _in_body_gs) or _ig in deleted_lines:
+            _ig += 1; continue
+        _mg1 = _gs_mov_imm_re.match(_stg.split("#", 1)[0].strip())
+        if _mg1 is not None:
+            _imm_s, _r32 = _mg1.group(1), _mg1.group(2)
+            _r64 = _gs_r32_to_64.get(_r32)
+            if _r64 is not None:
+                _jg = _ig + 1
+                while _jg < _n_ol:
+                    _stj = out_lines[_jg].strip()
+                    if not _stj or _stj.startswith("#APP") or _stj.startswith("//") or _jg in deleted_lines:
+                        if _stj.startswith("#NO_APP"):
+                            _jg = _n_ol
+                            break
+                        _jg += 1
+                        continue
+                    break
+                if _jg < _n_ol and _jg not in skip_seh_lines:
+                    _stj_raw = out_lines[_jg].strip()
+                    _mg2 = _gs_load_re.match(_stj_raw.split("#", 1)[0].strip())
+                    if _mg2 is not None and _mg2.group(2) == _r64:
+                        _gs_sz, _, _dst = _mg2.groups()
+                        # Check we don't cross a label or non-trivial directive between _ig and _jg.
+                        _gs_imm_val = int(_imm_s, 0)
+                        if 0 < _gs_imm_val <= 0x7FFFFFFF:
+                            gs_sites.append((_ig, _jg, _imm_s, _r32, _r64, _gs_sz, _dst))
+                            _ig = _jg + 1
+                            continue
+        _ig += 1
+    gs_groups: dict[tuple[str, str, str, str, str], list[tuple[int, int]]] = {}
+    for _ia, _ib, _imm_s, _r32, _r64, _gs_sz, _dst in gs_sites:
+        gs_groups.setdefault((_imm_s, _r32, _r64, _gs_sz, _dst), []).append((_ia, _ib))
+    gs_helpers: list[tuple[int, str, str, str, str, str]] = []
+    for (_imm_s, _r32, _r64, _gs_sz, _dst), _slist in sorted(gs_groups.items(), key=lambda kv: -len(kv[1])):
+        _site_b = (6 if _r32.startswith("r") else 5) + (4 if _gs_sz == "q" else 3)
+        _hlp_b = _site_b + 1
+        _save = len(_slist) * (_site_b - 5) - _hlp_b
+        if len(_slist) >= 3 and _save >= 4:
+            _gid = len(gs_helpers)
+            gs_helpers.append((_gid, _imm_s, _r32, _r64, _gs_sz, _dst))
+            est_saved += _save
+            for _ia, _ib in _slist:
+                out_lines[_ia] = ""
+                deleted_lines.add(_ia)
+                out_lines[_ib] = f"\tcallq\t__pn_gs_{_gid}"
 
     # Pass 1 (tail-call setup outliner): outline repeated `<setup insns>; callq <sym>`
     # BEFORE pure-body outlining because folding `callq <sym>` -> `jmp <sym>` saves an extra
@@ -11122,6 +11387,7 @@ def _outline_seh_safe_asm(
                         l_idxs, _, _, call_idx, _ = t_sites[si]
                         for p in l_idxs[len(l_idxs) - klen :]:
                             out_lines[p] = ""
+                            deleted_lines.add(p)
                         out_lines[call_idx] = f"\tcallq\t__pn_ol_t_{tid}"
 
     # Pass 2 (pure-body leaf outliner): outline remaining straight-line runs into `retq` helpers.
@@ -11314,6 +11580,7 @@ def _outline_seh_safe_asm(
                 out_lines[first_ln] = f"\tcallq\t__pn_ol_{hid}"
                 for p in range(first_ln + 1, last_ln + 1):
                     out_lines[p] = ""
+                    deleted_lines.add(p)
 
     # Pass 2: outline repeated consecutive `callq __pn_ol_A; ...; callq LAST` runs
     # into tail-chained helpers (`callq A; ...; jmp LAST`) — zero extra stack depth!
@@ -11334,6 +11601,8 @@ def _outline_seh_safe_asm(
     p2_tgts: list[str] = []
     p2_mid_ok: list[bool] = []
     for idx, ln in enumerate(out_lines):
+        if idx in deleted_lines and idx not in skip_seh_lines:
+            continue
         if ln == "" or idx in skip_seh_lines:
             if len(p2_tgts) >= 2:
                 p2_runs.append((list(p2_li), list(p2_tgts), list(p2_mid_ok)))
@@ -11549,11 +11818,13 @@ def _outline_seh_safe_asm(
                     out_lines[p] = ""
                 out_lines[m_idxs[-1]] = f"\tjmp\t__pn_epi_{eid}"
 
-    if not lkf_helpers and not helpers and not t_helpers and not p2_helpers and not epi_helpers:
+    if not lkf_helpers and not gs_helpers and not helpers and not t_helpers and not p2_helpers and not epi_helpers:
         return asm_text, 0, 0
     raw_helpers: list[tuple[str, tuple[str, ...]]] = []
     for _lid, _roff, _rimm, _rtgt in lkf_helpers:
         raw_helpers.append((f"__pn_lkf_{_lid}", (f"leaq\t{_roff}(%rsp), %r10", f"movl\t${_rimm}, %r11d", f"jmp\t{_rtgt}")))
+    for _gid, _imm_s, _r32, _r64, _gs_sz, _dst in gs_helpers:
+        raw_helpers.append((f"__pn_gs_{_gid}", (f"movl\t${_imm_s}, %{_r32}", f"mov{_gs_sz}\t%gs:(%{_r64}), %{_dst}", "retq")))
     for hid, pat in enumerate(helpers):
         raw_helpers.append((f"__pn_ol_{hid}", pat + ("retq",)))
     for tid, (tgt, pat) in enumerate(t_helpers):
@@ -11605,7 +11876,7 @@ def _outline_seh_safe_asm(
         out_lines.extend(epi_pdata)
         out_lines.append("\t.text")
     _ = (n_ff, n_pf)
-    return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved
+    return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(gs_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved
 
 
 def _encode_de_mode(rax_mode: int, bkt: int, has_xmm: bool, mem_kind: int = 0) -> int:

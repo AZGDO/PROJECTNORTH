@@ -418,6 +418,33 @@ pub fn main() {
     nb_fast_sub_140275bf0(0u64)
     let _ = nb_fast_obf_dereference_object(0u64)
     let _ = nb_fast_obf_dereference_object_with_tag(0u64, 0u32)
+    let _ = nb_fast_sub_140219a30(0u64, 0u64)
+    nb_fast_sub_14034abd0(0u64)
+    let _ = nb_fast_sub_14085d250(0u64, 0u32, 0u64)
+    nb_fast_ex_acquire_spin_lock_exclusive_at_dpc_level(0u64)
+    let _ = nb_fast_sub_1402995c0(0u64)
+    }
+    if true {
+    nb_fast_exf_try_to_wake_push_lock(0u64)
+    let _ = nb_fast_ex_acquire_spin_lock_exclusive(0u64)
+    nb_fast_sub_140300ed0(0u64, 0u8)
+    nb_fast_ke_release_spin_lock(0u64, 0u8)
+    let _ = nb_fast_sub_140434600(0u64, 0u64)
+    let _ = nb_fast_etw_event_enabled(0u64, 0u64)
+    nb_fast_rtl_free_unicode_string(0u64)
+    let _ = nb_fast_sub_140496c24(0u32)
+    nb_fast_ex_release_spin_lock_exclusive_from_dpc_level(0u64)
+    let _ = nb_fast_obf_reference_object_with_tag(0u64, 0u32)
+    nb_fast_sub_1404366a4(0u64)
+    nb_fast_sub_14034918c(0u64)
+    nb_fast_exf_release_push_lock_shared(0u64)
+    nb_fast_sub_1402458ac(0u64)
+    nb_fast_sub_140244e0c(0u64)
+    let _ = nb_fast_sub_14035480c(0u64, 0u32, 0u64)
+    nb_fast_ex_raise_datatype_misalignment()
+    let _ = nb_fast_sub_14024c9a0(0u64)
+    let _ = nb_fast_sub_14024ebe0(0u64, 0u64, 0u32)
+    let _ = nb_fast_sub_14031fff0(0u64, 0u64, 0u64)
     }
     }
 }

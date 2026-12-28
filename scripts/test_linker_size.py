@@ -3612,6 +3612,199 @@ entry_alloca:
         self.assertIn("\tmovl\t$7, %edx", out)
         self.assertIn("\tmovl\t$3, %esi", out)
 
+    def test_strip_private_frame_volatile_lkf_inttoptr_guards(self) -> None:
+        ir = (
+            'define internal i64 @f_lkf(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_1 = alloca [64 x i8], align 16\n'
+            '  %__lkf_base_1 = ptrtoint ptr %__lkf_1 to i64\n'
+            '  %off8 = or disjoint i64 %__lkf_base_1, 8\n'
+            '  %off60 = add i64 %__lkf_base_1, 60\n'
+            '  %oob = add i64 %__lkf_base_1, 64\n'
+            '  %p8 = inttoptr i64 %off8 to ptr\n'
+            '  %p60 = inttoptr i64 %off60 to ptr\n'
+            '  %poob = inttoptr i64 %oob to ptr\n'
+            '  store volatile i64 1, ptr %p8, align 8\n'
+            '  %v0 = load volatile i32, ptr %p60, align 4\n'
+            '  store volatile i64 2, ptr %p60, align 1\n'
+            '  store volatile i64 3, ptr %poob, align 1\n'
+            '  br label %spin\n'
+            'spin:\n'
+            '  %spv = load volatile i64, ptr %p8, align 8\n'
+            '  %sc = icmp eq i64 %spv, 0\n'
+            '  br i1 %sc, label %spin, label %done\n'
+            'done:\n'
+            '  %r = zext i32 %v0 to i64\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define internal i64 @f_seh(ptr %arg_0) personality ptr @__C_specific_handler {\n'
+            'entry_alloca:\n'
+            '  %__lkf_2 = alloca [32 x i8], align 16\n'
+            '  %__lkf_base_2 = ptrtoint ptr %__lkf_2 to i64\n'
+            '  %o = add i64 %__lkf_base_2, 8\n'
+            '  %p = inttoptr i64 %o to ptr\n'
+            '  store volatile i64 7, ptr %p, align 8\n'
+            '  ret i64 0\n'
+            '}\n'
+        )
+        out, n_fn, n_ld, n_st = fpl._strip_private_frame_volatile_ir(ir)
+        self.assertEqual((n_fn, n_ld, n_st), (1, 1, 0))
+        self.assertIn("%v0 = load i32, ptr %p60, align 4", out)
+        # spin-loop pointer, out-of-bounds width (60+8>64), out-of-bounds base (64>=64), and SEH stay volatile
+        self.assertIn("store volatile i64 1, ptr %p8, align 8", out)
+        self.assertIn("%spv = load volatile i64, ptr %p8, align 8", out)
+        self.assertIn("store volatile i64 2, ptr %p60, align 1", out)
+        self.assertIn("store volatile i64 3, ptr %poob, align 1", out)
+        self.assertIn("store volatile i64 7, ptr %p, align 8", out)
+
+    def test_outline_pass2_bridges_deleted_lines(self) -> None:
+        # Three copies of a 3-insn pure body run followed by a Pass-0 flex_lkf_enter sequence
+        # (no #APP wrapper): Pass 0 leaves two deleted "" lines, and Pass 1 tail-call setup
+        # bridges them cleanly into `__pn_ol_t_0` tail-jumping to `__pn_lkf_0`.
+        # Also verify Pass 2 bridges deleted lines when a Pass-1 body helper sits before a call.
+        lkf_block = (
+            "\tmovq\t%rdi, %rbx\n"
+            "\tmovq\t%rsi, %r12\n"
+            "\tmovq\t%rax, %r13\n"
+            "\tleaq\t8(%rsp), %r10\n"
+            "\tmovl\t$40, %r11d\n"
+            "\tcallq\tflex_lkf_enter\n"
+        )
+        asm = (
+            "f_a:\n\t.seh_proc f_a\n\t.seh_endprologue\n"
+            + lkf_block + "\tnop\n" + lkf_block + "\tnop\n" + lkf_block
+            + "\tretq\n\t.seh_endproc\n"
+        )
+        out, n_hlp, _ = fpl._outline_seh_safe_asm(asm)
+        self.assertGreaterEqual(n_hlp, 2)
+        self.assertIn("__pn_ol_t_0:", out)
+        self.assertIn("\tjmp\t__pn_lkf_0", out)
+        self.assertEqual(out.count("\tcallq\t__pn_ol_t_0"), 3)
+        # Verify deleted_lines bridging in Pass 2 directly:
+        # Pass 0 deletes the two flex_lkf_enter setup lines between `callq flex_nm_a` and
+        # `callq __pn_lkf_0`, so Pass 2 must skip those deleted "" lines and emit `__pn_ol2_0`.
+        pair_blk = (
+            "\tcallq\tflex_nm_a\n"
+            "\tleaq\t8(%rsp), %r10\n"
+            "\tmovl\t$40, %r11d\n"
+            "\tcallq\tflex_lkf_enter\n"
+        )
+        asm2 = (
+            "f_b:\n\t.seh_proc f_b\n\t.seh_endprologue\n"
+            + (pair_blk + "\tnop\n") * 3
+            + "\tretq\n\t.seh_endproc\n"
+        )
+        out2, n_hlp2, _ = fpl._outline_seh_safe_asm(asm2)
+        self.assertGreaterEqual(n_hlp2, 2)
+        self.assertIn("__pn_ol2_0:", out2)
+        self.assertIn("\tcallq\tflex_nm_a\n\tjmp\t__pn_lkf_0", out2)
+        self.assertEqual(out2.count("\tcallq\t__pn_ol2_0"), 3)
+
+    def test_nb_fast_alwaysinline_attr_placement_and_internal_win64_sysv(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            'define weak hidden x86_64_sysvcc noundef range(i64 0, 4294967296) i64 '
+            '@"blood$fear_out_fear_out.f_RtlCharToInteger$0123456789abcdef0123456789abcdef"'
+            '(ptr noalias nocapture nonnull readonly align 8 %arg_0, i64 noundef %arg_1, i64 noundef %arg_2, i64 noundef %arg_3, i64 %arg_4) '
+            'local_unnamed_addr #0 align 1 personality ptr @__C_specific_handler {\n'
+            'entry:\n'
+            '  ret i64 0\n'
+            '}\n'
+            'define internal win64cc i64 '
+            '@"blood$fear_out_fear_out.f_sub_14023c5f0$0123456789abcdef0123456789abcdef"'
+            '(ptr %arg_0, i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4) {\n'
+            'entry:\n'
+            '  %a = add i64 %arg_1, %arg_2\n'
+            '  ret i64 %a\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @caller(ptr %arg_0, i64 %x) {\n'
+            'entry:\n'
+            '  %r = call win64cc i64 @"blood$fear_out_fear_out.f_sub_14023c5f0$0123456789abcdef0123456789abcdef"(ptr %arg_0, i64 %x, i64 1, i64 0, i64 0)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'declare i32 @__C_specific_handler(ptr, i64, ptr, ptr)\n'
+            'attributes #0 = { minsize optsize uwtable }\n'
+        )
+        rmap = {"RtlCharToInteger": ("nb_fast_RtlCharToInteger", "i32", ["i64", "i32", "i64"], False)}
+        rw, n_nbf = fpl._redirect_internal_nb_fast_ir(ir, rmap)
+        self.assertEqual(n_nbf, 1)
+        self.assertIn(") local_unnamed_addr alwaysinline #0 align 1 {", rw)
+        self.assertNotIn("personality ptr @__C_specific_handler {", rw)
+        rw2, n_sv = fpl._convert_internal_fastcc_to_sysv(rw)
+        self.assertEqual(n_sv, 2)
+        self.assertIn('define internal x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_sub_14023c5f0$', rw2)
+        self.assertIn('call x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_sub_14023c5f0$', rw2)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "t.ll"
+            bc_p = pathlib.Path(td) / "t.bc"
+            ll_p.write_text(rw2, encoding="utf-8")
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            opt_p = pathlib.Path(clang).with_name("opt")
+            subprocess.check_call([str(opt_p), "-passes=verify", str(ll_p), "-o", str(bc_p)])
+        # Verify allow_empty=True deletes post-opt dead %arg_0 store/restore pairs across
+        # non-%arg_0 direct calls, while keeping indirect calls conservative.
+        sp_ir = (
+            'define dso_local x86_64_sysvcc i64 @flex_nx_0_host(ptr %arg_0, i64 %x) {\n'
+            'entry:\n'
+            '  %sv = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %x, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %r = call x86_64_sysvcc i64 @flex_nm_0_496c24(i64 %x)\n'
+            '  store i64 %sv, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %x, ptr %arg_0, align 8, !tbaa !1\n'
+            '  call x86_64_sysvcc void @"blood$fear_out_fear_out.f_sub_1406a9380$deadbeef"(ptr %arg_0, i64 %r)\n'
+            '  store i64 %sv, ptr %arg_0, align 8, !tbaa !1\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_nx_0_ind(ptr %arg_0, ptr %fp) {\n'
+            'entry:\n'
+            '  %sv = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 9, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %r = call x86_64_sysvcc i64 %fp()\n'
+            '  store i64 %sv, ptr %arg_0, align 8, !tbaa !1\n'
+            '  ret i64 %r\n'
+            '}\n'
+        )
+        sp_out, n_sp = fpl._eliminate_dead_lkf_sp_pairs(
+            sp_ir,
+            frozenset({'"blood$fear_out_fear_out.f_sub_1406a9380$deadbeef"'}),
+            allow_empty=True,
+        )
+        self.assertEqual(n_sp, 4)
+        self.assertNotIn("store i64 %x, ptr %arg_0", sp_out)
+        self.assertIn("store i64 9, ptr %arg_0", sp_out)
+
+    def test_nb_fast_zeroext_sig_and_gs_leaf_outliner(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            (d / "pp_0.ll").write_text(
+                "define ccc zeroext i8 @nb_fast_Foo(i8 zeroext %p0) #0 {\n  ret i8 %p0\n}\n",
+                encoding="utf-8",
+            )
+            (d / "manifest.tsv").write_text(
+                "rva\tsize\tname\texport_sym\tnative_sym\tsafe\treason\tpreserve_rax\n"
+                "0x1234\t16\tFoo\tnb_fast_Foo\tnb_fast_Foo\t1\t\t0\n",
+                encoding="utf-8",
+            )
+            rmap = fpl._load_nb_fast_redirect_map(d)
+            self.assertIn("Foo", rmap)
+            self.assertEqual(rmap["Foo"], ("nb_fast_Foo", "i8", ["i8"], False))
+            ir = (
+                'define weak hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_Foo$0123456789abcdef0123456789abcdef"'
+                '(ptr %arg_0, i64 %arg_1) {\nentry:\n  ret i64 0\n}\n'
+            )
+            rw, n_rw = fpl._redirect_internal_nb_fast_ir(ir, rmap)
+            self.assertEqual(n_rw, 1)
+            self.assertIn("call win64cc i8 @nb_fast_Foo(i8 zeroext %t0)", rw)
+            self.assertIn("declare win64cc i8 @nb_fast_Foo(i8 zeroext)", rw)
+        gs_blk = "\tmovl\t$392, %eax\n#APP\n\tmovq\t%gs:(%rax), %rax\n#NO_APP\n"
+        asm = "f_g:\n\t.seh_proc f_g\n\t.seh_endprologue\n" + (gs_blk + "\tnop\n") * 4 + "\tretq\n\t.seh_endproc\n"
+        out, n_hlp, saved = fpl._outline_seh_safe_asm(asm)
+        self.assertGreaterEqual(n_hlp, 1)
+        self.assertGreater(saved, 4)
+        self.assertIn("__pn_gs_0:", out)
+        self.assertEqual(out.count("\tcallq\t__pn_gs_0"), 4)
+        self.assertIn("movl\t$392, %eax\n\tmovq\t%gs:(%rax), %rax\n\tretq", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

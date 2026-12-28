@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-22 hot KE/CM/EX/MM routines
+// (see analysis/specs/NT-KE-CM-EX-FAST-0001.md; Win11 26H2 10.0.26100.9457 RVAs):
+//   - sub_140219a30                        (0x219a30 — AutoBoost AB entry acquire, 1,239 refs)
+//   - sub_14034abd0                        (0x34abd0 — AutoBoost AB entry release, 959 refs)
+//   - sub_14085d250                        (0x85d250 — CM paged cell lookup, 344 refs)
+//   - ExAcquireSpinLockExclusiveAtDpcLevel (0x301a90 — ntddk.h, 277 refs)
+//   - sub_1402995c0                        (0x2995c0 — MM shadow PTE read leaf, 246 refs)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B22_KE_BUGCHECK_EX: u64 = 0x004F_D130u64
+pub const NT_RVA_B22_AB_WAIT_REL: u64 = 0x0027_8ED0u64
+pub const NT_RVA_B22_AB_WAKE_APPLY: u64 = 0x0027_9DD0u64
+pub const NT_RVA_B22_AB_TRACE: u64 = 0x0021_A304u64
+pub const NT_RVA_B22_AB_POST_RELEASE: u64 = 0x0021_A3B0u64
+pub const NT_RVA_B22_AB_TRACE_FLAGS: u64 = 0x00FC_6B54u64
+pub const NT_RVA_B22_CM_SHUTDOWN_FLAG: u64 = 0x00FD_9A67u64
+pub const NT_RVA_B22_CM_HVP_MAP_TBL: u64 = 0x0085_D310u64
+pub const NT_RVA_B22_EX_LOCK_DBG_FLAGS: u64 = 0x00FC_6B46u64
+pub const NT_RVA_B22_EX_LOCK_BYPASS: u64 = 0x00F0_D498u64
+pub const NT_RVA_B22_EX_SPIN_ACQ_DBG: u64 = 0x0023_FB40u64
+pub const NT_RVA_B22_EX_SPIN_ACQ_WAIT: u64 = 0x0023_FA70u64
+pub const NT_RVA_B22_EX_SPIN_MASK: u64 = 0x00FC_52ACu64
+pub const NT_RVA_B22_EX_SPIN_HV_FLAGS: u64 = 0x00FC_6AF8u64
+pub const NT_RVA_B22_EX_HV_SHOULD_YIELD: u64 = 0x0022_B560u64
+pub const NT_RVA_B22_EX_HV_YIELD: u64 = 0x0022_B530u64
+pub const NT_RVA_B22_MM_SHADOW_FLAGS: u64 = 0x00FC_6AC8u64
+pub const NT_RVA_B22_DVRT_PXE_BASE: u64 = 0x0022_06E4u64
+pub const NT_RVA_B22_DVRT_PXE_END: u64 = 0x0020_6E93u64
+
+pub const AB_LOCK_MASK_B22: u64 = 0x7FFF_FFFF_FFFF_FFFCu64
+pub const AB_ENTRY_SIZE_B22: u64 = 0x58u64
+pub const AB_PENDING_BIT_B22: u32 = 0x0020_0000u32
+pub const KTHREAD_AB_TABLE_OFF_B22: u64 = 0x470u64
+pub const KTHREAD_FLAGS_78_OFF_B22: u64 = 0x78u64
+pub const KTHREAD_AB_OVERFLOW_BIT_B22: u32 = 0x0001_0000u32
+pub const KPRCB_GS_OFF_B22: u64 = 0x20u64
+pub const KPRCB_AB_BOOST_OFF_B22: u64 = 0x8EB8u64
+
+pub const MM_SHADOW_PTE_LO_B22: u64 = 0xFFFF_F6FB_7DBE_D000u64
+pub const MM_SHADOW_PTE_HI_B22: u64 = 0xFFFF_F6FB_7DBE_D7F8u64
+
+pub const EX_SPIN_LOCK_BIT_B22: u32 = 0x8000_0000u32
+pub const EX_SPIN_WAIT_BIT_B22: u32 = 0x4000_0000u32
+
+@overflow(wrap)
+pub fn ab_masked_lock(lock: u64) -> u64 {
+    lock & AB_LOCK_MASK_B22
+}
+
+@overflow(wrap)
+pub fn cm_paged_storage_type(cell: u32) -> u64 {
+    (cell >> 31u32).to_u64()
+}
+
+@overflow(wrap)
+pub fn cm_paged_dir_index(cell: u32) -> u64 {
+    ((cell >> 21u32) & 0x3FFu32).to_u64()
+}
+
+@overflow(wrap)
+pub fn cm_paged_table_index(cell: u32) -> u64 {
+    ((cell >> 12u32) & 0x1FFu32).to_u64()
+}
+
+@overflow(wrap)
+pub fn cm_paged_cell_offset(cell: u32) -> u64 {
+    (cell & 0xFFFu32).to_u64()
+}
+
+@overflow(wrap)
+pub fn mm_merge_shadow_pte_bits(pte: u64, sval: u64) -> u64 {
+    let out = pte
+    if (sval & 0x20u64) != 0u64 {
+        out = out | 0x20u64
+    }
+    if (sval & 0x42u64) != 0u64 {
+        out = out | 0x42u64
+    }
+    out
+}
+
+@overflow(wrap)
+fn ab_clear_boost_and_sti_b22(base: u64) needs { Hal } {
+    let prcb = Hal.gs_load_u64(KPRCB_GS_OFF_B22)
+    let pending = Hal.raw_load_u64(prcb + KPRCB_AB_BOOST_OFF_B22)
+    if pending != 0u64 {
+        let cur = Hal.raw_load_u32(pending)
+        while true {
+            let next = cur & (0xFFFF_FFFFu32 ^ AB_PENDING_BIT_B22)
+            let prev = Hal.atomic_cmpxchg_u32(pending, cur, next)
+            if prev == cur {
+                if (prev & AB_PENDING_BIT_B22) != 0u32 {
+                    let _ = Hal.call_va0(base + NT_RVA_B22_AB_WAKE_APPLY)
+                }
+                break
+            }
+            cur = prev
+        }
+    }
+    Hal.sti()
+}
+
+@export("nb_fast_sub_140219a30")
+@overflow(wrap)
+pub fn nb_fast_sub_140219a30(lock: u64, entry_hint: u64) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let thread = Hal.gs_load_u64(KTHREAD_GS_OFFSET_B20)
+    let local_flag: u32 = 0u32
+    let entry: u64 = entry_hint
+    if entry_hint != 0u64 {
+        if Hal.raw_load_u8(entry_hint + 9u64) == 0u8 {
+            return entry_hint
+        }
+        Hal.cli()
+        local_flag = Hal.call_va4_out_u32(base + NT_RVA_B22_AB_WAIT_REL, entry_hint, thread, lock, 0u64)
+        Hal.raw_store_u64(entry, ab_masked_lock(lock))
+    } else {
+        Hal.cli()
+        let tbl = Hal.raw_load_u64(thread + KTHREAD_AB_TABLE_OFF_B22)
+        let avail = Hal.raw_load_u16(tbl + 8u64)
+        let have_slot = false
+        let mask: u32 = 0u32
+        if avail != 0u16 {
+            have_slot = true
+            mask = avail.to_u32()
+        } else {
+            let free_hint = Hal.raw_load_u16(tbl + 10u64)
+            if free_hint != 0u16 {
+                let swapped = Hal.atomic_xchg_u16(tbl + 10u64, 0u16)
+                if swapped != 0u16 {
+                    have_slot = true
+                    mask = swapped.to_u32()
+                }
+            }
+        }
+        if have_slot {
+            let slot_idx = lsb64(mask.to_u64()).to_u32()
+            let new_avail = (mask & 0xFFu32) & (0xFFFF_FFFFu32 ^ (1u32 << slot_idx))
+            Hal.raw_store_u16(tbl + 8u64, new_avail.to_u16())
+            ab_clear_boost_and_sti_b22(base)
+            entry = tbl + 0x10u64 + slot_idx.to_u64() * AB_ENTRY_SIZE_B22
+            Hal.raw_store_u64(entry, ab_masked_lock(lock))
+            return entry
+        }
+        if (Hal.raw_load_u32(thread + KTHREAD_FLAGS_78_OFF_B22) & KTHREAD_AB_OVERFLOW_BIT_B22) == 0u32 {
+            let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, thread + KTHREAD_FLAGS_78_OFF_B22, KTHREAD_AB_OVERFLOW_BIT_B22)
+        }
+        ab_clear_boost_and_sti_b22(base)
+        if (Hal.raw_load_u32(base + NT_RVA_B22_AB_TRACE_FLAGS) & 0x1000u32) != 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B22_AB_TRACE, thread, lock)
+        }
+        entry = 0u64
+    }
+    if local_flag != 0u32 {
+        let _ = Hal.call_va3(base + NT_RVA_B22_AB_POST_RELEASE, thread, lock, 0u64)
+    }
+    entry
+}
+
+@export("nb_fast_sub_14034abd0")
+@overflow(wrap)
+pub fn nb_fast_sub_14034abd0(lock: u64) needs { Hal } {
+    let base = Hal.image_base()
+    let thread = Hal.gs_load_u64(KTHREAD_GS_OFFSET_B20)
+    Hal.cli()
+    let tbl = Hal.raw_load_u64(thread + KTHREAD_AB_TABLE_OFF_B22)
+    let target = ab_masked_lock(lock)
+    let i: u32 = 0u32
+    while i < Hal.raw_load_u8(tbl + 0x0Cu64).to_u32() {
+        let entry = tbl + i.to_u64() * AB_ENTRY_SIZE_B22
+        let val = Hal.raw_load_u64(entry + 0x10u64)
+        if ab_masked_lock(val) == target && Hal.raw_load_u8(entry + 0x1Au64) != 0u8 && (val & 1u64) == 0u64 {
+            Hal.raw_store_u8(entry + 0x1Au64, 0u8)
+            let _ = Hal.call_va5(base + NT_RVA_B22_AB_WAIT_REL, entry + 0x10u64, thread, lock, 1u64, 0u64)
+            return
+        }
+        i = i + 1u32
+    }
+    if (Hal.raw_load_u32(thread + KTHREAD_FLAGS_78_OFF_B22) & KTHREAD_AB_OVERFLOW_BIT_B22) == 0u32 {
+        let _ = Hal.call_va5(base + NT_RVA_B22_KE_BUGCHECK_EX, 0x162u64, thread, lock, 0u64, 0u64)
+        return
+    }
+    ab_clear_boost_and_sti_b22(base)
+}
+
+@export("nb_fast_sub_14085d250")
+@overflow(wrap)
+pub fn nb_fast_sub_14085d250(hive: u64, cell: u32, cell_ref_out: u64) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    if cell == 0xFFFF_FFFFu32 {
+        let _ = Hal.call_va5(base + NT_RVA_B22_KE_BUGCHECK_EX, 0x51u64, 0x32u64, 1u64, hive, 0xFFFF_FFFFu64)
+        return 0u64
+    }
+    if Hal.raw_load_u8(base + NT_RVA_B22_CM_SHUTDOWN_FLAG) == 1u8 {
+        return 0u64
+    }
+    let stype = cm_paged_storage_type(cell)
+    let dir_idx = cm_paged_dir_index(cell)
+    let tbl_idx = cm_paged_table_index(cell)
+    let off = cm_paged_cell_offset(cell)
+    let dir = Hal.raw_load_u64(hive + stype * 0x278u64 + 0x120u64)
+    let tbl = Hal.raw_load_u64(dir + dir_idx * 8u64)
+    let entry = tbl + tbl_idx * 24u64
+    let blk_base = Hal.call_va3(base + NT_RVA_B22_CM_HVP_MAP_TBL, tbl_idx * 3u64, entry, cell_ref_out + 4u64)
+    Hal.raw_store_u32(cell_ref_out, cell)
+    blk_base + off + 4u64
+}
+
+@export("nb_fast_ExAcquireSpinLockExclusiveAtDpcLevel")
+@overflow(wrap)
+pub fn nb_fast_ex_acquire_spin_lock_exclusive_at_dpc_level(lock: u64) needs { Hal } {
+    let base = Hal.image_base()
+    if (Hal.raw_load_u8(base + NT_RVA_B22_EX_LOCK_DBG_FLAGS) & 0x21u8) != 0u8 &&
+       Hal.raw_load_u32(base + NT_RVA_B22_EX_LOCK_BYPASS) == 0u32 {
+        let _ = Hal.call_va2(base + NT_RVA_B22_EX_SPIN_ACQ_DBG, lock, 0xFFu64)
+        return
+    }
+    let spin_count: u32 = 0u32
+    let prev = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, lock, EX_SPIN_LOCK_BIT_B22)
+    if (prev & EX_SPIN_LOCK_BIT_B22) != 0u32 {
+        spin_count = Hal.call_va2(base + NT_RVA_B22_EX_SPIN_ACQ_WAIT, lock, 0xFFu64).to_u32()
+    }
+    let cur = Hal.raw_load_u32(lock)
+    while (cur & (0xFFFF_FFFFu32 ^ EX_SPIN_WAIT_BIT_B22)) != EX_SPIN_LOCK_BIT_B22 {
+        if (cur & EX_SPIN_WAIT_BIT_B22) == 0u32 {
+            let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, lock, EX_SPIN_WAIT_BIT_B22)
+        }
+        spin_count = spin_count + 1u32
+        let mask = Hal.raw_load_u32(base + NT_RVA_B22_EX_SPIN_MASK)
+        let yielded = false
+        if (spin_count & mask) == 0u32 {
+            if (Hal.raw_load_u32(base + NT_RVA_B22_EX_SPIN_HV_FLAGS) & 0x40u32) != 0u32 {
+                if Hal.call_va0(base + NT_RVA_B22_EX_HV_SHOULD_YIELD).to_u8() != 0u8 {
+                    let _ = Hal.call_va1(base + NT_RVA_B22_EX_HV_YIELD, spin_count.to_u64())
+                    yielded = true
+                }
+            }
+        }
+        if !yielded {
+            Hal.pause()
+        }
+        cur = Hal.raw_load_u32(lock)
+    }
+}
+
+@export("nb_fast_sub_1402995c0")
+@overflow(wrap)
+pub fn nb_fast_sub_1402995c0(pte_ptr: u64) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let pte = Hal.raw_load_u64(pte_ptr)
+    let pxe_base = Hal.raw_load_u64(base + NT_RVA_B22_DVRT_PXE_BASE)
+    let pxe_end = Hal.raw_load_u64(base + NT_RVA_B22_DVRT_PXE_END)
+    if pte_ptr < pxe_base || pte_ptr > pxe_end {
+        return pte
+    }
+    if (pte & 1u64) == 0u64 {
+        return pte
+    }
+    if (pte & 0x42u64) != 0u64 && (pte & 0x20u64) != 0u64 {
+        return pte
+    }
+    if (Hal.raw_load_u64(base + NT_RVA_B22_MM_SHADOW_FLAGS) & 0x0060_0000u64) == 0u64 {
+        return pte
+    }
+    let thread = Hal.gs_load_u64(KTHREAD_GS_OFFSET_B20)
+    let proc = Hal.raw_load_u64(thread + 0xB8u64)
+    if Hal.raw_load_u8(proc + 0x160u64) == 1u8 {
+        return pte
+    }
+    let shadow = Hal.raw_load_u64(proc + 0x508u64)
+    if shadow == 0u64 {
+        return pte
+    }
+    let idx = (pte_ptr >> 3u64) & 0x1FFu64
+    let sval = Hal.raw_load_u64(shadow + idx * 8u64)
+    mm_merge_shadow_pte_bits(pte, sval)
+}

@@ -24,10 +24,15 @@ extern service Hal {
     fn atomic_bts_u64(addr: u64, bit: u32) -> u8 = "hal_flex_lock_bts_u64";
     fn atomic_rmw_u32(op: u32, addr: u64, val: u32) -> u32 = "hal_flex_lock_rmw_u32";
     fn atomic_xchg_u32(addr: u64, val: u32) -> u32 = "hal_flex_xchg_u32";
+    fn atomic_xchg_u16(addr: u64, val: u16) -> u16 = "hal_flex_xchg_u16";
     fn atomic_xchg_u64(addr: u64, val: u64) -> u64 = "hal_flex_xchg_u64";
+    fn atomic_cmpxchg_u32(addr: u64, exp: u32, des: u32) -> u32 = "hal_flex_cmpxchg_u32";
     fn atomic_cmpxchg_u64(addr: u64, exp: u64, des: u64) -> u64 = "hal_flex_cmpxchg_u64";
     fn atomic_mfence() = "hal_flex_mfence";
     fn atomic_cmpxchg16b(addr: u64, exp_lo: u64, exp_hi: u64, des_lo: u64, des_hi: u64) -> u8 = "hal_flex_cmpxchg16b";
+    fn cli() = "hal_flex_cli";
+    fn sti() = "hal_flex_sti";
+    fn pause() = "hal_flex_pause";
     fn gs_load_u32(off: u64) -> u32 = "flex_native_gs_load_u32";
     fn gs_load_u64(off: u64) -> u64 = "flex_native_gs_load_u64";
     fn read_cr8() -> u64 = "hal_flex_read_cr8";
@@ -38,6 +43,7 @@ extern service Hal {
     fn call_va2(va: u64, a0: u64, a1: u64) -> u64 = "hal_flex_call_va2";
     fn call_va3(va: u64, a0: u64, a1: u64, a2: u64) -> u64 = "hal_flex_call_va3";
     fn call_va4(va: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 = "hal_flex_call_va4";
+    fn call_va4_out_u32(va: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u32 = "hal_flex_call_va4_out_u32";
     fn call_va5(va: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 = "hal_flex_call_va5";
     fn retaddr() -> u64 = "hal_flex_retaddr";
 }

@@ -217,3 +217,47 @@ test "batch21 ob type decode cm cell addr and power intercept" {
     assert !io_is_power_intercept(0x16u8, 0u8)
     assert !io_is_power_intercept(0x03u8, 2u8)
 }
+
+test "batch22 ab mask cm paged index and shadow pte merge" {
+    assert ab_masked_lock(0x8000_0000_0000_0003u64) == 0u64
+    assert ab_masked_lock(0xFFFF_AA00_1234_567Fu64) == 0x7FFF_AA00_1234_567Cu64
+    assert cm_paged_storage_type(0x0000_1234u32) == 0u64
+    assert cm_paged_storage_type(0x8000_1234u32) == 1u64
+    assert cm_paged_dir_index(0x8020_3456u32) == 1u64
+    assert cm_paged_table_index(0x8020_3456u32) == 3u64
+    assert cm_paged_cell_offset(0x8020_3456u32) == 0x456u64
+    assert mm_merge_shadow_pte_bits(0x001u64, 0x000u64) == 0x001u64
+    assert mm_merge_shadow_pte_bits(0x001u64, 0x020u64) == 0x021u64
+    assert mm_merge_shadow_pte_bits(0x001u64, 0x002u64) == 0x043u64
+    assert mm_merge_shadow_pte_bits(0x001u64, 0x040u64) == 0x043u64
+    assert mm_merge_shadow_pte_bits(0x001u64, 0x062u64) == 0x063u64
+}
+
+test "batch23 etw keyword and level checks" {
+    assert etw_keyword_match(0u64, 0u64, 0u64)
+    assert etw_keyword_match(0x0Fu64, 0x01u64, 0x05u64)
+    assert !etw_keyword_match(0x09u64, 0x01u64, 0x05u64)
+    assert !etw_keyword_match(0x04u64, 0x01u64, 0x00u64)
+    assert etw_reg_level_keyword_match(1u32, 0u8, 0x40u32, 0u64, 0u64, 5u8, 0u64)
+    assert !etw_reg_level_keyword_match(1u32, 4u8, 0u32, 0xFFu64, 0u64, 5u8, 1u64)
+    assert !etw_reg_level_keyword_match(0u32, 0u8, 0x40u32, 0xFFu64, 0u64, 1u8, 0u64)
+    assert etw_reg_level_keyword_match(1u32, 4u8, 0u32, 0x03u64, 0x02u64, 4u8, 0x06u64)
+    assert push_lock_clear_bit_val(0x16u64, 4u64) == 0x12u64
+}
+
+test "batch24 push lock shared fast and slow step helpers" {
+    assert push_lock_shared_fast_next(0x10u64) == 0u64
+    assert push_lock_shared_fast_next(0x11u64) == 0u64
+    assert push_lock_shared_fast_next(0x21u64) == 0x11u64
+    assert push_lock_shared_fast_next(0x30u64) == 0x20u64
+    assert push_lock_shared_slow_step(0x02u64, 0xFFFF_FFFF_FFFF_FFFFu64) == 3u64
+    assert push_lock_shared_slow_step(0x06u64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0xFFFF_FFFF_FFFF_FFFFu64
+    assert push_lock_shared_slow_step(0x02u64, 0xFFFF_FFFF_FFFF_FFF7u64) == 0xFFFF_FFFF_FFFF_FFFBu64
+    assert push_lock_shared_slow_step(0x00u64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0xFFFF_FFFF_FFFF_FFFFu64
+}
+
+test "batch25 pte helpers" {
+    assert mm_pte_next_pfn(0x8A00_0000_0001_2121u64) == 0x8A00_0000_0001_3121u64
+    assert mm_pte_next_pfn(0x8A0F_FFFF_FFFF_F063u64) == 0x8A00_0000_0000_0063u64
+    assert mm_pte_apply_prot_bits(0x8000_0000_0000_0E00u64, 0x123u64) == 0x8000_0000_0012_3E21u64
+}

@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-23 hot EX/KE/ETW routines
+// (see analysis/specs/NT-EX-ETW-FAST-0001.md; Win11 26H2 10.0.26100.9457 RVAs):
+//   - ExfTryToWakePushLock       (0x27c9d0 — ntddk.h, 589 IR refs)
+//   - ExAcquireSpinLockExclusive (0x3012a0 — ntddk.h, 443 IR refs)
+//   - sub_140300ed0              (0x300ed0 — ExReleaseSpinLockExclusive, 428 IR refs)
+//   - KeReleaseSpinLock          (0x3878a0 — wdm.h, 611 IR refs)
+//   - sub_140434600              (0x434600 — ETW keyword match leaf, 366 IR refs)
+//   - EtwEventEnabled            (0x329a50 — wdm.h/evntprov.h, 343 IR refs)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B23_EX_PUSH_LOCK_SIGNAL: u64 = 0x0025_B3E0u64
+pub const NT_RVA_B23_AB_WAKE_APPLY_SLOT: u64 = 0x0022_2C30u64
+pub const NT_RVA_B23_EX_SPIN_REL_DBG: u64 = 0x0033_3E14u64
+pub const NT_RVA_B23_KE_SPIN_REL_DBG: u64 = 0x0038_7BF0u64
+pub const NT_RVA_B23_KI_IRQL_DROP_TRACE: u64 = 0x004F_5088u64
+pub const NT_RVA_B23_KI_IRQL_RAISE_TRACE: u64 = 0x004F_50ECu64
+pub const NT_RVA_B23_KI_IRQL_TRACE_FLAG: u64 = 0x00FC_6D60u64
+
+@overflow(wrap)
+pub fn etw_keyword_match(kw: u64, match_any: u64, match_all: u64) -> bool {
+    if kw == 0u64 {
+        return true
+    }
+    if (kw & match_any) == 0u64 {
+        return false
+    }
+    (kw & match_all) == match_all
+}
+
+@overflow(wrap)
+pub fn etw_reg_level_keyword_match(
+    enabled: u32,
+    reg_level: u8,
+    reg_flags: u32,
+    match_any: u64,
+    match_all: u64,
+    ev_level: u8,
+    ev_kw: u64,
+) -> bool {
+    if enabled == 0u32 {
+        return false
+    }
+    if ev_level > reg_level && reg_level != 0u8 {
+        return false
+    }
+    if (reg_flags & 0x40u32) != 0u32 && ev_kw == 0u64 {
+        return true
+    }
+    if ev_kw == 0u64 {
+        return false
+    }
+    if (ev_kw & match_any) == 0u64 {
+        return false
+    }
+    (ev_kw & match_all) == match_all
+}
+
+@overflow(wrap)
+pub fn push_lock_clear_bit_val(v: u64, bit_mask: u64) -> u64 {
+    v & (0xFFFF_FFFF_FFFF_FFFFu64 ^ bit_mask)
+}
+
+@overflow(wrap)
+fn atomic_and_u64_b23(addr: u64, mask: u64) needs { Hal } {
+    let cur = Hal.raw_load_u64(addr)
+    while true {
+        let next = cur & mask
+        let prev = Hal.atomic_cmpxchg_u64(addr, cur, next)
+        if prev == cur {
+            return
+        }
+        cur = prev
+    }
+}
+
+@overflow(wrap)
+fn ex_spin_acquire_core_b23(base: u64, lock: u64, irql_arg: u64) needs { Hal } {
+    if (Hal.raw_load_u8(base + NT_RVA_B22_EX_LOCK_DBG_FLAGS) & 0x21u8) != 0u8 &&
+       Hal.raw_load_u32(base + NT_RVA_B22_EX_LOCK_BYPASS) == 0u32 {
+        let _ = Hal.call_va2(base + NT_RVA_B22_EX_SPIN_ACQ_DBG, lock, irql_arg)
+        return
+    }
+    let spin_count: u32 = 0u32
+    let prev = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, lock, EX_SPIN_LOCK_BIT_B22)
+    if (prev & EX_SPIN_LOCK_BIT_B22) != 0u32 {
+        spin_count = Hal.call_va2(base + NT_RVA_B22_EX_SPIN_ACQ_WAIT, lock, irql_arg).to_u32()
+    }
+    let cur = Hal.raw_load_u32(lock)
+    while (cur & (0xFFFF_FFFFu32 ^ EX_SPIN_WAIT_BIT_B22)) != EX_SPIN_LOCK_BIT_B22 {
+        if (cur & EX_SPIN_WAIT_BIT_B22) == 0u32 {
+            let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_OR, lock, EX_SPIN_WAIT_BIT_B22)
+        }
+        spin_count = spin_count + 1u32
+        let mask = Hal.raw_load_u32(base + NT_RVA_B22_EX_SPIN_MASK)
+        let yielded = false
+        if (spin_count & mask) == 0u32 {
+            if (Hal.raw_load_u32(base + NT_RVA_B22_EX_SPIN_HV_FLAGS) & 0x40u32) != 0u32 {
+                if Hal.call_va0(base + NT_RVA_B22_EX_HV_SHOULD_YIELD).to_u8() != 0u8 {
+                    let _ = Hal.call_va1(base + NT_RVA_B22_EX_HV_YIELD, spin_count.to_u64())
+                    yielded = true
+                }
+            }
+        }
+        if !yielded {
+            Hal.pause()
+        }
+        cur = Hal.raw_load_u32(lock)
+    }
+}
+
+@export("nb_fast_ExfTryToWakePushLock")
+@overflow(wrap)
+pub fn nb_fast_exf_try_to_wake_push_lock(push_lock: u64) needs { Hal } {
+    let old = Hal.raw_load_u64(push_lock)
+    if (old & 7u64) != 2u64 {
+        return
+    }
+    let des = old + 4u64
+    if Hal.atomic_cmpxchg_u64(push_lock, old, des) != old {
+        return
+    }
+    let base = Hal.image_base()
+    let cur = des
+    let wake_all = true
+    let prev_wait: u64 = 0u64
+    let last_ptr: u64 = 0u64
+    while true {
+        if (cur & 1u64) != 0u64 {
+            let prev = Hal.atomic_cmpxchg_u64(push_lock, cur, cur - 4u64)
+            if prev == cur {
+                return
+            }
+            cur = prev
+            continue
+        }
+        let head = cur & 0xFFFF_FFFF_FFFF_FFF0u64
+        prev_wait = Hal.raw_load_u64(head + 0x20u64)
+        if prev_wait == 0u64 {
+            let w = head
+            while prev_wait == 0u64 {
+                let saved = w
+                w = Hal.raw_load_u64(w + 0x18u64)
+                Hal.raw_store_u64(w + 0x28u64, saved)
+                prev_wait = Hal.raw_load_u64(w + 0x20u64)
+            }
+            if w != head {
+                Hal.raw_store_u64(head + 0x20u64, prev_wait)
+            }
+        }
+        let wflags = Hal.raw_load_u32(prev_wait + 0x34u64)
+        last_ptr = prev_wait + 0x28u64
+        if (wflags & 1u32) != 0u32 && Hal.raw_load_u64(last_ptr) != 0u64 {
+            let next_last = Hal.raw_load_u64(last_ptr)
+            Hal.raw_store_u64(head + 0x20u64, next_last)
+            Hal.raw_store_u64(last_ptr, 0u64)
+            atomic_and_u64_b23(push_lock, 0xFFFF_FFFF_FFFF_FFFBu64)
+            wake_all = false
+            break
+        }
+        let prev = Hal.atomic_cmpxchg_u64(push_lock, cur, 0u64)
+        if prev == cur {
+            wake_all = true
+            break
+        }
+        cur = prev
+    }
+    let old_irql: u8 = 2u8
+    if Hal.raw_load_u64(last_ptr) != 0u64 {
+        old_irql = Hal.read_cr8().to_u8()
+        Hal.write_cr8(2u64)
+        if Hal.raw_load_u32(base + NT_RVA_B23_KI_IRQL_TRACE_FLAG) != 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B23_KI_IRQL_RAISE_TRACE, old_irql.to_u64(), 2u64)
+        }
+    }
+    if !wake_all {
+        let ab_slot = Hal.raw_load_u64(prev_wait + 0x38u64)
+        if ab_slot != 0u64 {
+            let _ = Hal.raw_load_u64(ab_slot)
+            let idx = (Hal.raw_load_u8(ab_slot + 8u64) & 0x3Fu8).to_u64()
+            let thread = Hal.raw_load_u64(ab_slot - idx * AB_ENTRY_SIZE_B22 - 0x10u64)
+            let _ = Hal.call_va3(base + NT_RVA_B23_AB_WAKE_APPLY_SLOT, thread, ab_slot, 0u64)
+        }
+    }
+    while prev_wait != 0u64 {
+        let nxt = Hal.raw_load_u64(prev_wait + 0x28u64)
+        if Hal.atomic_btr_u32(prev_wait + 0x34u64, 1u32) == 0u8 {
+            let _ = Hal.call_va3(base + NT_RVA_B23_EX_PUSH_LOCK_SIGNAL, prev_wait, 0u64, 0u64)
+        }
+        prev_wait = nxt
+    }
+    if old_irql != 2u8 {
+        if Hal.raw_load_u32(base + NT_RVA_B23_KI_IRQL_TRACE_FLAG) != 0u32 {
+            let cur_irql = Hal.read_cr8()
+            let _ = Hal.call_va2(base + NT_RVA_B23_KI_IRQL_DROP_TRACE, cur_irql, old_irql.to_u64())
+        }
+        Hal.write_cr8((old_irql & 0xFu8).to_u64())
+    }
+}
+
+@export("nb_fast_ExAcquireSpinLockExclusive")
+@overflow(wrap)
+pub fn nb_fast_ex_acquire_spin_lock_exclusive(lock: u64) -> u8 needs { Hal } {
+    let base = Hal.image_base()
+    let old_irql = Hal.read_cr8().to_u8()
+    Hal.write_cr8(2u64)
+    if Hal.raw_load_u32(base + NT_RVA_B23_KI_IRQL_TRACE_FLAG) != 0u32 {
+        let _ = Hal.call_va2(base + NT_RVA_B23_KI_IRQL_RAISE_TRACE, old_irql.to_u64(), 2u64)
+    }
+    ex_spin_acquire_core_b23(base, lock, old_irql.to_u64())
+    old_irql
+}
+
+@export("nb_fast_sub_140300ed0")
+@overflow(wrap)
+pub fn nb_fast_sub_140300ed0(lock: u64, old_irql: u8) needs { Hal } {
+    let base = Hal.image_base()
+    if (Hal.raw_load_u8(base + NT_RVA_B22_EX_LOCK_DBG_FLAGS) & 1u8) != 0u8 &&
+       Hal.raw_load_u32(base + NT_RVA_B22_EX_LOCK_BYPASS) == 0u32 {
+        let _ = Hal.call_va2(base + NT_RVA_B23_EX_SPIN_REL_DBG, lock, Hal.retaddr())
+    } else {
+        Hal.raw_store_u32(lock, 0u32)
+    }
+    if old_irql != 0x11u8 {
+        if Hal.raw_load_u32(base + NT_RVA_B23_KI_IRQL_TRACE_FLAG) != 0u32 {
+            let cur_irql = Hal.read_cr8()
+            let _ = Hal.call_va2(base + NT_RVA_B23_KI_IRQL_DROP_TRACE, cur_irql, old_irql.to_u64())
+        }
+        Hal.write_cr8((old_irql & 0xFu8).to_u64())
+    }
+}
+
+@export("nb_fast_KeReleaseSpinLock")
+@overflow(wrap)
+pub fn nb_fast_ke_release_spin_lock(lock: u64, new_irql: u8) needs { Hal } {
+    let base = Hal.image_base()
+    if (Hal.raw_load_u8(base + NT_RVA_B22_EX_LOCK_DBG_FLAGS) & 1u8) != 0u8 &&
+       Hal.raw_load_u32(base + NT_RVA_B22_EX_LOCK_BYPASS) == 0u32 {
+        let _ = Hal.call_va3(base + NT_RVA_B23_KE_SPIN_REL_DBG, lock, new_irql.to_u64(), Hal.retaddr())
+    } else {
+        let _ = Hal.atomic_xchg_u64(lock, 0u64)
+    }
+    if Hal.raw_load_u32(base + NT_RVA_B23_KI_IRQL_TRACE_FLAG) != 0u32 {
+        let cur_irql = Hal.read_cr8()
+        let _ = Hal.call_va2(base + NT_RVA_B23_KI_IRQL_DROP_TRACE, cur_irql, new_irql.to_u64())
+    }
+    Hal.write_cr8((new_irql & 0xFu8).to_u64())
+}
+
+@export("nb_fast_sub_140434600")
+@overflow(wrap)
+pub fn nb_fast_sub_140434600(reg: u64, keyword: u64) -> u8 needs { Hal } {
+    if keyword == 0u64 {
+        return 1u8
+    }
+    let any = Hal.raw_load_u64(reg + 0x10u64)
+    let all = Hal.raw_load_u64(reg + 0x18u64)
+    if etw_keyword_match(keyword, any, all) { 1u8 } else { 0u8 }
+}
+
+@overflow(wrap)
+fn etw_check_reg_b23(reg: u64, ev_level: u8, ev_kw: u64) -> bool needs { Hal } {
+    let en = Hal.raw_load_u32(reg + 0x60u64)
+    if en == 0u32 {
+        return false
+    }
+    let rlvl = Hal.raw_load_u8(reg + 0x64u64)
+    let rflags = Hal.raw_load_u32(reg + 0x68u64)
+    let any = Hal.raw_load_u64(reg + 0x70u64)
+    let all = Hal.raw_load_u64(reg + 0x78u64)
+    etw_reg_level_keyword_match(en, rlvl, rflags, any, all, ev_level, ev_kw)
+}
+
+@export("nb_fast_EtwEventEnabled")
+@overflow(wrap)
+pub fn nb_fast_etw_event_enabled(provider: u64, event_desc: u64) -> u8 needs { Hal } {
+    if provider == 0u64 {
+        return 0u8
+    }
+    let ev_level = Hal.raw_load_u8(event_desc + 4u64)
+    let ev_kw = Hal.raw_load_u64(event_desc + 8u64)
+    let reg0 = Hal.raw_load_u64(provider + 0x20u64)
+    if etw_check_reg_b23(reg0, ev_level, ev_kw) {
+        return 1u8
+    }
+    if Hal.raw_load_u16(provider + 0x66u64) != 0u16 {
+        let reg1 = Hal.raw_load_u64(provider + 0x28u64)
+        if etw_check_reg_b23(reg1, ev_level, ev_kw) {
+            return 1u8
+        }
+    }
+    0u8
+}
