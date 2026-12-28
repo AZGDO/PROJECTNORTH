@@ -468,3 +468,17 @@ test "batch32 vs_commit_succeeded_b32 keeps full 32-bit eax" {
     assert vs_commit_succeeded_b32(0x200u64)
     assert vs_commit_succeeded_b32(0x8000_0000u64)
 }
+
+test "batch42 vs_alloc_units, decode_usable, trailer_word, and walk_can_retry" {
+    assert vs_alloc_units_b42(0x10u32, 0x10u32, 0u8) == 2u32
+    assert vs_alloc_units_b42(0x0Cu32, 0x10u32, 1u8) == 4u32
+    // QUIRK-HP-VS-0003: (hdr as u32) >> 16
+    assert vs_decode_usable_bytes_b42(0x1234u16, 0xFFFF_8000_1230_0000u64, 0x0002u16) == ((0x0006u32 << 4u32) - 0x10u32)
+    assert vs_trailer_word_b42(0x2005u16, 1u32) == 0xA005u16
+    assert vs_trailer_word_b42(0xE123u16, 0x14u32) == 0xE014u16
+    assert walk_can_retry_b42(0xC000_0017u32, 0x02u32, 1u8, 0x0Fi8, 0u32)
+    assert !walk_can_retry_b42(0xC000_0017u32, 0x02u32, 2u8, 0x0Fi8, 0u32)
+    assert !walk_can_retry_b42(0xC000_0017u32, 0x02u32, 1u8, 0x10i8, 0u32)
+    assert !walk_can_retry_b42(0xC000_0017u32, 0x02u32, 1u8, 0x0Fi8, 0x400u32)
+    assert !walk_can_retry_b42(0xC000_009Au32, 0x02u32, 1u8, 0x0Fi8, 0u32)
+}
