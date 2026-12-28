@@ -1,0 +1,381 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-40: top `v64` `0x7f(8)` compiled-frame hotspots
+// (see analysis/specs/NT-MM-FRAME-FAST-0003.md §1, §3 & §8):
+//   - pfn_database_b40() -> u64 (`*(u64*)(nt_base + 0x2008a1)`, zero-bias DVRT slot at +0x161)
+//   - sub_140241ddc (0x241ddc — 1,217 B, 0 DVRT, 6 args! MUST be in _NB_FAST_ARGC_GT4, 344 B frame saved)
+//   - sub_14022f800 (0x22f800 — 1,337 B, dynamic PTE_BASE/PTE_TOP, 536 B largest frame in s4_b04)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B40_PFN_DB_SLOT: u64 = 0x0020_08A1u64
+
+pub const NT_RVA_B40_SEGH_TRACK_FREE: u64 = 0x004F_9A34u64
+pub const NT_RVA_B40_SEGH_TRACK_ALLOC: u64 = 0x004F_9AB4u64
+
+pub const NT_RVA_B40_ZERO_PTE: u64 = 0x0001_0410u64
+pub const NT_RVA_B40_PTE_CLR_MASK: u64 = 0x00E2_DCC0u64
+pub const NT_RVA_B40_ALLOC_BATCH: u64 = 0x002F_B8A0u64
+pub const NT_RVA_B40_CHECK_PTE_TAG: u64 = 0x0023_6EB4u64
+pub const NT_RVA_B40_BATCH_ADD_VA: u64 = 0x002A_A390u64
+pub const NT_RVA_B40_QSORT: u64 = 0x0050_04C0u64
+pub const NT_RVA_B40_U64_CMP: u64 = 0x0069_2B60u64
+pub const NT_RVA_B40_BATCH_DEDUP: u64 = 0x0040_46B4u64
+pub const NT_RVA_B40_BATCH_FLUSH: u64 = 0x0022_E090u64
+pub const NT_RVA_B40_BATCH_FREE: u64 = 0x0022_FD40u64
+pub const NT_RVA_B40_BUGCHECK_EX: u64 = 0x004F_D130u64
+
+@overflow(wrap)
+pub fn pfn_database_b40() -> u64 needs { Hal } {
+    Hal.raw_load_u64(Hal.image_base() + NT_RVA_B40_PFN_DB_SLOT)
+}
+
+@overflow(wrap)
+pub fn pte_top_b40(pb: u64) -> u64 {
+    pb | 0x0000_007F_FFFF_FFFFu64
+}
+
+@overflow(wrap)
+pub fn segh_inv_sub_u16_b40(old_val: u16, delta: u16) -> u16 {
+    ((old_val ^ 0xFFFFu16) + delta) ^ 0xFFFFu16
+}
+
+@overflow(wrap)
+pub fn segh_242cb4_flags_b40(run_delta: i32, in_flags: u32) -> u32 {
+    if run_delta <= 0i32 {
+        0x4000u32
+    } else if (in_flags & 2u32) != 0u32 {
+        0x4000_1000u32
+    } else {
+        0x1000u32
+    }
+}
+
+@overflow(wrap)
+pub fn tlbb_slot_pack_b40(va: u64, pages_m1: u64) -> u64 {
+    (va & 0xFFFF_FFFF_FFFF_F000u64) | (pages_m1 & 0x3FFu64)
+}
+
+// 6 arguments -> MUST be listed in `_NB_FAST_ARGC_GT4` in `scripts/flex_pe_link.py`.
+@export("nb_fast_sub_140241ddc")
+@overflow(wrap)
+pub fn nb_fast_sub_140241ddc(
+    seg_ctx: u64,
+    seg_desc: u64,
+    start_unit_in: u32,
+    delta_units_u32: u32,
+    flags: u32,
+    out_delta_pages: u64,
+) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let shift = Hal.raw_load_u8(seg_ctx + 0x09u64).to_u32()
+    let cap: u32 = 1u32 << (shift & 31u32)
+    let unit_mask: u32 = cap - 1u32
+    let gran_mask: u32 = if (Hal.raw_load_u8(seg_ctx + 0x0Du64) & 7u8) < 1u8 {
+        0x7FFFu32
+    } else {
+        0x01FFu32
+    }
+    let aligned_base = seg_desc & Hal.raw_load_u64(seg_ctx + 0x00u64)
+    let base_page_off: u32 = (((seg_desc - aligned_base).to_i64() >> 5i64).to_u64() << (shift & 63u32).to_u64()).to_u32()
+    let delta_units = delta_units_u32.to_i32()
+    let is_commit = delta_units > 0i32
+    let start_unit = start_unit_in
+    let end_unit: u32 = if is_commit {
+        start_unit + delta_units_u32
+    } else {
+        start_unit - delta_units_u32
+    }
+    let acc_delta: i32 = 0i32
+    let arg7 = (flags >> 22u32) & 2u32
+
+    while start_unit < end_unit {
+        let rem_gran = gran_mask - ((start_unit + base_page_off) & gran_mask) + 1u32
+        let rem_total = end_unit - start_unit
+        let pass_units = if rem_gran < rem_total { rem_gran } else { rem_total }
+
+        let first_entry = seg_desc + (((start_unit >> (shift & 31u32)).to_u64()) << 5u64)
+        let first_unit_base = (start_unit >> (shift & 31u32)) << (shift & 31u32)
+        let head_off = start_unit & unit_mask
+        let last_rel = (head_off - 1u32) + pass_units
+        let last_entry = first_entry + (((last_rel >> (shift & 31u32)).to_u64()) << 5u64)
+        let tail_end = (last_rel & unit_mask) + 1u32
+
+        let run_start: u32 = 0xFFFF_FFFFu32
+        let run_end: u32 = 0u32
+        let run_delta: i32 = 0i32
+
+        let entry = first_entry
+        let unit_base = first_unit_base
+        while entry <= last_entry {
+            let cur_cnt = Hal.raw_load_u8(entry + 0x19u64).to_u32()
+            let is_head = entry == first_entry && head_off != 0u32
+            let is_tail = entry == last_entry
+            if is_head {
+                let target = if is_tail { tail_end } else { cap }
+                if is_commit {
+                    if cur_cnt < target {
+                        run_start = unit_base + cur_cnt
+                        run_end = unit_base + target
+                        run_delta = (target - cur_cnt).to_i32()
+                    }
+                } else if cur_cnt > head_off {
+                    run_start = unit_base + head_off
+                    run_end = unit_base + cur_cnt
+                    run_delta = head_off.to_i32() - cur_cnt.to_i32()
+                    Hal.raw_store_u8(entry + 0x19u64, head_off.to_u8())
+                }
+            } else if !is_tail {
+                if is_commit {
+                    if cur_cnt < cap {
+                        if run_start == 0xFFFF_FFFFu32 { run_start = unit_base + cur_cnt }
+                        run_end = unit_base + cap
+                        run_delta = run_delta + (cap - cur_cnt).to_i32()
+                    }
+                } else if cur_cnt != 0u32 {
+                    if run_start == 0xFFFF_FFFFu32 { run_start = unit_base }
+                    run_end = unit_base + cur_cnt
+                    run_delta = run_delta - cur_cnt.to_i32()
+                    Hal.raw_store_u8(entry + 0x19u64, 0u8)
+                }
+            } else if is_commit {
+                if cur_cnt < tail_end {
+                    if run_start == 0xFFFF_FFFFu32 { run_start = unit_base + cur_cnt }
+                    run_end = unit_base + tail_end
+                    run_delta = run_delta + (tail_end - cur_cnt).to_i32()
+                }
+            } else if cur_cnt != 0u32 {
+                if run_start == 0xFFFF_FFFFu32 { run_start = unit_base }
+                run_end = unit_base + cur_cnt
+                run_delta = run_delta - cur_cnt.to_i32()
+                Hal.raw_store_u8(entry + 0x19u64, 0u8)
+            }
+            entry = entry + 32u64
+            unit_base = unit_base + cap
+        }
+
+        if run_delta == 0i32 {
+            start_unit = start_unit + pass_units
+            continue
+        }
+
+        let page_off = base_page_off + run_start
+        let span_len = run_end - run_start
+        let call_flags = segh_242cb4_flags_b40(run_delta, flags)
+        let st = nb_fast_sub_140242cb4(
+            seg_ctx,
+            aligned_base,
+            page_off,
+            span_len,
+            run_delta.to_u32(),
+            call_flags,
+            arg7,
+        )
+        if st >= 0x8000_0000u32 {
+            return st
+        }
+
+        if run_delta > 0i32 {
+            let p2_first = seg_desc + (((run_start >> (shift & 31u32)).to_u64()) << 5u64)
+            let p2_last_u = run_end - 1u32
+            let p2_last = seg_desc + (((p2_last_u >> (shift & 31u32)).to_u64()) << 5u64)
+            let p2_head_off = run_start & unit_mask
+            let p2_tail_end = (p2_last_u & unit_mask) + 1u32
+            let p2_entry = p2_first
+            let p2_base = (run_start >> (shift & 31u32)) << (shift & 31u32)
+            let new_start: u32 = 0xFFFF_FFFFu32
+            let new_end: u32 = 0u32
+            let added: u32 = 0u32
+            while p2_entry <= p2_last {
+                let p2_cur = Hal.raw_load_u8(p2_entry + 0x19u64).to_u32()
+                let is_t = p2_entry == p2_last
+                let tgt = if is_t { p2_tail_end } else { cap }
+                if p2_cur < tgt {
+                    if new_start == 0xFFFF_FFFFu32 { new_start = p2_base + p2_cur }
+                    new_end = p2_base + tgt
+                    added = added + (tgt - p2_cur)
+                    Hal.raw_store_u8(p2_entry + 0x19u64, tgt.to_u8())
+                }
+                p2_entry = p2_entry + 32u64
+                p2_base = p2_base + cap
+            }
+            if added != 0u32 {
+                span_len = new_end - new_start
+            }
+        }
+
+        let off_i = Hal.raw_load_u16(seg_ctx + 0x16u64).to_i16().to_i64()
+        let _ = Hal.atomic_xadd_u64(seg_ctx + off_i.to_u64() + 8u64, run_delta.to_i64().to_u64())
+        let old_hdr = Hal.raw_load_u16(seg_desc + 0x1Cu64)
+        Hal.raw_store_u16(seg_desc + 0x1Cu64, segh_inv_sub_u16_b40(old_hdr, run_delta.to_u16()))
+
+        let mgr = Hal.raw_load_u64(seg_ctx + 0x38u64)
+        if Hal.raw_load_u8(mgr + 0x14u64).to_i8() < 0i8 {
+            let va = aligned_base + (page_off.to_u64() << 12u64)
+            let bytes = span_len.to_u64() << 12u64
+            if run_delta > 0i32 {
+                let _ = Hal.call_va4(base + NT_RVA_B40_SEGH_TRACK_ALLOC, seg_ctx, va, bytes, 0x0Au64)
+            } else {
+                let _ = Hal.call_va3(base + NT_RVA_B40_SEGH_TRACK_FREE, seg_ctx, va, bytes)
+            }
+        }
+
+        acc_delta = acc_delta + run_delta
+        start_unit = start_unit + pass_units
+    }
+
+    if out_delta_pages != 0u64 {
+        Hal.raw_store_u32(out_delta_pages, acc_delta.to_u32())
+    }
+    0u32
+}
+
+@overflow(wrap)
+fn tlbb_append_va_b40(base: u64, batch: u64, va: u64, skip_invalid: u32) needs { Hal } {
+    let cnt = Hal.raw_load_u32(batch + 0x1Cu64)
+    let flags = Hal.raw_load_u32(batch + 0x10u64)
+    if cnt != 0u32 && (flags & 2u32) == 0u32 {
+        let last_off = batch + 0x28u64 + ((cnt - 1u32).to_u64() * 8u64)
+        let last = Hal.raw_load_u64(last_off)
+        if (last & 0xC00u64) == 0u64 {
+            let last_base = last & 0xFFFF_FFFF_FFFF_F000u64
+            let last_cnt = last & 0x3FFu64
+            let next_cnt = last_cnt + 1u64
+            if next_cnt <= 0x3FFu64 {
+                if (last_base + (next_cnt << 12u64)) == va {
+                    Hal.raw_store_u64(last_off, last_base | next_cnt)
+                    Hal.raw_store_u64(batch + 0x20u64, Hal.raw_load_u64(batch + 0x20u64) + 1u64)
+                    return
+                }
+                if (va + 0x1000u64) == last_base {
+                    Hal.raw_store_u64(last_off, (va & 0xFFFF_FFFF_FFFF_F000u64) | next_cnt)
+                    Hal.raw_store_u64(batch + 0x20u64, Hal.raw_load_u64(batch + 0x20u64) + 1u64)
+                    return
+                }
+            }
+        }
+    }
+
+    let cap = Hal.raw_load_u32(batch + 0x0Cu64)
+    if cnt == cap {
+        if skip_invalid != 0u32 {
+            Hal.raw_store_u8(batch + 0x19u64, 1u8)
+            return
+        }
+        if Hal.raw_load_u8(batch + 0x19u64) == 0u8 {
+            let _ = Hal.call_va4(
+                base + NT_RVA_B40_QSORT,
+                batch + 0x28u64,
+                cnt.to_u64(),
+                8u64,
+                base + NT_RVA_B40_U64_CMP,
+            )
+            let _ = Hal.call_va1(base + NT_RVA_B40_BATCH_DEDUP, batch)
+            cnt = Hal.raw_load_u32(batch + 0x1Cu64)
+            cap = Hal.raw_load_u32(batch + 0x0Cu64)
+            if cnt == cap {
+                Hal.raw_store_u8(batch + 0x19u64, 1u8)
+                return
+            }
+        } else {
+            return
+        }
+    }
+
+    Hal.raw_store_u64(batch + 0x28u64 + (cnt.to_u64() * 8u64), tlbb_slot_pack_b40(va, 0u64))
+    Hal.raw_store_u32(batch + 0x1Cu64, cnt + 1u32)
+    Hal.raw_store_u64(batch + 0x20u64, Hal.raw_load_u64(batch + 0x20u64) + 1u64)
+}
+
+@export("nb_fast_sub_14022f800")
+@overflow(wrap)
+pub fn nb_fast_sub_14022f800(
+    proc: u64,
+    pte_ptr_in: u64,
+    pte_count: u64,
+    skip_invalid: u32,
+) needs { Hal } {
+    let base = Hal.image_base()
+    let pb = pte_base_b38()
+    let ptop = pte_top_b40(pb)
+    let stack_batch: [u64; 25] = [0u64; 25]
+    let stack_p = Hal.buf_ptr(mut stack_batch)
+
+    let batch: u64 = if skip_invalid != 0u32 {
+        Hal.call_va0(base + NT_RVA_B40_ALLOC_BATCH)
+    } else {
+        Hal.raw_store_u32(stack_p + 0x0Cu64, 0x14u32)
+        Hal.raw_store_u32(stack_p + 0x10u64, 0x08u32)
+        stack_p
+    }
+
+    let proc_hdr = Hal.raw_load_u32(proc + 0xB8u64)
+    let mode_zero = (proc_hdr & 0xFu32) == 0u32
+    let cur_thread = Hal.gs_load_u64(0x188u64)
+    let cur_proc = Hal.raw_load_u64(cur_thread + 0xB8u64) + 0x400u64
+    let is_self_zero = mode_zero && (proc == cur_proc)
+
+    Hal.raw_store_u64(batch + 0x00u64, proc)
+    Hal.raw_store_u32(batch + 0x08u64, if is_self_zero { 1u32 } else { 0u32 })
+    let fl = Hal.raw_load_u32(batch + 0x10u64) & 0xFFFF_FFDBu32
+    if mode_zero && !is_self_zero {
+        fl = fl | 0x09u32
+    }
+    Hal.raw_store_u32(batch + 0x10u64, fl)
+    Hal.raw_store_u32(batch + 0x14u64, 1u32)
+    Hal.raw_store_u8(batch + 0x18u64, ((proc_hdr >> 11u32) & 1u32).to_u8())
+
+    let zero_pte = Hal.raw_load_u64(base + NT_RVA_B40_ZERO_PTE)
+    let clr_mask = Hal.raw_load_u64(base + NT_RVA_B40_PTE_CLR_MASK)
+    let prev_tag: u32 = 0u32
+    let run_active = false
+    let pte_ptr = pte_ptr_in
+    let i: u64 = 0u64
+
+    while i < pte_count {
+        let pte = Hal.raw_load_u64(pte_ptr)
+        if (pte & 0x0C01u64) == 0u64 && (pte & 0x03E0u64) == 0u64 {
+            let eff_pte = pte
+            if clr_mask != 0u64 {
+                if (eff_pte & 0x10u64) != 0u64 {
+                    eff_pte = eff_pte & 0xFFFF_FFFF_FFFF_FFEFu64
+                } else {
+                    eff_pte = eff_pte & (clr_mask ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+                }
+            }
+            Hal.raw_store_u64(pte_ptr, zero_pte)
+
+            let tag = (eff_pte >> 32u64).to_u32()
+            if tag == 0u32 {
+                run_active = false
+                prev_tag = 0u32
+            } else {
+                let va = rel_page_va_from_pte_b39(pte_ptr, pb)
+                if !is_self_zero && va >= pb && va <= ptop {
+                    Hal.raw_store_u32(batch + 0x10u64, Hal.raw_load_u32(batch + 0x10u64) | 0x04u32)
+                }
+                if tag != prev_tag {
+                    let ok = (Hal.call_va1(base + NT_RVA_B40_CHECK_PTE_TAG, tag.to_u64()) & 0xFFu64) != 0u64
+                    if ok {
+                        let _ = Hal.call_va4(base + NT_RVA_B40_BATCH_ADD_VA, batch, va, 1u64, 0u64)
+                        run_active = true
+                    } else {
+                        run_active = false
+                    }
+                    prev_tag = tag
+                } else if run_active {
+                    tlbb_append_va_b40(base, batch, va, skip_invalid)
+                }
+            }
+        } else if skip_invalid == 0u32 {
+            let _ = Hal.call_va5(base + NT_RVA_B40_BUGCHECK_EX, 0x1Au64, 0x5100u64, pte_ptr, pte_count - i, pte)
+            break
+        }
+        pte_ptr = pte_ptr + 8u64
+        i = i + 1u64
+    }
+
+    let _ = Hal.call_va1(base + NT_RVA_B40_BATCH_FLUSH, batch)
+    if batch != stack_p {
+        let _ = Hal.call_va1(base + NT_RVA_B40_BATCH_FREE, batch)
+    }
+}

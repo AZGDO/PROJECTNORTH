@@ -436,3 +436,26 @@ test "batch39 rel_page_va, backing tier/ctx flags, and shadow_end_ptr helpers" {
     assert back_ctx_flags_b39(4u32, 0x2000_0000u32, 0x40u32) == (0x20u16 | 0x04u16)
     assert shadow_end_ptr_b39(0x1000u64, 0xFFFF_8000_0000_0000u64, 0x1000u64) == 0x1000u64 + 0x1FFu64
 }
+
+test "batch40 pte_top, segdesc inv_sub, 242cb4 flags, and tlbb slot helpers" {
+    assert pte_top_b40(0xFFFF_F680_0000_0000u64) == 0xFFFF_F6FF_FFFF_FFFFu64
+    assert segh_inv_sub_u16_b40(10u16, 3u16) == 7u16
+    assert segh_inv_sub_u16_b40(10u16, 0xFFFDu16) == 13u16
+    assert segh_242cb4_flags_b40(0i32, 0x02u32) == 0x4000u32
+    assert segh_242cb4_flags_b40(-5i32, 0x02u32) == 0x4000u32
+    assert segh_242cb4_flags_b40(1i32, 0x02u32) == 0x4000_1000u32
+    assert segh_242cb4_flags_b40(1i32, 0x00u32) == 0x1000u32
+    assert tlbb_slot_pack_b40(0xFFFF_8000_1234_5000u64, 3u64) == 0xFFFF_8000_1234_5003u64
+}
+
+test "batch41 popcnt, pfn_index, and ipi_req_type helpers" {
+    assert popcnt_u64_b41(0u64) == 0u32
+    assert popcnt_u64_b41(0xFFFF_FFFF_FFFF_FFFFu64) == 64u32
+    assert popcnt_u64_b41(0x8000_0000_0001_0005u64) == 4u32
+    let pfn_db = 0xFFFF_DE00_0000_0000u64
+    assert pfn_index_from_ptr_b41(pfn_db + 0x30u64 * 0x12345u64, pfn_db) == 0x12345u64
+    assert pfn_index_from_ptr_b41(pfn_db + 0x30u64, pfn_db) == 1u64
+    assert ipi_req_type_b41(0u32) == 2u32
+    assert ipi_req_type_b41(1u32) == 4u32
+    assert ipi_req_type_b41(2u32) == 3u32
+}
