@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v83_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v85_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -1283,37 +1283,41 @@ def _fear_inline_body(
             f"}}"
         )
     if kind == "fear_sys_rdcr" and ret_ty == "i64":
-        def _rdcr_arm(cr: int, n_pad: int) -> str:
-            # Distinct dummy `i` operand arity avoids LLVM 19 gvn-sink merging sibling mov %crN asms.
+        def _rdcr_arm(reg_nm: str, lbl: str, n_pad: int) -> str:
+            # Distinct dummy `i` operand arity avoids LLVM 19 gvn-sink merging sibling mov %crN/%drN asms.
             pad_c = ",i" * n_pad
             pad_a = "".join(", i32 0" for _ in range(n_pad))
             return (
-                f"cr{cr}:\n"
-                f'  %v{cr} = call i64 asm sideeffect "mov %cr{cr}, $0", "=r{pad_c},~{{memory}}"({pad_a.lstrip(", ")})\n'
-                f"  ret i64 %v{cr}\n"
+                f"{lbl}:\n"
+                f'  %v_{lbl} = call i64 asm sideeffect "mov %{reg_nm}, $0", "=r{pad_c},~{{memory}}"({pad_a.lstrip(", ")})\n'
+                f"  ret i64 %v_{lbl}\n"
             )
         return (
             f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %idx) alwaysinline nounwind {{\n"
-            f"  switch i64 %idx, label %def [ i64 0, label %cr0 i64 2, label %cr2 i64 3, label %cr3 i64 4, label %cr4 i64 8, label %cr8 ]\n"
-            f"{_rdcr_arm(0, 0)}{_rdcr_arm(2, 1)}{_rdcr_arm(3, 2)}{_rdcr_arm(4, 3)}{_rdcr_arm(8, 4)}"
+            f"  switch i64 %idx, label %def [ i64 0, label %cr0 i64 2, label %cr2 i64 3, label %cr3 i64 4, label %cr4 i64 8, label %cr8 "
+            f"i64 16, label %dr0 i64 17, label %dr1 i64 18, label %dr2 i64 19, label %dr3 i64 22, label %dr6 i64 23, label %dr7 ]\n"
+            f"{_rdcr_arm('cr0', 'cr0', 0)}{_rdcr_arm('cr2', 'cr2', 1)}{_rdcr_arm('cr3', 'cr3', 2)}{_rdcr_arm('cr4', 'cr4', 3)}{_rdcr_arm('cr8', 'cr8', 4)}"
+            f"{_rdcr_arm('dr0', 'dr0', 5)}{_rdcr_arm('dr1', 'dr1', 6)}{_rdcr_arm('dr2', 'dr2', 7)}{_rdcr_arm('dr3', 'dr3', 8)}{_rdcr_arm('dr6', 'dr6', 9)}{_rdcr_arm('dr7', 'dr7', 10)}"
             f"def:\n  ret i64 0\n"
             f"}}"
         )
     if kind == "fear_sys_wrcr" and ret_ty == "i8":
-        def _wrcr_arm(cr: int, n_pad: int, mask15: bool = False) -> str:
+        def _wrcr_arm(reg_nm: str, lbl: str, n_pad: int, mask15: bool = False) -> str:
             pad_c = ",i" * n_pad
             pad_a = "".join(", i32 0" for _ in range(n_pad))
-            val_s = f"%m{cr}" if mask15 else "%val"
-            pre = f"  %m{cr} = and i64 %val, 15\n" if mask15 else ""
+            val_s = f"%m_{lbl}" if mask15 else "%val"
+            pre = f"  %m_{lbl} = and i64 %val, 15\n" if mask15 else ""
             return (
-                f"cr{cr}:\n{pre}"
-                f'  call void asm sideeffect "mov $0, %cr{cr}", "r{pad_c},~{{memory}}"(i64 {val_s}{pad_a})\n'
+                f"{lbl}:\n{pre}"
+                f'  call void asm sideeffect "mov $0, %{reg_nm}", "r{pad_c},~{{memory}}"(i64 {val_s}{pad_a})\n'
                 f"  ret i8 0\n"
             )
         return (
             f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %idx, i64 %val) alwaysinline nounwind {{\n"
-            f"  switch i64 %idx, label %def [ i64 0, label %cr0 i64 3, label %cr3 i64 4, label %cr4 i64 8, label %cr8 ]\n"
-            f"{_wrcr_arm(0, 0)}{_wrcr_arm(3, 1)}{_wrcr_arm(4, 2)}{_wrcr_arm(8, 3, mask15=True)}"
+            f"  switch i64 %idx, label %def [ i64 0, label %cr0 i64 2, label %cr2 i64 3, label %cr3 i64 4, label %cr4 i64 8, label %cr8 "
+            f"i64 16, label %dr0 i64 17, label %dr1 i64 18, label %dr2 i64 19, label %dr3 i64 22, label %dr6 i64 23, label %dr7 ]\n"
+            f"{_wrcr_arm('cr0', 'cr0', 0)}{_wrcr_arm('cr2', 'cr2', 1)}{_wrcr_arm('cr3', 'cr3', 2)}{_wrcr_arm('cr4', 'cr4', 3)}{_wrcr_arm('cr8', 'cr8', 4, mask15=True)}"
+            f"{_wrcr_arm('dr0', 'dr0', 5)}{_wrcr_arm('dr1', 'dr1', 6)}{_wrcr_arm('dr2', 'dr2', 7)}{_wrcr_arm('dr3', 'dr3', 8)}{_wrcr_arm('dr6', 'dr6', 9)}{_wrcr_arm('dr7', 'dr7', 10)}"
             f"def:\n  ret i8 0\n"
             f"}}"
         )
@@ -9329,7 +9333,7 @@ _SEH_BR_LBL_RE = re.compile(r'\blabel\s+%("[^"]+"|[\w.$-]+)')
 
 
 def _has_seh_enter(text: str) -> bool:
-    return "fear_seh_enter$" in text or "fear_seh_enter_pm$" in text
+    return "fear_seh_enter$" in text or "fear_seh_enter_pm$" in text or "fear_seh_enter_fsrtl$" in text
 
 
 def _is_eh_asynch_safe_fn(body: str, *, max_spans: int = 10000) -> bool:
@@ -9591,6 +9595,7 @@ def _lower_seh_except1_ir(
     n_scopes = 0
     n_ea_scopes = 0
     used_pm_flt = False
+    used_fsrtl_flt = False
     fn_re = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
 
     def _is_faulting_call(sym_raw: str) -> bool:
@@ -9601,7 +9606,7 @@ def _lower_seh_except1_ir(
         return True
 
     def _proc_fn(m: re.Match[str]) -> str:
-        nonlocal n_scopes, n_ea_scopes, used_pm_flt
+        nonlocal n_scopes, n_ea_scopes, used_pm_flt, used_fsrtl_flt
         hdr, body, end_b = m.group(1), m.group(2), m.group(3)
         if not _has_seh_enter(body):
             return m.group(0)
@@ -9629,6 +9634,7 @@ def _lower_seh_except1_ir(
         s_calls: list[int] = []
         s_mem = False
         s_pm = False
+        s_fsrtl = False
         for idx, ln in enumerate(lines):
             if _has_seh_enter(ln):
                 in_s = True
@@ -9636,13 +9642,15 @@ def _lower_seh_except1_ir(
                 s_calls = []
                 s_mem = False
                 s_pm = "fear_seh_enter_pm$" in ln
+                s_fsrtl = "fear_seh_enter_fsrtl$" in ln
             elif "fear_seh_leave$" in ln and in_s:
-                spans.append((s_beg, idx, s_calls, s_mem, s_pm))
+                spans.append((s_beg, idx, s_calls, s_mem, s_pm, s_fsrtl))
                 in_s = False
                 s_beg = -1
                 s_calls = []
                 s_mem = False
                 s_pm = False
+                s_fsrtl = False
             elif in_s:
                 if fn_ea and ("load volatile " in ln or "store volatile " in ln or "atomicrmw " in ln or "cmpxchg " in ln):
                     s_mem = True
@@ -9656,16 +9664,18 @@ def _lower_seh_except1_ir(
         scope_enter_idx: dict[int, int] = {}
         scope_has_calls: dict[int, bool] = {}
         scope_is_pm: dict[int, bool] = {}
+        scope_is_fsrtl: dict[int, bool] = {}
         spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
         spill_loads: dict[int, tuple[str, str, str]] = {}  # lidx -> (lhs, ty, alloca_name)
         extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
         extra_inits: list[str] = ["  store i64 0, ptr %__seh_hit, align 8", "  store i64 0, ptr %__seh_ec, align 8"]
         active_sids: list[int] = []
         call_seq = 0
-        for sid, (bi, li, cidxs, has_mem, is_pm) in enumerate(spans):
+        for sid, (bi, li, cidxs, has_mem, is_pm, is_fsrtl) in enumerate(spans):
             scope_enter_idx[bi] = sid
             scope_leave_idx[li] = sid
             scope_is_pm[sid] = is_pm
+            scope_is_fsrtl[sid] = is_fsrtl
             is_active = len(cidxs) > 0 or (fn_ea and has_mem)
             scope_has_calls[sid] = is_active
             if is_active:
@@ -9674,6 +9684,8 @@ def _lower_seh_except1_ir(
                     n_ea_scopes += 1
                 if is_pm:
                     used_pm_flt = True
+                if is_fsrtl:
+                    used_fsrtl_flt = True
                 active_sids.append(sid)
                 post_text = "\n".join(lines[li + 1 :])
                 for ci in cidxs:
@@ -9788,7 +9800,11 @@ def _lower_seh_except1_ir(
                         out_l.append(f"seh_disp_{sid}:")
                         out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind to caller")
                         out_l.append(f"seh_catch_{sid}:")
-                        flt_sym = "@__pn_seh_flt_prevmode" if scope_is_pm.get(sid) else "null"
+                        flt_sym = (
+                            "@__pn_seh_flt_prevmode"
+                            if scope_is_pm.get(sid)
+                            else ("@__pn_seh_flt_fsrtl" if scope_is_fsrtl.get(sid) else "null")
+                        )
                         out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr {flt_sym}]")
                         out_l.append(f"  %__seh_ec_{sid} = call i32 @llvm.eh.exceptioncode(token %__seh_cp_{sid})")
                         out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
@@ -9918,6 +9934,34 @@ def _lower_seh_except1_ir(
             "  %nz = icmp ne i8 %pm, 0\n"
             "  %r = zext i1 %nz to i32\n"
             "  ret i32 %r\n"
+            "}"
+        )
+    if used_fsrtl_flt and "i32 @__pn_seh_flt_fsrtl(" not in out:
+        decls.append(
+            "$__pn_seh_flt_fsrtl = comdat any\n"
+            "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_fsrtl(ptr %ep, ptr %frame) nounwind comdat {\n"
+            "entry:\n"
+            "  %er = load ptr, ptr %ep, align 8\n"
+            "  %ec = load i32, ptr %er, align 4\n"
+            "  switch i32 %ec, label %exp [\n"
+            "    i32 -2147483647, label %unexp\n"
+            "    i32 -2147483646, label %unexp\n"
+            "    i32 -2147483645, label %unexp\n"
+            "    i32 -1073741819, label %unexp\n"
+            "    i32 -1073741795, label %unexp\n"
+            "    i32 -1073741754, label %unexp\n"
+            "    i32 -1073741753, label %unexp\n"
+            "    i32 -1073741684, label %unexp\n"
+            "    i32 -1073741676, label %unexp\n"
+            "    i32 -1073741674, label %unexp\n"
+            "    i32 -1073741654, label %unexp\n"
+            "    i32 -1073740791, label %unexp\n"
+            "    i32 -1073740768, label %unexp\n"
+            "  ]\n"
+            "unexp:\n"
+            "  ret i32 0\n"
+            "exp:\n"
+            "  ret i32 1\n"
             "}"
         )
     if decls or extra_attrs:
