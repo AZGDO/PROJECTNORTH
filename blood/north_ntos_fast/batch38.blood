@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-38: dynamic `MmPteBase` helper + shared `v64` `0x7f(8)`
+// frame-eaters and `0x34f250`'s VS helper (see analysis/specs/NT-MM-HOT-FAST-0002.md):
+//   - pte_base_b38() -> u64 (`*(u64*)(nt_base + 0xfc54c8)`, sole non-code DVRT PTE_BASE slot)
+//   - sub_140254da0 (0x254da0 — 193 B, 89 callers, 0 DVRT, 104 B frame saved)
+//   - sub_140350244 (0x350244 — 302 B, 5 args! MUST be in _NB_FAST_ARGC_GT4, 2x CFG icall)
+//   - sub_1402455f0 (0x2455f0 — 691 B, 1x dynamic PTE_BASE, 200 B frame saved)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B38_MM_PTE_BASE: u64 = 0x00FC_54C8u64
+pub const NT_RVA_B38_CFG_DISPATCH: u64 = 0x006B_77F0u64
+pub const NT_RVA_B38_BUGCHECK_EX: u64 = 0x004F_D130u64
+
+pub const NT_RVA_B38_NODE_CACHE_IDX: u64 = 0x00E2_DC00u64
+pub const NT_RVA_B38_NODE_MAX_IDX: u64 = 0x00E2_DC04u64
+pub const NT_RVA_B38_NODE_TABLE_PTR: u64 = 0x00E2_DC60u64
+
+pub const NT_RVA_B38_HEAP_KEY: u64 = 0x00E2_8340u64
+pub const NT_RVA_B38_VS_LOCK: u64 = 0x0024_08F0u64
+pub const NT_RVA_B38_VS_UNLOCK: u64 = 0x0034_C040u64
+pub const NT_RVA_B38_VS_DEFAULT_COMMIT: u64 = 0x0024_1820u64
+pub const NT_RVA_B38_VS_DEFAULT_DECOMMIT: u64 = 0x0024_04C0u64
+
+pub const NT_RVA_B38_MODE1_ARR: u64 = 0x00E3_8880u64
+pub const NT_RVA_B38_ETW_GATE: u64 = 0x00FC_6B44u64
+pub const NT_RVA_B38_KIND4_CNT: u64 = 0x00E2_CB88u64
+pub const NT_RVA_B38_KIND4_LIM: u64 = 0x00E2_CB80u64
+pub const NT_RVA_B38_KIND5_CNT: u64 = 0x00E3_7690u64
+pub const NT_RVA_B38_KINDE_CNT: u64 = 0x00E2_CB90u64
+
+pub const NT_RVA_B38_LOCK_PART: u64 = 0x0046_AC10u64
+pub const NT_RVA_B38_FINALIZE_CTX: u64 = 0x0026_1790u64
+pub const NT_RVA_B38_UNLOCK_PART: u64 = 0x0024_58ACu64
+pub const NT_RVA_B38_DETACH_PEND: u64 = 0x0022_06C0u64
+pub const NT_RVA_B38_SHOULD_YIELD: u64 = 0x0028_E100u64
+pub const NT_RVA_B38_TRY_FAST_PTE: u64 = 0x0024_4C7Cu64
+pub const NT_RVA_B38_FINISH_PTE: u64 = 0x0022_FDF0u64
+pub const NT_RVA_B38_SLOW_ALLOC_PTE: u64 = 0x003E_38F4u64
+pub const NT_RVA_B38_ROLLBACK_PAGES: u64 = 0x0033_4670u64
+pub const NT_RVA_B38_ETW_NOTIFY: u64 = 0x004D_E5BCu64
+pub const NT_RVA_B38_THRESHOLD_CB: u64 = 0x0024_4020u64
+pub const NT_RVA_B38_RELEASE_SUB: u64 = 0x0024_4E0Cu64
+
+pub const STATUS_INSUFFICIENT_RESOURCES_B38: u32 = 0xC000_009Au32
+pub const PTE_OFFSET_MASK_B38: u64 = 0x0000_007F_FFFF_FFF8u64
+
+@overflow(wrap)
+pub fn pte_base_b38() -> u64 needs { Hal } {
+    Hal.raw_load_u64(Hal.image_base() + NT_RVA_B38_MM_PTE_BASE)
+}
+
+@overflow(wrap)
+pub fn pte_addr_b38(pb: u64, va: u64) -> u64 {
+    pb + ((va >> 9u64) & PTE_OFFSET_MASK_B38)
+}
+
+@overflow(wrap)
+pub fn ctz_u64_b38(v: u64) -> u32 {
+    if v == 0u64 { return 64u32 }
+    let n: u32 = 0u32
+    let x = v
+    if (x & 0xFFFF_FFFFu64) == 0u64 { n = n + 32u32; x = x >> 32u64 }
+    if (x & 0xFFFFu64) == 0u64 { n = n + 16u32; x = x >> 16u64 }
+    if (x & 0xFFu64) == 0u64 { n = n + 8u32; x = x >> 8u64 }
+    if (x & 0xFu64) == 0u64 { n = n + 4u32; x = x >> 4u64 }
+    if (x & 0x3u64) == 0u64 { n = n + 2u32; x = x >> 2u64 }
+    if (x & 0x1u64) == 0u64 { n = n + 1u32 }
+    n
+}
+
+@overflow(wrap)
+pub fn bsr_u64_b38(v: u64) -> u32 {
+    if v == 0u64 { return 0u32 }
+    let n: u32 = 0u32
+    let x = v
+    if (x >> 32u64) != 0u64 { n = n + 32u32; x = x >> 32u64 }
+    if (x >> 16u64) != 0u64 { n = n + 16u32; x = x >> 16u64 }
+    if (x >> 8u64) != 0u64 { n = n + 8u32; x = x >> 8u64 }
+    if (x >> 4u64) != 0u64 { n = n + 4u32; x = x >> 4u64 }
+    if (x >> 2u64) != 0u64 { n = n + 2u32; x = x >> 2u64 }
+    if (x >> 1u64) != 0u64 { n = n + 1u32 }
+    n
+}
+
+// Preserves x86-64 `shl rbp, cl` shift-count masking (& 63) for QUIRK-MM-VS-0004.
+@overflow(wrap)
+pub fn vs_page_span_b38(mask: u64) -> (u32, u32, u64) {
+    let first = ctz_u64_b38(mask)
+    let last = bsr_u64_b38(mask)
+    let count = (last - first) + 1u32
+    let range_mask = ((1u64 << (count & 63u32).to_u64()) - 1u64) << (first & 63u32).to_u64()
+    (first, count, range_mask)
+}
+
+@export("nb_fast_sub_140254da0")
+@overflow(wrap)
+pub fn nb_fast_sub_140254da0(pfn: u64) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let cached = Hal.raw_load_u32(base + NT_RVA_B38_NODE_CACHE_IDX)
+    let max_idx = Hal.raw_load_u32(base + NT_RVA_B38_NODE_MAX_IDX)
+    let tbl = Hal.raw_load_u64(base + NT_RVA_B38_NODE_TABLE_PTR)
+
+    if cached <= max_idx {
+        let e = tbl + (cached.to_i32().to_i64().to_u64() * 16u64)
+        let start = Hal.raw_load_u64(e)
+        if pfn >= start && (cached == max_idx || pfn < Hal.raw_load_u64(e + 16u64)) {
+            return Hal.raw_load_u32(e + 8u64)
+        }
+    }
+
+    let lo: i32 = 0i32
+    let hi: i32 = max_idx.to_i32()
+    while hi >= lo {
+        let mid: i32 = lo.wrapping_add(hi) >> 1i32
+        let e = tbl + (mid.to_i64().to_u64() * 16u64)
+        let start = Hal.raw_load_u64(e)
+        if pfn < start {
+            if mid == 0i32 {
+                let _ = Hal.call_va5(base + NT_RVA_B38_BUGCHECK_EX, 0x1Au64, 0x5180u64, pfn, e, 0u64)
+                return 0u32
+            }
+            hi = mid - 1i32
+        } else {
+            let cur_max = Hal.raw_load_u32(base + NT_RVA_B38_NODE_MAX_IDX)
+            if mid.to_u32() == cur_max || pfn < Hal.raw_load_u64(e + 16u64) {
+                Hal.raw_store_u32(base + NT_RVA_B38_NODE_CACHE_IDX, mid.to_u32())
+                return Hal.raw_load_u32(e + 8u64)
+            }
+            lo = mid + 1i32
+        }
+    }
+
+    let _ = Hal.call_va5(base + NT_RVA_B38_BUGCHECK_EX, 0x1Au64, 0x5180u64, pfn, 0u64, 0u64)
+    0u32
+}
+
+// 5 arguments -> MUST be listed in `_NB_FAST_ARGC_GT4` in `scripts/flex_pe_link.py`.
+@export("nb_fast_sub_140350244")
+@overflow(wrap)
+pub fn nb_fast_sub_140350244(
+    vs_ctx: u64,
+    subseg: u64,
+    page_mask: u64,
+    unit_delta: u32,
+    is_commit: u32,
+) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let (first, count, range_mask) = vs_page_span_b38(page_mask)
+    let page_va = subseg + (first.to_u64() << 12u64)
+    let span_bytes = count.to_u64() << 12u64
+    let lock_ctx: [u64; 3] = [0u64, 0u64, 0u64]
+    let skip_lock = (Hal.raw_load_u8(vs_ctx + 0x05u64) & 1u8) != 0u8
+    let lock_flag = Hal.raw_load_u8(vs_ctx + 0x03u64).to_u64()
+
+    if !skip_lock {
+        let _ = Hal.call_va3(base + NT_RVA_B38_VS_LOCK, subseg + 0x18u64, lock_flag, Hal.buf_ptr(mut lock_ctx))
+    }
+
+    // QUIRK-MM-VS-0003: VsCtx+0x08 is XORed only with VsCtx (not HeapKey).
+    let seg_ctx = Hal.raw_load_u64(vs_ctx + 0x08u64) ^ vs_ctx
+    let heap_key = Hal.raw_load_u64(base + NT_RVA_B38_HEAP_KEY)
+    let res: u32 = 0u32
+
+    if is_commit != 0u32 {
+        let fn_ptr = Hal.raw_load_u64(vs_ctx + 0x20u64) ^ heap_key ^ vs_ctx
+        let def_commit = base + NT_RVA_B38_VS_DEFAULT_COMMIT
+        let st = if fn_ptr == def_commit {
+            Hal.call_va4(def_commit, seg_ctx, page_va, span_bytes, 0u64).to_u32()
+        } else {
+            Hal.call_icall4(base + NT_RVA_B38_CFG_DISPATCH, fn_ptr, seg_ctx, page_va, span_bytes, 0u64).to_u32()
+        }
+        if st < 0x8000_0000u32 {
+            let bm = Hal.raw_load_u64(subseg + 0x10u64)
+            Hal.raw_store_u64(subseg + 0x10u64, bm | range_mask)
+            let _ = Hal.atomic_xadd_u64(vs_ctx + 0x50u64, unit_delta.to_u64())
+            res = 0u32
+        } else {
+            res = st
+        }
+    } else {
+        let fn_ptr = Hal.raw_load_u64(vs_ctx + 0x28u64) ^ heap_key ^ vs_ctx
+        let def_decommit = base + NT_RVA_B38_VS_DEFAULT_DECOMMIT
+        if fn_ptr == def_decommit {
+            let _ = Hal.call_va4(def_decommit, seg_ctx, page_va, span_bytes, 0u64)
+        } else {
+            let _ = Hal.call_icall4(base + NT_RVA_B38_CFG_DISPATCH, fn_ptr, seg_ctx, page_va, span_bytes, 0u64)
+        }
+        let bm = Hal.raw_load_u64(subseg + 0x10u64)
+        Hal.raw_store_u64(subseg + 0x10u64, bm & (range_mask ^ 0xFFFF_FFFF_FFFF_FFFFu64))
+        let neg_delta = (0i32 - unit_delta.to_i32()).to_i64().to_u64()
+        let _ = Hal.atomic_xadd_u64(vs_ctx + 0x50u64, neg_delta)
+        res = 0u32
+    }
+
+    if !skip_lock {
+        let _ = Hal.call_va2(base + NT_RVA_B38_VS_UNLOCK, lock_flag, Hal.buf_ptr(mut lock_ctx))
+    }
+    res
+}
+
+@export("nb_fast_sub_1402455f0")
+@overflow(wrap)
+pub fn nb_fast_sub_1402455f0(ctx: u64) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let pb = pte_base_b38()
+    let base_va = Hal.raw_load_u64(ctx + 0x00u64)
+    let start_pte = pte_addr_b38(pb, base_va)
+    let pte = start_pte
+    let partition = Hal.raw_load_u64(ctx + 0x48u64)
+
+    let _ = Hal.call_va1(base + NT_RVA_B38_LOCK_PART, ctx)
+
+    let end_pte = Hal.raw_load_u64(ctx + 0x50u64)
+    while pte <= end_pte {
+        let pend = Hal.raw_load_u64(ctx + 0x58u64)
+        if pend != 0u64 {
+            let _ = Hal.call_va2(base + NT_RVA_B38_DETACH_PEND, partition, pend)
+            Hal.raw_store_u64(ctx + 0x58u64, 0u64)
+        }
+        let saved_irql = Hal.raw_load_u8(ctx + 0x67u64)
+        let need_yield = false
+        if saved_irql < 2u8 {
+            let mode = Hal.raw_load_u32(partition + 0xB8u64) & 0xFu32
+            if mode <= 5u32 {
+                let arr = if mode == 1u32 {
+                    Hal.raw_load_u64(base + NT_RVA_B38_MODE1_ARR)
+                } else {
+                    Hal.raw_load_u64(partition + 0xC0u64)
+                }
+                let kprcb = Hal.gs_load_u64(0x20u64)
+                let kthread_ctx = Hal.raw_load_u64(kprcb + 0x8838u64)
+                let slot: u32 = if kthread_ctx != 0u64 {
+                    Hal.raw_load_u32(kthread_ctx + 0x144u64)
+                } else {
+                    0u32
+                }
+                if (Hal.raw_load_u32(arr + (slot.to_u64() << 6u64)) & 0x4000_0000u32) != 0u32 {
+                    need_yield = true
+                } else if (Hal.call_va0(base + NT_RVA_B38_SHOULD_YIELD) & 0xFFu64) != 0u64 {
+                    need_yield = true
+                }
+            } else if (Hal.call_va0(base + NT_RVA_B38_SHOULD_YIELD) & 0xFFu64) != 0u64 {
+                need_yield = true
+            }
+        }
+        if need_yield {
+            let _ = Hal.call_va1(base + NT_RVA_B38_UNLOCK_PART, ctx)
+            let _ = Hal.call_va1(base + NT_RVA_B38_LOCK_PART, ctx)
+        }
+
+        let fast_ok = Hal.call_va2(base + NT_RVA_B38_TRY_FAST_PTE, ctx, pte).to_u32()
+        if fast_ok != 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B38_FINISH_PTE, ctx, pte)
+            pte = (pte & 0xFFFF_FFFF_FFFF_F000u64) + 0x1000u64
+        } else {
+            let _ = Hal.call_va1(base + NT_RVA_B38_UNLOCK_PART, ctx)
+            let retry_ok = Hal.call_va2(base + NT_RVA_B38_SLOW_ALLOC_PTE, ctx, pte).to_u32()
+            let _ = Hal.call_va1(base + NT_RVA_B38_LOCK_PART, ctx)
+            if retry_ok == 0u32 {
+                let fl = Hal.raw_load_u16(ctx + 0x64u64)
+                Hal.raw_store_u16(ctx + 0x64u64, fl | 1u16)
+                break
+            }
+        }
+        end_pte = Hal.raw_load_u64(ctx + 0x50u64)
+    }
+
+    let _ = Hal.call_va1(base + NT_RVA_B38_FINALIZE_CTX, ctx)
+    let _ = Hal.call_va1(base + NT_RVA_B38_UNLOCK_PART, ctx)
+
+    let flags = Hal.raw_load_u16(ctx + 0x64u64)
+    let status: u32 = 0u32
+    if (flags & 1u16) != 0u16 {
+        if (flags & 2u16) == 0u16 && pte != start_pte {
+            let done_pages = ((pte - start_pte).to_i64() >> 3i64).to_u64()
+            let fl_arg = (((flags >> 2u16) & 1u16) | (if (flags & 0x100u16) != 0u16 { 2u16 } else { 0u16 })).to_u64()
+            let _ = Hal.call_va4(base + NT_RVA_B38_ROLLBACK_PAGES, base_va, done_pages, 0x4000u64, fl_arg)
+        }
+        status = STATUS_INSUFFICIENT_RESOURCES_B38
+    } else {
+        if (flags & 0x104u16) == 0u16 && (Hal.raw_load_u8(base + NT_RVA_B38_ETW_GATE) & 1u8) != 0u8 {
+            let pg_cnt = Hal.raw_load_u64(ctx + 0x08u64)
+            let _ = Hal.call_va4(base + NT_RVA_B38_ETW_NOTIFY, base_va, 0u64, 0x0Bu64, pg_cnt)
+        }
+        let kind = Hal.raw_load_u32(ctx + 0x40u64)
+        let cnt_ptr: u64 = if kind == 4u32 {
+            base + NT_RVA_B38_KIND4_CNT
+        } else if kind == 5u32 {
+            base + NT_RVA_B38_KIND5_CNT
+        } else if kind == 0xEu32 {
+            base + NT_RVA_B38_KINDE_CNT
+        } else {
+            // QUIRK-MM-BACK-0004: invariant expects only {4, 5, 0xe}.
+            0u64
+        }
+        let charge = Hal.raw_load_u64(ctx + 0x30u64)
+        let prev = Hal.atomic_xadd_u64(cnt_ptr, charge)
+        if kind == 4u32 {
+            let total = prev + charge
+            let limit = Hal.raw_load_u64(base + NT_RVA_B38_KIND4_LIM)
+            if total >= limit || (limit - total) < 0x300u64 {
+                let _ = Hal.call_va1(base + NT_RVA_B38_THRESHOLD_CB, 0u64)
+            }
+        }
+        status = 0u32
+    }
+
+    let _ = Hal.call_va1(base + NT_RVA_B38_RELEASE_SUB, ctx)
+    status
+}

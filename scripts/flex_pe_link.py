@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v79_lockbt_ccflags_ea_gated_lkf_dead_shadow
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v38_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v39_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -117,6 +117,10 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_RtlInitializeGenericTableAvl",
     "nb_fast_bsearch_s",
     "nb_fast_sub_140354108",
+    "nb_fast_sub_140243770",
+    "nb_fast_sub_140242cb4",
+    "nb_fast_sub_140350244",
+    "nb_fast_sub_140245020",
 })
 
 WIN11_26100_CTXE_JNE_RVA = 0xBF01C2
@@ -340,6 +344,19 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         "define available_externally i64 @hal_flex_call_va8(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7) alwaysinline nounwind {\n"
         "  %fn = inttoptr i64 %va to ptr\n"
         "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_va9": (
+        "define available_externally i64 @hal_flex_call_va9(i64 %va, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8) alwaysinline nounwind {\n"
+        "  %fn = inttoptr i64 %va to ptr\n"
+        "  %r = call i64 %fn(i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %a4, i64 %a5, i64 %a6, i64 %a7, i64 %a8)\n"
+        "  ret i64 %r\n"
+        "}"
+    ),
+    "hal_flex_call_icall4": (
+        "define available_externally i64 @hal_flex_call_icall4(i64 %cfg_disp, i64 %fn_ptr, i64 %a0, i64 %a1, i64 %a2, i64 %a3) alwaysinline nounwind {\n"
+        '  %r = call i64 asm sideeffect "subq $$0x20, %rsp\\0A\\09callq *$6\\0A\\09addq $$0x20, %rsp", "={ax},{ax},{cx},{dx},{r8},{r9},r,~{memory},~{cc},~{r10},~{r11}"(i64 %fn_ptr, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 %cfg_disp)\n'
         "  ret i64 %r\n"
         "}"
     ),
@@ -8706,7 +8723,7 @@ def _eliminate_dead_lkf_sp_pairs(
                 return r
             flat = {k: _res_sub(v) for k, v in subst.items()}
             sub_re = re.compile(
-                "|".join(re.escape(k) for k in sorted(flat, key=len, reverse=True)) + r"(?![\w.$-])"
+                "(?:" + "|".join(re.escape(k) for k in sorted(flat, key=len, reverse=True)) + r")(?![\w.$-])"
             )
             kept = [sub_re.sub(lambda mm: flat[mm.group(0)], ln) if "%" in ln else ln for ln in kept]
         return hdr + "\n".join(kept) + "\n}"
@@ -8742,18 +8759,22 @@ _SEH_FN_NAME_RE = re.compile(r'@("[^"]+"|[\w.$]+)\(')
 _SEH_BR_LBL_RE = re.compile(r'\blabel\s+%("[^"]+"|[\w.$-]+)')
 
 
+def _has_seh_enter(text: str) -> bool:
+    return "fear_seh_enter$" in text or "fear_seh_enter_pm$" in text
+
+
 def _is_eh_asynch_safe_fn(body: str) -> bool:
-    """Return True iff every `fear_seh_enter..leave` span in `body` is balanced,
+    """Return True iff every `fear_seh_enter[_pm]..leave` span in `body` is balanced,
     contains no atomic/cmpxchg/xadd/lock ops, and has no branches crossing span boundaries.
     """
-    if "fear_seh_enter$" not in body:
+    if not _has_seh_enter(body):
         return False
     lines = body.splitlines()
     in_s = False
     s_beg = -1
     spans: list[tuple[int, int]] = []
     for i, ln in enumerate(lines):
-        if "fear_seh_enter$" in ln:
+        if _has_seh_enter(ln):
             if in_s:
                 return False
             in_s = True
@@ -8796,7 +8817,7 @@ def _is_eh_asynch_safe_fn(body: str) -> bool:
 
 
 def _find_eh_asynch_safe_fns(text: str) -> frozenset[str]:
-    if "fear_seh_enter$" not in text:
+    if not _has_seh_enter(text):
         return frozenset()
     safe: set[str] = set()
     for m in _SEH_FN_RE.finditer(text):
@@ -8809,10 +8830,10 @@ def _find_eh_asynch_safe_fns(text: str) -> frozenset[str]:
 
 
 def _protect_seh_mem_ops_ir(text: str, *, skip_fns: frozenset[str] = frozenset()) -> tuple[str, int]:
-    """Pre-inline rewrite: replace `fear_load_u*`/`fear_store_u*` inside `fear_seh_enter..leave`
+    """Pre-inline rewrite: replace `fear_load_u*`/`fear_store_u*` inside `fear_seh_enter[_pm]..leave`
     with direct calls to external 2-insn Win64 leaf helpers `@flex_seh_ld*`/`@flex_seh_st*`.
     """
-    if "fear_seh_enter$" not in text:
+    if not _has_seh_enter(text):
         return text, 0
     used_lds: set[str] = set()
     used_sts: set[str] = set()
@@ -8821,7 +8842,7 @@ def _protect_seh_mem_ops_ir(text: str, *, skip_fns: frozenset[str] = frozenset()
     def _proc_fn(m: re.Match[str]) -> str:
         nonlocal n_rw
         body = m.group(2)
-        if "fear_seh_enter$" not in body:
+        if not _has_seh_enter(body):
             return m.group(0)
         if skip_fns:
             nm = _SEH_FN_NAME_RE.search(m.group(1))
@@ -8831,7 +8852,7 @@ def _protect_seh_mem_ops_ir(text: str, *, skip_fns: frozenset[str] = frozenset()
         out_l: list[str] = []
         in_seh = False
         for ln in lines:
-            if "fear_seh_enter$" in ln:
+            if _has_seh_enter(ln):
                 in_seh = True
                 out_l.append(ln)
                 continue
@@ -8917,7 +8938,7 @@ def _lower_seh_except1_ir(
     If `eh_asynch_fns` is supplied, only those function names use `eh_asynch`; the rest stay on
     explicit `flex_seh_{ld,st}*` invokes.
     """
-    if "fear_seh_enter$" not in text:
+    if not _has_seh_enter(text):
         return text, 0
     attr_map: dict[str, str] = {m.group(1): m.group(2) for m in _SEH_ATTR_DEF_RE.finditer(text)}
     next_attr_id = max((int(k) for k in attr_map), default=0) + 1
@@ -8941,6 +8962,7 @@ def _lower_seh_except1_ir(
 
     n_scopes = 0
     n_ea_scopes = 0
+    used_pm_flt = False
     fn_re = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
 
     def _is_faulting_call(sym_raw: str) -> bool:
@@ -8951,9 +8973,9 @@ def _lower_seh_except1_ir(
         return True
 
     def _proc_fn(m: re.Match[str]) -> str:
-        nonlocal n_scopes, n_ea_scopes
+        nonlocal n_scopes, n_ea_scopes, used_pm_flt
         hdr, body, end_b = m.group(1), m.group(2), m.group(3)
-        if "fear_seh_enter$" not in body:
+        if not _has_seh_enter(body):
             return m.group(0)
         fn_ea = eh_asynch
         if fn_ea and eh_asynch_fns is not None:
@@ -8973,23 +8995,26 @@ def _lower_seh_except1_ir(
 
         lines = body.splitlines()
         # First pass: locate balanced enter..leave spans and decide faulting calls / mem ops.
-        spans: list[tuple[int, int, list[int], bool]] = []
+        spans: list[tuple[int, int, list[int], bool, bool]] = []
         in_s = False
         s_beg = -1
         s_calls: list[int] = []
         s_mem = False
+        s_pm = False
         for idx, ln in enumerate(lines):
-            if "fear_seh_enter$" in ln:
+            if _has_seh_enter(ln):
                 in_s = True
                 s_beg = idx
                 s_calls = []
                 s_mem = False
+                s_pm = "fear_seh_enter_pm$" in ln
             elif "fear_seh_leave$" in ln and in_s:
-                spans.append((s_beg, idx, s_calls, s_mem))
+                spans.append((s_beg, idx, s_calls, s_mem, s_pm))
                 in_s = False
                 s_beg = -1
                 s_calls = []
                 s_mem = False
+                s_pm = False
             elif in_s:
                 if fn_ea and ("load volatile " in ln or "store volatile " in ln or "atomicrmw " in ln or "cmpxchg " in ln):
                     s_mem = True
@@ -9002,21 +9027,25 @@ def _lower_seh_except1_ir(
         scope_leave_idx: dict[int, int] = {}
         scope_enter_idx: dict[int, int] = {}
         scope_has_calls: dict[int, bool] = {}
+        scope_is_pm: dict[int, bool] = {}
         spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
         spill_loads: dict[int, tuple[str, str, str]] = {}  # lidx -> (lhs, ty, alloca_name)
         extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
         extra_inits: list[str] = ["  store i64 0, ptr %__seh_hit, align 8", "  store i64 0, ptr %__seh_ec, align 8"]
         active_sids: list[int] = []
         call_seq = 0
-        for sid, (bi, li, cidxs, has_mem) in enumerate(spans):
+        for sid, (bi, li, cidxs, has_mem, is_pm) in enumerate(spans):
             scope_enter_idx[bi] = sid
             scope_leave_idx[li] = sid
+            scope_is_pm[sid] = is_pm
             is_active = len(cidxs) > 0 or (fn_ea and has_mem)
             scope_has_calls[sid] = is_active
             if is_active:
                 n_scopes += 1
                 if fn_ea:
                     n_ea_scopes += 1
+                if is_pm:
+                    used_pm_flt = True
                 active_sids.append(sid)
                 post_text = "\n".join(lines[li + 1 :])
                 for ci in cidxs:
@@ -9131,7 +9160,8 @@ def _lower_seh_except1_ir(
                         out_l.append(f"seh_disp_{sid}:")
                         out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind to caller")
                         out_l.append(f"seh_catch_{sid}:")
-                        out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr null]")
+                        flt_sym = "@__pn_seh_flt_prevmode" if scope_is_pm.get(sid) else "null"
+                        out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr {flt_sym}]")
                         out_l.append(f"  %__seh_ec_{sid} = call i32 @llvm.eh.exceptioncode(token %__seh_cp_{sid})")
                         out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
                         out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
@@ -9249,6 +9279,18 @@ def _lower_seh_except1_ir(
             decls.append("declare void @llvm.seh.try.begin()")
         if "declare void @llvm.seh.try.end(" not in out:
             decls.append("declare void @llvm.seh.try.end()")
+    if used_pm_flt and "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_prevmode(" not in out:
+        decls.append(
+            "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_prevmode(ptr %ep, ptr %frame) nounwind {\n"
+            "entry:\n"
+            '  %th = call ptr asm sideeffect "movq %gs:0x188, $0", "=r"()\n'
+            "  %pmp = getelementptr i8, ptr %th, i64 562\n"
+            "  %pm = load volatile i8, ptr %pmp, align 1\n"
+            "  %nz = icmp ne i8 %pm, 0\n"
+            "  %r = zext i1 %nz to i32\n"
+            "  ret i32 %r\n"
+            "}"
+        )
     if decls or extra_attrs:
         out = out + "\n" + "\n".join(decls + extra_attrs) + "\n"
     if n_ea_scopes > 0:
@@ -9838,7 +9880,7 @@ def _rewrite_caller_sp_bridges(
                 return f"call x86_64_sysvcc {nu}i64 @{thunk}("
 
             out_fn = call_re.sub(_repl_call, body)
-            if "fear_seh_enter$" not in out_fn and ("fear_indirect_call$" in out_fn or "fear_dispatch$" in out_fn):
+            if not _has_seh_enter(out_fn) and ("fear_indirect_call$" in out_fn or "fear_dispatch$" in out_fn):
                 sp_sym = f"flex_sysv_call_x64_sp{tier}"
 
                 def _repl_dic(dm: re.Match[str]) -> str:
@@ -9871,7 +9913,7 @@ def _rewrite_caller_sp_bridges(
         proven = _analyze_big_caller_sp_tiers(body, target_syms)
         if not proven:
             return body
-        allow_dic = "fear_seh_enter$" not in body
+        allow_dic = not _has_seh_enter(body)
         fn_lines = body.splitlines()
         for lidx, p_tier in proven.items():
             ln = fn_lines[lidx]

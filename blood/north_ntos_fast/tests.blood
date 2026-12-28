@@ -378,3 +378,61 @@ test "batch36 contended push-lock wait-block helpers" {
     assert pushlock_waiter_desired_b36(0x1239u64, 0x4000u64) == 0x400Fu64
     assert pushlock_waiter_desired_b36(0x1233u64, 0x4000u64) == 0x4007u64
 }
+
+test "batch37 segment-heap rounding, 1mb decommit align, tier, and desc unpack helpers" {
+    assert segh_round_up_b37(0u64, 0x0FFFu64) == 0u64
+    assert segh_round_up_b37(1u64, 0x0FFFu64) == 0x1000u64
+    assert segh_round_up_b37(0x1000u64, 0x0FFFu64) == 0x1000u64
+    assert segh_round_up_b37(0x1001u64, 0x0FFFu64) == 0x2000u64
+    assert segh_round_up_b37(0u64, 0x000F_FFFFu64) == 0u64
+    assert segh_round_up_b37(1u64, 0x000F_FFFFu64) == 0x0010_0000u64
+    assert segh_round_up_b37(0x0010_0000u64, 0x000F_FFFFu64) == 0x0010_0000u64
+    assert segh_round_up_b37(0x0010_0001u64, 0x000F_FFFFu64) == 0x0020_0000u64
+    let (a0, s0) = segh_align_1mb_decommit_b37(0x20_0000u64, 0x10_0000u64)
+    assert a0 == 0x20_0000u64 && s0 == 0x10_0000u64
+    let (a1, s1) = segh_align_1mb_decommit_b37(0x20_1000u64, 0x20_0000u64)
+    assert a1 == 0x30_0000u64 && s1 == 0x10_1000u64
+    let (a2, s2) = segh_align_1mb_decommit_b37(0x20_1000u64, 0x0F_F000u64)
+    assert a2 == 0x30_0000u64 && s2 == 0u64
+    assert !segh_tier_is_2_to_4_b37(0u32)
+    assert !segh_tier_is_2_to_4_b37(1u32)
+    assert segh_tier_is_2_to_4_b37(2u32)
+    assert segh_tier_is_2_to_4_b37(3u32)
+    assert segh_tier_is_2_to_4_b37(4u32)
+    assert !segh_tier_is_2_to_4_b37(5u32)
+    let u0 = segh_unpack_desc_b37(0x08u8, 3u8, 7u8, 0u8, 0x1234u64)
+    assert u0[0] == (0xFFFF_FFFFu64 | (3u64 << 32u64))
+    assert u0[1] == (7u64 | (1u64 << 32u64))
+    assert u0[2] == 0x1234u64
+    let u1 = segh_unpack_desc_b37(0x00u8, 2u8, 5u8, 4u8, 0x5678u64)
+    assert u1[0] == (3u64 | (2u64 << 32u64))
+    assert u1[1] == 5u64
+    assert u1[2] == 0x5678u64
+}
+
+test "batch38 pte_addr, bitscan, and vs_page_span helpers" {
+    assert pte_addr_b38(0xFFFF_F680_0000_0000u64, 0xFFFF_8000_0000_1000u64) == 0xFFFF_F6C0_0000_0008u64
+    assert ctz_u64_b38(0u64) == 64u32
+    assert ctz_u64_b38(1u64) == 0u32
+    assert ctz_u64_b38(0x8000_0000_0000_0000u64) == 63u32
+    assert bsr_u64_b38(1u64) == 0u32
+    assert bsr_u64_b38(0x8000_0000_0000_0000u64) == 63u32
+    let (f0, c0, m0) = vs_page_span_b38(0x28u64) // bits 3 and 5 -> contiguous [3..=5] = 0x38
+    assert f0 == 3u32 && c0 == 3u32 && m0 == 0x38u64
+    let (f1, c1, m1) = vs_page_span_b38(0x100u64)
+    assert f1 == 8u32 && c1 == 1u32 && m1 == 0x100u64
+}
+
+test "batch39 rel_page_va, backing tier/ctx flags, and shadow_end_ptr helpers" {
+    let pb = 0xFFFF_F680_0000_0000u64
+    let va = 0xFFFF_8000_1234_5000u64
+    let pte = pte_addr_b38(pb, va)
+    assert rel_page_va_from_pte_b39(pte, pb) == va
+    assert back_tier_flags_b39(0x04u32, 0u32) == 0x100u32
+    assert back_tier_flags_b39(0x04u32, 1u32) == 0x40u32
+    assert back_tier_flags_b39(0x40u32, 0u32) == 0x40u32
+    assert back_tier_flags_b39(0x40u32, 1u32) == 0x80u32
+    assert back_ctx_flags_b39(4u32, 0x4000_0000u32, 0x100u32) == (0x20u16 | 0x200u16 | 0x02u16)
+    assert back_ctx_flags_b39(4u32, 0x2000_0000u32, 0x40u32) == (0x20u16 | 0x04u16)
+    assert shadow_end_ptr_b39(0x1000u64, 0xFFFF_8000_0000_0000u64, 0x1000u64) == 0x1000u64 + 0x1FFu64
+}

@@ -1,0 +1,313 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-37: shared `v64` `0x7f(8)` double-fault bounce targets
+// (see analysis/specs/NT-MM-BOUNCE-FAST-0001.md; zero DVRT movabs, zero PTE_BASE):
+//   - sub_140243770 (0x243770 — 394 B, 6 args, 0 DVRT; false-positive stack_args>8)
+//   - sub_140242cb4 (0x242cb4 — 930 B, 7 args, 2x sym=7 zero-fill; calls 0x243770 directly in pure Blood)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B37_SEGH_MGR: u64 = 0x00E6_8618u64
+pub const NT_RVA_B37_CHECK_COMMIT: u64 = 0x0024_3234u64
+pub const NT_RVA_B37_GET_RANGE_INFO: u64 = 0x0024_3490u64
+pub const NT_RVA_B37_UPDATE_SW: u64 = 0x0024_32ACu64
+pub const NT_RVA_B37_FINALIZE_SW: u64 = 0x0048_5344u64
+pub const NT_RVA_B37_RESERVE_1MB: u64 = 0x0035_6B10u64
+pub const NT_RVA_B37_COMMIT_TIER24: u64 = 0x0060_2814u64
+pub const NT_RVA_B37_DECOMMIT_1MB: u64 = 0x0035_67C4u64
+pub const NT_RVA_B37_DECOMMIT_2MB: u64 = 0x0060_2890u64
+pub const NT_RVA_B37_DECOMMIT_VA: u64 = 0x0033_4448u64
+pub const NT_RVA_B37_BACKING_ALLOC: u64 = 0x0024_5020u64
+pub const NT_RVA_B37_MEMSET_ZERO: u64 = 0x006B_8930u64
+
+pub const STATUS_INSUFFICIENT_RESOURCES_B37: u32 = 0xC000_009Au32
+pub const STATUS_COMMITMENT_LIMIT_B37: u32 = 0xC000_012Du32
+pub const STATUS_SEGH_SW_FAST_B37: u32 = 0xC000_0100u32
+pub const STATUS_SEGH_SW_LARGE_B37: u32 = 0xC000_0102u32
+
+pub const MEM_COMMIT_ZERO_FLAG_B37: u32 = 0x4000_0000u32
+pub const MEM_LARGE_RETRY_FLAG_B37: u32 = 0x2000_0000u32
+pub const MEM_RESERVE_FLAG_B37: u32 = 0x0000_2000u32
+pub const MEM_DECOMMIT_1MB_FLAG_B37: u32 = 0x0000_8000u32
+
+// Wrapping align-up matching `raw - ((raw - 1) & mask) + mask`: maps 0 -> 0.
+@overflow(wrap)
+pub fn segh_round_up_b37(raw_size: u64, mask: u64) -> u64 {
+    raw_size - ((raw_size - 1u64) & mask) + mask
+}
+
+// Wrapping 1 MB align-up adjustment matching QUIRK in 0x242cb4 (`flags == 0x8000`).
+@overflow(wrap)
+pub fn segh_align_1mb_decommit_b37(cur_va: u64, cur_size: u64) -> (u64, u64) {
+    let aligned_va = (cur_va + 0x000F_FFFFu64) & 0xFFFF_FFFF_FFF0_0000u64
+    let aligned_size = cur_size + (cur_va - aligned_va)
+    (aligned_va, aligned_size)
+}
+
+@overflow(wrap)
+pub fn segh_tier_is_2_to_4_b37(tier: u32) -> bool {
+    (tier - 2u32) <= 2u32
+}
+
+@overflow(wrap)
+pub fn segh_unpack_desc_b37(b0: u8, b1: u8, b2: u8, b3: u8, ctx_ptr: u64) -> [u64; 3] {
+    let node_u32: u32 = if b3 == 0u8 { 0xFFFF_FFFFu32 } else { b3.to_u32() - 1u32 }
+    let tier = b1.to_u32()
+    let arg9 = b2.to_u32()
+    let ext_bit: u32 = if (b0 & 0x08u8) != 0u8 { 1u32 } else { 0u32 }
+    [
+        node_u32.to_u64() | (tier.to_u64() << 32u64),
+        arg9.to_u64() | (ext_bit.to_u64() << 32u64),
+        ctx_ptr,
+    ]
+}
+
+// 6 arguments -> MUST be listed in `_NB_FAST_ARGC_GT4` in `scripts/flex_pe_link.py`.
+@export("nb_fast_sub_140243770")
+@overflow(wrap)
+pub fn nb_fast_sub_140243770(
+    base_inout: u64,
+    size_inout: u64,
+    align: u64,
+    alloc_flags: u32,
+    protect: u32,
+    desc: u64,
+) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let b0 = Hal.raw_load_u8(desc)
+    let b1 = Hal.raw_load_u8(desc + 1u64)
+    let b2 = Hal.raw_load_u8(desc + 2u64)
+    let b3 = Hal.raw_load_u8(desc + 3u64)
+    let ctx_ptr = Hal.raw_load_u64(desc + 8u64)
+    let unpacked: [u64; 3] = segh_unpack_desc_b37(b0, b1, b2, b3, ctx_ptr)
+    let tier = b1.to_u32()
+    let arg9 = b2.to_u32()
+    let raw_size = Hal.raw_load_u64(size_inout)
+
+    if alloc_flags == MEM_RESERVE_FLAG_B37 {
+        let rounded = segh_round_up_b37(raw_size, 0x000F_FFFFu64)
+        let sz_buf: [u64; 1] = [rounded]
+        let va = Hal.call_va4(
+            base + NT_RVA_B37_RESERVE_1MB,
+            base + NT_RVA_B37_SEGH_MGR,
+            Hal.buf_ptr(mut sz_buf),
+            align,
+            Hal.buf_ptr(mut unpacked),
+        )
+        if va == 0u64 { return STATUS_INSUFFICIENT_RESOURCES_B37 }
+        Hal.raw_store_u64(size_inout, sz_buf[0])
+        Hal.raw_store_u64(base_inout, va)
+        return 0u32
+    }
+
+    let rounded = segh_round_up_b37(raw_size, 0x0FFFu64)
+    if segh_tier_is_2_to_4_b37(tier) {
+        let base_va = Hal.raw_load_u64(base_inout)
+        let st = Hal.call_va4(
+            base + NT_RVA_B37_COMMIT_TIER24,
+            base + NT_RVA_B37_SEGH_MGR,
+            base_va,
+            rounded,
+            protect.to_u64(),
+        ).to_u32()
+        if st >= 0x8000_0000u32 { return st }
+        if (alloc_flags & MEM_COMMIT_ZERO_FLAG_B37) != 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B37_MEMSET_ZERO, base_va, rounded)
+        }
+        Hal.raw_store_u64(size_inout, rounded)
+        return 0u32
+    }
+
+    let sz_buf: [u64; 1] = [rounded]
+    let st = Hal.call_va9(
+        base + NT_RVA_B37_BACKING_ALLOC,
+        base_inout,
+        Hal.buf_ptr(mut sz_buf),
+        align,
+        alloc_flags.to_u64(),
+        protect.to_u64(),
+        0u64,
+        tier.to_u64(),
+        0u64,
+        arg9.to_u64(),
+    ).to_u32()
+    if st >= 0x8000_0000u32 { return st }
+    Hal.raw_store_u64(size_inout, sz_buf[0])
+    0u32
+}
+
+// 7 arguments -> MUST be listed in `_NB_FAST_ARGC_GT4` in `scripts/flex_pe_link.py`.
+@export("nb_fast_sub_140242cb4")
+@overflow(wrap)
+pub fn nb_fast_sub_140242cb4(
+    seg_ctx: u64,
+    base_va: u64,
+    start_pg_off: u32,
+    pg_count: u32,
+    delta_pages: u32,
+    flags_in: u32,
+    alloc_flags_in: u32,
+) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let zero_fill = flags_in & MEM_COMMIT_ZERO_FLAG_B37
+    let saved_flags = flags_in & 0xBFFF_FFFFu32
+    let flags = saved_flags
+    let alloc_flags = alloc_flags_in
+    let ctx_buf: [u64; 1] = [0u64]
+    let out_bool_buf: [u64; 1] = [0u64]
+    let delta_i64 = delta_pages.to_i32().to_i64()
+
+    if delta_i64 > 0i64 {
+        let byte_delta = delta_i64.to_u64() << 12u64
+        let ok = Hal.call_va2(
+            base + NT_RVA_B37_CHECK_COMMIT,
+            byte_delta,
+            Hal.raw_load_u64(seg_ctx + 0x38u64),
+        ).to_u32()
+        if ok == 0u32 { return STATUS_COMMITMENT_LIMIT_B37 }
+    }
+
+    let aligned_2mb = base_va & 0xFFFF_FFFF_FFE0_0000u64
+    let state_word: u64 = 0u64
+    if (Hal.raw_load_u8(seg_ctx + 0x0Du64) & 7u8) >= 1u8 {
+        let info_buf: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+        let _ = Hal.call_va3(
+            base + NT_RVA_B37_GET_RANGE_INFO,
+            base + NT_RVA_B37_SEGH_MGR,
+            aligned_2mb,
+            Hal.buf_ptr(mut info_buf),
+        )
+        state_word = info_buf[2] + ((start_pg_off >> 9u32).to_u64() * 2u64)
+        if delta_i64 > 0i64 && start_pg_off == 0u32
+            && (0u32 - Hal.raw_load_u32(seg_ctx)) < 0x0020_0000u32
+            && base_va > aligned_2mb {
+            if (alloc_flags & 2u32) == 0u32 {
+                alloc_flags = alloc_flags | 1u32
+            }
+        }
+    }
+
+    let start_va = base_va + (start_pg_off.to_u64() << 12u64)
+    let byte_size = pg_count.to_u64() << 12u64
+    let cur_r15 = start_va
+    let cur_va_buf: [u64; 1] = [start_va]
+    let cur_sz_buf: [u64; 1] = [byte_size]
+    let status: u32 = 0u32
+    let attempt: u32 = 0u32
+
+    while attempt < 2u32 {
+        attempt = attempt + 1u32
+        if state_word != 0u64 {
+            let st_sw = Hal.call_va6(
+                base + NT_RVA_B37_UPDATE_SW,
+                seg_ctx,
+                state_word,
+                delta_pages.to_u64(),
+                alloc_flags.to_u64(),
+                Hal.buf_ptr(mut ctx_buf),
+                Hal.buf_ptr(mut out_bool_buf),
+            ).to_u32()
+            if st_sw == STATUS_SEGH_SW_FAST_B37 {
+                let off_i = Hal.raw_load_u16(seg_ctx + 0x14u64).to_i16().to_i64()
+                let _ = Hal.atomic_xadd_u64(seg_ctx + off_i.to_u64(), delta_i64.to_u64())
+                if zero_fill != 0u32 {
+                    nb_fast_rtl_zero_memory(start_va, byte_size)
+                }
+                return 0u32
+            }
+            if st_sw == STATUS_SEGH_SW_LARGE_B37 {
+                cur_r15 = start_va & 0xFFFF_FFFF_FFE0_0000u64
+                cur_va_buf[0] = cur_r15
+                cur_sz_buf[0] = 0x0020_0000u64
+                flags = if delta_i64 > 0i64 { flags | MEM_LARGE_RETRY_FLAG_B37 } else { saved_flags }
+            }
+        }
+
+        let desc_buf: [u64; 2] = [
+            Hal.raw_load_u64(seg_ctx + 0x28u64),
+            Hal.raw_load_u64(seg_ctx + 0x30u64),
+        ]
+        if delta_i64 > 0i64 {
+            if zero_fill != 0u32 && (flags & MEM_LARGE_RETRY_FLAG_B37) == 0u32 {
+                flags = flags | MEM_COMMIT_ZERO_FLAG_B37
+            }
+            let mgr = Hal.raw_load_u64(seg_ctx + 0x38u64)
+            let protect: u32 = if (Hal.raw_load_u32(mgr + 0x14u64) & 0x4000_0000u32) != 0u32 {
+                0x40u32
+            } else {
+                0x04u32
+            }
+            status = nb_fast_sub_140243770(
+                Hal.buf_ptr(mut cur_va_buf),
+                Hal.buf_ptr(mut cur_sz_buf),
+                0u64,
+                flags,
+                protect,
+                Hal.buf_ptr(mut desc_buf),
+            )
+            if zero_fill != 0u32 && status < 0x8000_0000u32 && (flags & MEM_COMMIT_ZERO_FLAG_B37) == 0u32 {
+                nb_fast_rtl_zero_memory(start_va, byte_size)
+            }
+        } else {
+            let tier_b = ((desc_buf[0] >> 8u64) & 0xFFu64).to_u8()
+            if flags == MEM_DECOMMIT_1MB_FLAG_B37 {
+                let (ava, asz) = segh_align_1mb_decommit_b37(cur_va_buf[0], cur_sz_buf[0])
+                cur_va_buf[0] = ava
+                cur_sz_buf[0] = asz
+                if asz != 0u64 {
+                    let _ = Hal.call_va3(
+                        base + NT_RVA_B37_DECOMMIT_1MB,
+                        base + NT_RVA_B37_SEGH_MGR,
+                        Hal.buf_ptr(mut cur_va_buf),
+                        Hal.buf_ptr(mut cur_sz_buf),
+                    )
+                }
+                status = 0u32
+            } else if tier_b >= 2u8 && tier_b <= 4u8 {
+                let _ = Hal.call_va3(
+                    base + NT_RVA_B37_DECOMMIT_2MB,
+                    base + NT_RVA_B37_SEGH_MGR,
+                    cur_r15,
+                    cur_sz_buf[0],
+                )
+                status = 0u32
+            } else {
+                status = Hal.call_va3(
+                    base + NT_RVA_B37_DECOMMIT_VA,
+                    Hal.buf_ptr(mut cur_va_buf),
+                    Hal.buf_ptr(mut cur_sz_buf),
+                    flags.to_u64(),
+                ).to_u32()
+            }
+        }
+
+        if state_word != 0u64 {
+            let ok_flag: u64 = if status < 0x8000_0000u32 { 1u64 } else { 0u64 }
+            if (Hal.raw_load_u16(state_word) & 0x4000u16) != 0u16 && ok_flag != 0u64 {
+                let off_i = Hal.raw_load_u16(seg_ctx + 0x14u64).to_i16().to_i64()
+                let cnt_delta: u64 = if delta_i64 > 0i64 { 1u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+                let _ = Hal.atomic_xadd_u64(seg_ctx + off_i.to_u64() + 8u64, cnt_delta)
+                let _ = Hal.atomic_xadd_u64(seg_ctx + off_i.to_u64(), delta_i64.to_u64())
+            }
+            let out_b = Hal.raw_load_u8(Hal.buf_ptr(mut out_bool_buf)).to_u64()
+            let _ = Hal.call_va6(
+                base + NT_RVA_B37_FINALIZE_SW,
+                seg_ctx,
+                state_word,
+                delta_pages.to_u64(),
+                ok_flag,
+                Hal.buf_ptr(mut ctx_buf),
+                out_b,
+            )
+            if (flags & MEM_LARGE_RETRY_FLAG_B37) != 0u32 && ok_flag == 0u64 && (alloc_flags & 2u32) == 0u32 {
+                flags = flags & 0xDFFF_FFFFu32
+                alloc_flags = alloc_flags | 1u32
+                cur_r15 = start_va
+                cur_va_buf[0] = start_va
+                cur_sz_buf[0] = byte_size
+                continue
+            }
+        }
+        break
+    }
+    status
+}

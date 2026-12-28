@@ -3951,6 +3951,45 @@ entry_alloca:
             self.assertIn("tail call win64cc i64 @nb_fast_bsearch_s(i64 %arg_1, i64 %arg_2, i64 %arg_3, i64 %arg_4, i64 %t4, i64 %t5)", rw)
             self.assertIn("ret i64 7", rw)  # missing ptr %arg_0 left untouched
 
+    def test_lkf_sp_subst_boundary_and_seh_prevmode_filter(self) -> None:
+        # 1. Regression test for v65 full_opt.ll `%r_1258.pre` vs `%r_1258.pre1418` collision.
+        ir_pre = (
+            'define hidden x86_64_sysvcc i64 @flex_nx_0_deadpre(ptr %arg_0, i1 %c) {\n'
+            'entry:\n'
+            '  %__lkf_1 = alloca [64 x i8], align 16\n'
+            '  %r.pre1418 = load i64, ptr %arg_0, align 8\n'
+            '  store i64 %r.pre1418, ptr %arg_0, align 8\n'
+            '  %r.pre = load i64, ptr %arg_0, align 8\n'
+            '  br i1 %c, label %b1, label %b2\n'
+            'b1:\n'
+            '  br label %m\n'
+            'b2:\n'
+            '  br label %m\n'
+            'm:\n'
+            '  %rv = phi i64 [ %r.pre, %b1 ], [ %r.pre1418, %b2 ]\n'
+            '  ret i64 %rv\n'
+            '}\n'
+        )
+        out_pre, n_del = fpl._eliminate_dead_lkf_sp_pairs(ir_pre, frozenset(), allow_empty=True)
+        self.assertGreaterEqual(n_del, 1)
+        self.assertNotIn("pre14181418", out_pre)
+        self.assertIn("%r.pre1418", out_pre)
+
+        # 2. Verify `fear_seh_enter_pm$` emits `@__pn_seh_flt_prevmode` in catchpad.
+        ir_pm = (
+            'define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_pm$abcd"(ptr %arg_0, ptr %p) nounwind {\n'
+            'entry:\n'
+            '  call fastcc void @"blood$fear_out_fear_out.fear_seh_enter_pm$1"(i64 1)\n'
+            '  %v = call x86_64_sysvcc i64 @ext_pm_fn(ptr %p)\n'
+            '  call fastcc void @"blood$fear_out_fear_out.fear_seh_leave$2"(i64 1)\n'
+            '  ret i64 %v\n'
+            '}\n'
+        )
+        out_pm, n_sc = fpl._lower_seh_except1_ir(ir_pm)
+        self.assertEqual(n_sc, 1)
+        self.assertIn("catchpad within %__seh_cs_0 [ptr @__pn_seh_flt_prevmode]", out_pm)
+        self.assertIn("define linkonce_odr hidden win64cc i32 @__pn_seh_flt_prevmode(", out_pm)
+
     def test_v61_arg0_lkf_sp0_bthnk_elision(self) -> None:
         # 1. `_scrub_sp0_caller_sp_ir` + `_scrub_zero_p0_calls_ir`
         sp0_ir = (

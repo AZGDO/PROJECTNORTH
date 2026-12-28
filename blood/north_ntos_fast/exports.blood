@@ -47,6 +47,8 @@ extern service Hal {
     fn call_va5(va: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64 = "hal_flex_call_va5";
     fn call_va6(va: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 = "hal_flex_call_va6";
     fn call_va8(va: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64) -> u64 = "hal_flex_call_va8";
+    fn call_va9(va: u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64, a7: u64, a8: u64) -> u64 = "hal_flex_call_va9";
+    fn call_icall4(cfg_disp: u64, fn_ptr: u64, a0: u64, a1: u64, a2: u64, a3: u64) -> u64 = "hal_flex_call_icall4";
     fn read_rflags() -> u64 = "hal_flex_read_rflags";
     fn rdtsc() -> u64 = "hal_flex_rdtsc";
     fn monitorx(addr: u64, ext: u32, hint: u32) = "hal_flex_monitorx";
