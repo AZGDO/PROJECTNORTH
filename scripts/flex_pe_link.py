@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v85_cr2_dr_seh_fsrtl_sys_priv_inline_comdat
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v50_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v51_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -6407,7 +6407,7 @@ def _emit_fear_vec_sse2_helper(
     return _emit_fear_vec_swar_helper(sym, sret_ty, kind, intr, sub, bits, imm)
 
 
-def _specialize_fear_vec_sse2_ir(text: str) -> tuple[str, int, int, int]:
+def _specialize_fear_vec_sse2_ir(text: str, _skip_fns: frozenset[str] = frozenset()) -> tuple[str, int, int, int]:
     """Lower constant-opcode `fear_v_*` calls to `alwaysinline` SSE2 LLVM IR helpers.
 
     Runs after `_convert_internal_fastcc_to_sysv`. Every non-address-taken caller of an
@@ -6526,9 +6526,40 @@ def _specialize_fear_vec_sse2_ir(text: str) -> tuple[str, int, int, int]:
                     if s in sse_fns:
                         addr_taken.add(s)
     sse_fns -= addr_taken
-    # If any address-taken fn still calls an SSE2 helper, revert to pure SWAR for safety.
-    if addr_taken:
-        return _specialize_fear_vec_ir(text) + (0,)
+    # If any fn is address-taken, keep it on SWAR while keeping all non-address-taken SIMD
+    # callers on win64cc +sse2/+ssse3 (previously reverted ALL 115 fns, +150 KB bloat!).
+    if addr_taken and not _skip_fns:
+        return _specialize_fear_vec_sse2_ir(text, _skip_fns=frozenset(addr_taken))
+    if _skip_fns:
+        # Rewrite only `_skip_fns` back to their original bodies (then specialize them via SWAR).
+        orig_by_sym: dict[str, str] = {}
+        for _om in re.finditer(r'^(define\s+[^\n]*@(?:"([^"]+)"|([^\s(]+))\([^\n]*\{\n.*?\n\})', text, re.MULTILINE | re.DOTALL):
+            _osym = _om.group(2) or _om.group(3)
+            if _osym in _skip_fns:
+                orig_by_sym[_osym] = _om.group(1)
+        # Keep only the rewritten function body (strip appended SWAR helper defs, emitted once below).
+        _sw_extra_defs: list[str] = []
+        _sw_seen: set[str] = set()
+        _sw_bodies: dict[str, str] = {}
+        for _sym, _ob in orig_by_sym.items():
+            _sw_full, _, _ = _specialize_fear_vec_ir(_ob)
+            _first_end = _sw_full.find("\n}")
+            _sw_bodies[_sym] = _sw_full[: _first_end + 2] if _first_end >= 0 else _ob
+            if _first_end >= 0:
+                for _hm in re.finditer(r'(define\s+[^\n]*@__pn_vec_[^\n]*\{\n.*?\n\})', _sw_full[_first_end + 2 :], re.DOTALL):
+                    _hname = re.search(r'@(__pn_vec_[^\s(]+)', _hm.group(1))
+                    if _hname and _hname.group(1) not in _sw_seen and f"@{_hname.group(1)}(" not in out:
+                        _sw_seen.add(_hname.group(1))
+                        _sw_extra_defs.append(_hm.group(1))
+        def _restore_skip(m: re.Match[str]) -> str:
+            _sym = m.group(2) or m.group(3)
+            return _sw_bodies[_sym] if _sym in _sw_bodies else m.group(1)
+        out = re.sub(r'^(define\s+[^\n]*@(?:"([^"]+)"|([^\s(]+))\([^\n]*\{\n.*?\n\})', _restore_skip, out, flags=re.MULTILINE | re.DOTALL)
+        if _sw_extra_defs:
+            helpers.update({f"__sw_{i}": d for i, d in enumerate(_sw_extra_defs)})
+        sse_fns -= _skip_fns
+        ssse3_fns -= _skip_fns
+        lines = out.splitlines()
 
     # Rewrite @flex_n* aliases to x86_64_sysvcc -> win64cc tail wrappers, defs to win64cc + "+sse2",
     # and direct call/invoke sites to win64cc.
