@@ -502,3 +502,217 @@ test "batch43 pfn_from_index, excl_range, link40, and low_avail_bit" {
     assert pfn_low_avail_bit_b43(0x20u64, 0x02u32, 0u32) == 2u32
     assert pfn_low_avail_bit_b43(0x20u64, 0x02u32, 0x10u32) == 0u32
 }
+
+test "batch44 charge flags, pcpu cache, pfn desc, stack bounds, and expand args" {
+    assert map_charge_flags_b44(0u32) == 0u32
+    assert map_charge_flags_b44(0x02u32) == 0x01u32
+    assert map_charge_flags_b44(0x04u32) == 0x02u32
+    assert map_charge_flags_b44(0x08u32) == 0x10u32
+    assert map_charge_flags_b44(0x0Eu32) == 0x13u32
+    assert map_charge_flags_b44(0xF0u32) == 0u32
+
+    assert try_sub_pcpu_cache_ok_b44(100u32, 10u64)
+    assert try_sub_pcpu_cache_val_b44(100u32, 10u64) == 90u32
+    assert try_sub_pcpu_cache_ok_b44(100u32, 100u64)
+    assert try_sub_pcpu_cache_val_b44(100u32, 100u64) == 0u32
+    assert !try_sub_pcpu_cache_ok_b44(100u32, 101u64)
+    assert !try_sub_pcpu_cache_ok_b44(0xFFFF_FFFFu32, 1u64)
+    assert !try_sub_pcpu_cache_ok_b44(100u32, 0x1_0000_0001u64)
+
+    assert pfn_class_shift_b44(0u32) == 18u64
+    assert pfn_class_shift_b44(1u32) == 9u64
+    assert pfn_class_shift_b44(2u32) == 4u64
+    assert pfn_class_shift_b44(3u32) == 0u64
+
+    // QUIRK-MM-RUN-0002: bit 15 only for cls != 3 && pfn_idx < 0x100000
+    assert (pack_pfn_desc_b44(0u32, 3u32, 0u32, 0u32, 0u8, 0xFFFFFu64) & 0x8000u32) == 0u32
+    assert (pack_pfn_desc_b44(0u32, 2u32, 0u32, 0u32, 0u8, 0xFFFFFu64) & 0x8000u32) == 0x8000u32
+    assert (pack_pfn_desc_b44(0u32, 2u32, 0u32, 0u32, 0u8, 0x100000u64) & 0x8000u32) == 0u32
+    assert pack_pfn_desc_b44(0x00C0_0000u32, 1u32, 0x15u32, 1u32, 0x2Au8, 0x100000u64) == 0x000D_2B2Au32
+
+    assert range_contains_half_open_b44(0x1000u64, 0x7000u64, 0x6000u64)
+    assert !range_contains_half_open_b44(0x7000u64, 0x7000u64, 0x6000u64)
+    assert range_contains_inclusive_b44(0x7000u64, 0x7000u64, 0x6000u64)
+    assert !range_contains_inclusive_b44(0x7001u64, 0x7000u64, 0x6000u64)
+
+    assert stabilize_stack_low_b44(100u64, 120u64, 500u64, 500u64) == 120u64
+    assert stabilize_stack_low_b44(100u64, 120u64, 500u64, 501u64) == 100u64
+    assert stabilize_stack_low_b44(120u64, 100u64, 500u64, 500u64) == 120u64
+    assert stabilize_stack_low_b44(100u64, 500u64, 500u64, 500u64) == 100u64
+
+    assert validate_expand_status_b44(0x12000u64, 0u32, false, false, 0x11800u32, 0x6000u32, false) == STATUS_BAD_STK_SZ_B44
+    assert validate_expand_status_b44(0x2000u64, 0x4000_0000u32, false, false, 0x11800u32, 0x6000u32, false) == STATUS_BAD_STK_EXTRA_B44
+    assert validate_expand_status_b44(0x2000u64, 0x4000_0000u32, true, false, 0x11800u32, 0x6000u32, false) == STATUS_BAD_STK_EXTRA_B44
+    assert validate_expand_status_b44(0x2000u64, 0u32, true, true, 0x11800u32, 0x6000u32, false) == STATUS_BAD_STK_EXTRA_B44
+    assert validate_expand_status_b44(0x4000u64, 0x4000_0000u32, true, true, 0x11800u32, 0x6000u32, true) == STATUS_BAD_STK_SZ_B44
+    assert validate_expand_status_b44(0x4000u64, 0xC000_0000u32, true, true, 0x11800u32, 0x6000u32, true) == 0i32
+    assert compute_expand_size_b44(0x4000u64, 0xC000_0000u32, 0x6000u32, true) == 0x6000u64
+    assert compute_expand_size_b44(0x2000u64, 0u32, 0x6000u32, true) == 0x4000u64
+}
+
+test "batch45 callout ctrl bits, skip mask, hint/bmap idx, and packed counter" {
+    assert ctrl_arg_bits_b45(0x1000u64, 0u32) == 0x1000u64
+    assert ctrl_arg_bits_b45(0x1000u64, 1u32) == 0x1001u64
+    assert ctrl_arg_bits_b45(0x1000u64, 5u32) == 0x1003u64
+    assert restore_t7d_bit1_b45(0x03u8, 0x00u8) == 0x01u8
+    assert restore_t7d_bit1_b45(0x01u8, 0x04u8) == 0x03u8
+    assert irql_mismatch_p1_b45(2u8, 0u8) == 0x0202u64
+    assert irql_mismatch_p1_b45(0u8, 2u8) == 0x020002u64
+
+    assert build_skip_mask_b45(0u32, 64u32) == 0x0001_0001_0001_0001u64
+    assert build_skip_mask_b45(3u32, 32u32) == 0x0000_0000_0008_0008u64
+    assert build_skip_mask_b45(0x15u32, 64u32) == 0x0020_0020_0020_0020u64
+    assert hint_index_b45(1u32, 1u32, 1u32, 0u32, 2u32) == 186u64
+    assert bmap_offset_b45(1u32, 0u32, 2u32) == 208u64
+
+    assert !is_pri_1_or_2_b45(0u32)
+    assert is_pri_1_or_2_b45(1u32)
+    assert is_pri_1_or_2_b45(2u32)
+    assert !is_pri_1_or_2_b45(3u32)
+    assert dec_packed_node_counter_b45(0x0002u64) == 0x0001u64
+    assert dec_packed_node_counter_b45(0x0001u64) == 0x0001_0000u64
+    assert dec_packed_node_counter_b45(0x00FF_0001u64) == 0x0100_0000u64
+    assert dec_packed_node_counter_b45(0xFFFF_0001u64) == 0x0000_0000u64
+    assert split_step_idx_b45(0x05u8, 2u32) == 5u64
+    assert split_step_idx_b45(0x15u8, 2u32) == 5u64
+    assert split_step_idx_b45(0x03u8, 1u32) == 0x30u64
+    assert split_step_idx_b45(0x03u8, 0u32) == 0x600u64
+}
+
+test "batch46 list_lock_must_spin, pfn_lock_must_spin, and pfn_entry_offset" {
+    assert !list_lock_must_spin_b46(0u32)
+    assert list_lock_must_spin_b46(0x40u32)
+    assert list_lock_must_spin_b46(0x400u32)
+    assert !list_lock_must_spin_b46(0x08u32)
+    assert !pfn_lock_must_spin_b46(0u32)
+    assert pfn_lock_must_spin_b46(0x40u32)
+    assert pfn_lock_must_spin_b46(0x400u32)
+    assert pfn_entry_offset_b46(0x102u32) == 0xB0u64
+}
+
+test "batch47 reparse tag, completion invoke, and irp header validation" {
+    assert is_valid_reparse_tag_b47(0xA000_0003u64)
+    assert is_valid_reparse_tag_b47(0xA000_000Cu64)
+    assert is_valid_reparse_tag_b47(0xA000_0019u64)
+    assert !is_valid_reparse_tag_b47(0u64)
+    assert !is_valid_reparse_tag_b47(2u64)
+    assert !is_valid_reparse_tag_b47(0xA000_0004u64)
+    assert !is_valid_reparse_tag_b47(0xA000_001Au64)
+
+    assert should_invoke_completion_b47(0i32, 0x40u8, false)
+    assert !should_invoke_completion_b47(-1i32, 0x40u8, false)
+    assert should_invoke_completion_b47(-1i32, 0x80u8, false)
+    assert should_invoke_completion_b47(0i32, 0x20u8, true)
+    assert !should_invoke_completion_b47(0i32, 0x20u8, false)
+
+    assert is_valid_irp_header_b47(6u16, 1i8, 4i8)
+    assert is_valid_irp_header_b47(6u16, 5i8, 4i8)
+    assert !is_valid_irp_header_b47(6u16, 6i8, 4i8)
+    assert !is_valid_irp_header_b47(5u16, 1i8, 4i8)
+    assert !is_valid_irp_header_b47(6u16, 1i8, 127i8)
+}
+
+test "batch48 cookie, pool2 flags, pte link, and share count helpers" {
+    assert gs_cookie_ok_b48(0x0000_2B99_2DDFA232u64, 0x0000_2B99_2DDFA232u64)
+    assert !gs_cookie_ok_b48(0x0001_2B99_2DDFA232u64, 0x0001_2B99_2DDFA232u64)
+    assert !gs_cookie_ok_b48(0x0000_2B99_2DDFA232u64, 0x0000_2B99_2DDFA233u64)
+
+    assert pool2_flags_valid_b48(0x40u64, 0x6761_544Eu32)
+    assert pool2_flags_valid_b48(0x101u64, 1u32)
+    assert !pool2_flags_valid_b48(0x0u64, 1u32)
+    assert !pool2_flags_valid_b48(0xC0u64, 1u32)
+    assert !pool2_flags_valid_b48(0x40u64, 0u32)
+    assert !pool2_flags_valid_b48(0x1040u64, 1u32)
+    assert !pool2_flags_valid_b48(0x50u64, 1u32)
+    assert !pool2_flags_valid_b48(0x840u64, 1u32)
+
+    assert encode_pte_link_b48(0u64, 0xFFFF_F680_0000_0000u64, 0u64) == 0xFFFF_FFFF_FE00_03E0u64
+    assert encode_pte_link_b48(0u64, 0xFFFF_F680_0000_0000u64, 0x8000_0000_0000_0000u64) == 0xFFFF_FFFF_FE00_03F0u64
+    assert encode_pte_link_b48(0u64, 0xFFFF_F680_0000_0000u64, 0x0000_0000_0000_1000u64) == 0xFFFF_FFFF_FE00_13E0u64
+    assert encode_pte_link_b48(0xFFFF_F6C0_0000_0008u64, 0xFFFF_F680_0000_0000u64, 0u64) == 0x0000_0000_0200_03E0u64
+    assert encode_pte_link_b48(0xFFFF_F6C0_0000_0008u64, 0xFFFF_F680_0000_0000u64, 0x0000_0000_0000_1000u64) == 0x0000_0000_0200_13E0u64
+
+    assert inc_share_count_hi_b48(0x0000_03FF_0000_0000u64, 1u64) == 0x0000_0000_0000_0000u64
+    assert inc_share_count_hi_b48(0xFFFF_FC05_ABCD_EF01u64, 3u64) == 0xFFFF_FC08_ABCD_EF01u64
+    assert inc_share_count_lo_b48(0x0000_0000_03FF_0000u64, 1u64) == 0x0000_0000_0000_0000u64
+    assert inc_share_count_lo_b48(0x1234_5678_0005_9999u64, 4u64) == 0x1234_5678_0009_9999u64
+
+    assert !pool_hi32_mismatch_b48(0x0012_0000_0000_0000u64, 0x0002_0000_0000_0000u64, 0x0010_0000_0000_0000u64)
+    assert pool_hi32_mismatch_b48(0x0013_0000_0000_0000u64, 0x0002_0000_0000_0000u64, 0x0010_0000_0000_0000u64)
+    assert pool_hop_offset_b48(0x0000_0005_0000_0000u64, 0x0000_0001_0000_0000u64, 0x0000_0000_0000_0000u64) == 0x40u64
+    assert pool_hop_offset_b48(0x0000_0005_0000_0000u64, 0x0000_0005_0000_0000u64, 0x0000_0000_0000_0000u64) == 0u64
+}
+
+test "batch49 ci_mod_arg6, ca_prot_allowed, and ca_merge_low12 helpers" {
+    assert ci_mod_arg6_b49(0u32, 0u32) == 0x0200_0000u32
+    assert ci_mod_arg6_b49(0u32, 2u32) == 0u32
+    assert ci_mod_arg6_b49(0u32, 8u32) == 0x0280_0000u32
+    assert ci_mod_arg6_b49(0u32, 10u32) == 0x0080_0000u32
+
+    assert ca_prot_allowed_b49(4u8)
+    assert ca_prot_allowed_b49(6u8)
+    assert ca_prot_allowed_b49(7u8)
+    assert ca_prot_allowed_b49(8u8)
+    assert ca_prot_allowed_b49(12u8)
+    assert ca_prot_allowed_b49(14u8)
+    assert !ca_prot_allowed_b49(0u8)
+    assert !ca_prot_allowed_b49(5u8)
+    assert !ca_prot_allowed_b49(15u8)
+
+    assert ca_merge_low12_b49(0xABCD_EF99u32, 0x1234_5678u32) == 0xABCD_E678u32
+}
+
+test "batch50 ab_should_wake_pushlock, ab_lock_key, and ab_entry_matches" {
+    assert ab_should_wake_pushlock_b50(0x02u64)
+    assert ab_should_wake_pushlock_b50(0x13u64)
+    assert !ab_should_wake_pushlock_b50(0x00u64)
+    assert !ab_should_wake_pushlock_b50(0x06u64)
+    assert !ab_should_wake_pushlock_b50(0x04u64)
+
+    assert ab_lock_key_b50(0xFFFF_8000_1234_567Fu64) == 0x7FFF_8000_1234_567Cu64
+    assert ab_entry_matches_b50(0xFFFF_8000_1234_567Cu64, 1u8, 0xFFFF_8000_1234_567Eu64)
+    assert !ab_entry_matches_b50(0xFFFF_8000_1234_567Du64, 1u8, 0xFFFF_8000_1234_567Cu64)
+    assert !ab_entry_matches_b50(0xFFFF_8000_1234_567Cu64, 0u8, 0xFFFF_8000_1234_567Cu64)
+    assert !ab_entry_matches_b50(0xFFFF_8000_1234_5680u64, 1u8, 0xFFFF_8000_1234_567Cu64)
+}
+
+test "batch51 signing level, retry status, alloc attrs, and hex nibble helpers" {
+    assert merge_signing_level_b51(0x32u8, 0x0Cu8) == 0x3Cu8
+    assert merge_signing_level_b51(0x15u8, 0xF8u8) == 0x18u8
+
+    assert sec_retry_status_b51(-1073741740i32)
+    assert sec_retry_status_b51(-1073740682i32)
+    assert !sec_retry_status_b51(0i32)
+    assert !sec_retry_status_b51(-1073741811i32)
+
+    assert sec_open_alloc_attrs_b51(0u32) == 0x0010_0000u32
+    assert sec_open_alloc_attrs_b51(0x8000_0000u32) == 0x0050_0000u32
+
+    assert hex_nibble_utf16_b51(0u8) == 0x30u16
+    assert hex_nibble_utf16_b51(9u8) == 0x39u16
+    assert hex_nibble_utf16_b51(10u8) == 0x61u16
+    assert hex_nibble_utf16_b51(15u8) == 0x66u16
+}
+
+test "batch52 worker cap, ab slot bit, pfn wait blk insert, and mm_load flags" {
+    assert clamp_worker_cap_b52(0u64) == 0x14u32
+    assert clamp_worker_cap_b52(0x13u64 << 15u64) == 0x14u32
+    assert clamp_worker_cap_b52(0x25u64 << 15u64) == 0x25u32
+    assert clamp_worker_cap_b52(0x90u64 << 15u64) == 0x80u32
+
+    assert ab_slot_bit_b52(0u8) == 1u16
+    assert ab_slot_bit_b52(5u8) == 32u16
+    assert ab_slot_bit_b52(7u8) == 128u16
+    assert ab_slot_bit_b52(8u8) == 0u16
+    assert ab_slot_bit_b52(31u8) == 0u16
+    assert ab_slot_bit_b52(32u8) == 1u16
+
+    assert insert_wait_blk_pfn0_b52(0xABCD_EF00_1234_5679u64, 0xFFFF_8000_1234_56C0u64) == 0xABCD_E000_0246_8AD9u64
+    assert insert_wait_blk_pfn0_b52(0x0000_0000_0000_0000u64, 0xFFFF_FFFF_FFFF_FFC0u64) == 0x0000_0FFF_FFFF_FFF8u64
+
+    assert !mm_load_flags_invalid_b52(0u32)
+    assert !mm_load_flags_invalid_b52(3u32)
+    assert !mm_load_flags_invalid_b52(0x8000_0003u32)
+    assert mm_load_flags_invalid_b52(4u32)
+    assert mm_load_flags_invalid_b52(0x0001_0000u32)
+}

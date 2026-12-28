@@ -1,0 +1,394 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-51: `v86_opt45` `0x7f(8)` call-chain frame eaters
+// (see analysis/specs/NT-MM-FRAME-FAST-0013.md §2.1-2.4; zero SEH, zero DVRT movabs, zero RETADDR):
+//   - sub_14020867c (0x20867c — .text, 142 B, +240 B delta, 18 callers, PsLoadedModuleResource acquire wrapper)
+//   - sub_140452d88 (0x452d88 — .text, 459 B, +192 B delta, argc = 13, _NB_FAST_ARGC_GT4, section create retry/signing)
+//   - sub_14096d5e0 (0x96d5e0 — PAGE,  618 B,  +64 B delta, argc = 13, _NB_FAST_ARGC_GT4, section create orchestrator)
+//   - sub_140a3073c (0xa3073c — PAGE,  765 B, +128 B delta, argc = 4, driver open / KD-cache / section loader)
+// Direct pure-Blood call chain eliminates `.bthnk` crossings: 0xa30454 -> 0xa3073c -> 0x452d88 -> 0x96d5e0 -> 0x96d850.
+
+namespace north_ntos_fast
+
+// Target 1 (0x20867c) globals & callees
+pub const NT_RVA_B51_PS_LOADED_MOD_RES: u64 = 0x00EF_5420u64
+pub const NT_RVA_B51_PS_MOD_RES_OWNER: u64 = 0x00E2_D950u64
+pub const NT_RVA_B51_PS_MOD_RES_DEPTH: u64 = 0x00E2_D958u64
+pub const NT_RVA_B51_EX_ACQ_RES_EXCL: u64 = 0x0021_E620u64
+pub const NT_RVA_B51_KI_CHECK_APC: u64 = 0x0034_C250u64
+
+// Target 2 (0x452d88) globals & callees
+pub const NT_RVA_B51_DELAY_500MS: u64 = 0x0001_4D98u64
+pub const NT_RVA_B51_KE_DELAY_EXEC: u64 = 0x0021_2D50u64
+pub const NT_RVA_B51_SEC_TO_CA: u64 = 0x002A_B9D0u64
+pub const NT_RVA_B51_CA_REL_TOK: u64 = 0x002F_0920u64
+pub const NT_RVA_B51_CA_ACQ_TOK: u64 = 0x003C_A2D0u64
+pub const NT_RVA_B51_CA_UPD_TOK: u64 = 0x0045_31B4u64
+pub const NT_RVA_B51_PS_REF_PRIM_TOK: u64 = 0x009A_F520u64
+pub const NT_RVA_B51_SE_COMPARE_SIGN: u64 = 0x009F_FA30u64
+
+// Target 3 (0x96d5e0) globals & callees
+pub const NT_RVA_B51_SEC_TRACE_FLAGS: u64 = 0x00FC_6B44u64
+pub const NT_RVA_B51_EX_FREE_POOL_TAG_OBJ: u64 = 0x0025_F700u64
+pub const NT_RVA_B51_MEMSET: u64 = 0x006C_3A40u64
+pub const NT_RVA_B51_SEC_POST_HOOK: u64 = 0x007F_ACB8u64
+pub const NT_RVA_B51_SEC_RESIZE: u64 = 0x0096_C360u64
+pub const NT_RVA_B51_SEC_FINALIZE: u64 = 0x0096_DC1Cu64
+pub const NT_RVA_B51_SEC_SETUP_FILE: u64 = 0x0096_DFA0u64
+pub const NT_RVA_B51_SEC_SETUP_PAGE: u64 = 0x0096_EA18u64
+
+// Target 4 (0xa3073c) globals & callees
+pub const NT_RVA_B51_KD_PREFIX_USTR: u64 = 0x0000_BED0u64
+pub const NT_RVA_B51_KD_UNDERSCORE_W: u64 = 0x00AF_D870u64
+pub const NT_RVA_B51_KD_PULL_FMT: u64 = 0x00B0_07B0u64
+pub const NT_RVA_B51_KD_USED_FLAG: u64 = 0x00E2_D96Cu64
+pub const NT_RVA_B51_KD_NOT_PRESENT: u64 = 0x00F4_6C40u64
+pub const NT_RVA_B51_KD_ENABLED: u64 = 0x00F4_6C78u64
+pub const NT_RVA_B51_KD_CACHE_FLAGS: u64 = 0x00FC_3A00u64
+pub const NT_RVA_B51_DBG_PRINT_EX: u64 = 0x002C_F760u64
+pub const NT_RVA_B51_SHA_HASH_NAME: u64 = 0x004A_A0F0u64
+pub const NT_RVA_B51_KD_EXTRA_NAME: u64 = 0x004D_BD84u64
+pub const NT_RVA_B51_ZW_OPEN_FILE: u64 = 0x006A_A470u64
+pub const NT_RVA_B51_OB_CLOSE_HANDLE: u64 = 0x008B_DF90u64
+pub const NT_RVA_B51_LDR_FAIL_LOG: u64 = 0x00A3_0A8Cu64
+pub const NT_RVA_B51_EX_FREE_POOL_TAG: u64 = 0x00B8_0870u64
+pub const NT_RVA_B51_KD_PULL_FILE: u64 = 0x00B8_4618u64
+
+pub const TAG_DFLT_B51: u32 = 0x746C_6644u32
+pub const TAG_MMSC_B51: u64 = 0x6353_6D4Du64
+pub const TAG_MMCS_B51: u32 = 0x4353_6D4Du32
+pub const TAG_MMCP_B51: u64 = 0x7043_4D4Du64
+pub const TAG_MMKD_B51: u32 = 0x644B_6D4Du32
+pub const STATUS_FILE_LOCK_CONFLICT_B51: i32 = -1073741740i32  // 0xC0000054
+pub const STATUS_RETRY_476_B51: i32 = -1073740682i32           // 0xC0000476
+
+// ============================================================================
+// Pure unit-testable helpers
+// ============================================================================
+
+@overflow(wrap)
+pub fn merge_signing_level_b51(cur: u8, req: u8) -> u8 {
+    (cur & 0x30u8) | (req & 0x0Fu8)
+}
+
+@overflow(wrap)
+pub fn sec_retry_status_b51(st: i32) -> bool {
+    st == STATUS_FILE_LOCK_CONFLICT_B51 || st == STATUS_RETRY_476_B51
+}
+
+@overflow(wrap)
+pub fn sec_open_alloc_attrs_b51(flags: u32) -> u32 {
+    0x0010_0000u32 | (if flags.to_i32() < 0i32 { 0x0040_0000u32 } else { 0u32 })
+}
+
+@overflow(wrap)
+pub fn hex_nibble_utf16_b51(n: u8) -> u16 {
+    let v = (n & 0x0Fu8).to_u16()
+    if v < 10u16 { 0x30u16 + v } else { 0x61u16 + (v - 10u16) }
+}
+
+// ============================================================================
+// Target 1: sub_14020867c (PsLoadedModuleResource acquire wrapper)
+// ============================================================================
+
+@export("nb_fast_sub_14020867c")
+@overflow(wrap)
+pub fn nb_fast_sub_14020867c(exclusive: u32) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let thread = Hal.gs_load_u64(0x188u64)
+    Hal.raw_store_u16(thread + 0x1E6u64, Hal.raw_load_u16(thread + 0x1E6u64) - 1u16)
+    Hal.raw_store_u16(thread + 0x1E4u64, Hal.raw_load_u16(thread + 0x1E4u64) - 1u16)
+    let res = base + NT_RVA_B51_PS_LOADED_MOD_RES
+    if exclusive == 0u32 {
+        let _ = nb_fast_ExAcquireResourceSharedLite(res, 1u8)
+    } else {
+        let _ = Hal.call_va2(base + NT_RVA_B51_EX_ACQ_RES_EXCL, res, 1u64)
+        let d = Hal.raw_load_u32(base + NT_RVA_B51_PS_MOD_RES_DEPTH)
+        if d == 0u32 {
+            Hal.raw_store_u64(base + NT_RVA_B51_PS_MOD_RES_OWNER, thread)
+        }
+        Hal.raw_store_u32(base + NT_RVA_B51_PS_MOD_RES_DEPTH, d + 1u32)
+    }
+    Hal.raw_store_u32(thread + 0x5B0u64, Hal.raw_load_u32(thread + 0x5B0u64) + 1u32)
+    let new_apc = Hal.raw_load_u16(thread + 0x1E6u64) + 1u16
+    Hal.raw_store_u16(thread + 0x1E6u64, new_apc)
+    if new_apc == 0u16 {
+        let apc_head = thread + 0x98u64
+        if Hal.raw_load_u64(apc_head) != apc_head {
+            let _ = Hal.call_va0(base + NT_RVA_B51_KI_CHECK_APC)
+        }
+    }
+    thread
+}
+
+// ============================================================================
+// Target 3: sub_14096d5e0 (Section creation orchestrator; PAGE, argc = 13)
+// ============================================================================
+
+@export("nb_fast_sub_14096d5e0")
+@overflow(wrap)
+pub fn nb_fast_sub_14096d5e0(
+    out_sec: u64,
+    arg2: u64,
+    arg3: u64,
+    arg4: u32,
+    alloc_attrs: u32,
+    flags: u32,
+    arg7: u64,
+    prot_idx: u8,
+    arg9: u64,
+    file_obj: u64,
+    flag11: u8,
+    arg12: u32,
+    ext: u64,
+) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let saved_bit24: u32 = 0u32
+    let ca_buf: [u64; 25] = [
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+        0u64, 0u64, 0u64, 0u64, 0u64,
+    ]
+    let ca = Hal.buf_ptr(mut ca_buf)
+    let st: i32 = 0i32
+
+    while true {
+        let _ = Hal.call_va3(base + NT_RVA_B51_MEMSET, ca, 0u64, 0xC8u64)
+        st = nb_fast_sub_14096d850(
+            ca, arg2, arg3, arg4, alloc_attrs, flags, arg7, prot_idx, arg9, file_obj, flag11, arg12, ext,
+        )
+        if st < 0i32 {
+            break
+        }
+        Hal.raw_store_u32(ca, Hal.raw_load_u32(ca) | saved_bit24)
+        if Hal.raw_load_u64(ca + 0x28u64) != 0u64 || Hal.raw_load_u64(ca + 0x30u64) != 0u64 {
+            st = Hal.call_va1(base + NT_RVA_B51_SEC_SETUP_FILE, ca).to_i32()
+        } else {
+            st = Hal.call_va1(base + NT_RVA_B51_SEC_SETUP_PAGE, ca).to_i32()
+        }
+        if sec_retry_status_b51(st) {
+            let p_obj = Hal.raw_load_u64(ca + 0xB0u64)
+            if p_obj != 0u64 {
+                let _ = Hal.call_va2(base + NT_RVA_B51_EX_FREE_POOL_TAG_OBJ, p_obj, TAG_MMCP_B51)
+            }
+            saved_bit24 = Hal.raw_load_u32(ca) & 0x0100_0000u32
+            continue
+        }
+        if st < 0i32 {
+            break
+        }
+        st = Hal.call_va1(base + NT_RVA_B51_SEC_FINALIZE, ca).to_i32()
+        if st < 0i32 {
+            break
+        }
+        let subsec = Hal.raw_load_u64(ca + 0x40u64)
+        let sec = Hal.raw_load_u64(ca + 0x90u64)
+        let cur_end = Hal.atomic_cmpxchg_u64(
+            Hal.raw_load_u64(subsec) + 0x18u64,
+            0xFFFF_FFFF_FFFF_FFFFu64,
+            0xFFFF_FFFF_FFFF_FFFFu64,
+        )
+        let ca0 = Hal.raw_load_u32(ca)
+        let sec_sz = Hal.raw_load_u64(sec + 0x30u64)
+        if ((ca0 & 0x09u32) == 0u32 && (Hal.raw_load_u32(subsec + 0x38u64) & 0x8000u32) != 0u32)
+            || sec_sz > cur_end
+        {
+            let old_sz_buf: [u64; 1] = [sec_sz]
+            let old_sz_ptr = Hal.buf_ptr(mut old_sz_buf)
+            Hal.raw_store_u64(sec + 0x30u64, cur_end)
+            st = Hal.call_va3(base + NT_RVA_B51_SEC_RESIZE, sec, old_sz_ptr, (ca0 & 1u32).to_u64()).to_i32()
+            if st < 0i32 {
+                let _ = nb_fast_obf_dereference_object_with_tag(sec, TAG_MMCS_B51)
+                break
+            }
+        }
+        Hal.raw_store_u64(out_sec, sec)
+        if (Hal.raw_load_u32(base + NT_RVA_B51_SEC_TRACE_FLAGS) & 0x0040_0001u32) != 0u32
+            && Hal.raw_load_u64(subsec + 0x40u64) == 0u64
+        {
+            let _ = Hal.call_va2(base + NT_RVA_B51_SEC_POST_HOOK, sec, 1u64)
+        }
+        break
+    }
+
+    let cleanup_obj = Hal.raw_load_u64(ca + 0xB0u64)
+    if cleanup_obj != 0u64 {
+        let _ = Hal.call_va2(base + NT_RVA_B51_EX_FREE_POOL_TAG_OBJ, cleanup_obj, TAG_MMCP_B51)
+    }
+    st
+}
+
+// ============================================================================
+// Target 2: sub_140452d88 (Section creation retry & signing wrapper; argc = 13)
+// ============================================================================
+
+@export("nb_fast_sub_140452d88")
+@overflow(wrap)
+pub fn nb_fast_sub_140452d88(
+    out_sec: u64,
+    _unused_arg2: u64,
+    obj_attr_or_arg3: u64,
+    _unused_arg4: u64,
+    arg5: u32,
+    alloc_attrs: u32,
+    flags: u32,
+    file_handle: u64,
+    _unused_arg9: u64,
+    _unused_arg10: u64,
+    arg11: u32,
+    flag_token: u32,
+    req_level: u8,
+) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let local_sec_buf: [u64; 1] = [0u64]
+    let local_sec_ptr = Hal.buf_ptr(mut local_sec_buf)
+    let signing_level: u8 = 0u8
+    let token: u64 = 0u64
+
+    if flag_token != 0u32 {
+        let proc = Hal.raw_load_u64(Hal.gs_load_u64(0x188u64) + 0xB8u64)
+        signing_level = Hal.raw_load_u8(proc + 0x5F9u64)
+        token = Hal.call_va1(base + NT_RVA_B51_PS_REF_PRIM_TOK, proc)
+        if req_level != 0u8
+            && Hal.call_va2(base + NT_RVA_B51_SE_COMPARE_SIGN, signing_level.to_u64(), req_level.to_u64()).to_u8() == 0u8
+        {
+            signing_level = merge_signing_level_b51(signing_level, req_level)
+        }
+    }
+
+    let st: i32 = 0i32
+    while true {
+        st = nb_fast_sub_14096d5e0(
+            local_sec_ptr, obj_attr_or_arg3, 0u64, arg5, alloc_attrs, flags, token,
+            signing_level, file_handle, 0u64, 0u8, arg11, 0u64,
+        )
+        if st == STATUS_FILE_LOCK_CONFLICT_B51 {
+            let _ = Hal.call_va3(base + NT_RVA_B51_KE_DELAY_EXEC, 0u64, 0u64, base + NT_RVA_B51_DELAY_500MS)
+            continue
+        }
+        break
+    }
+
+    if token != 0u64 {
+        let _ = nb_fast_obf_dereference_object_with_tag(token, TAG_DFLT_B51)
+    }
+    if st < 0i32 {
+        return st
+    }
+    let sec = Hal.raw_load_u64(local_sec_ptr)
+    Hal.raw_store_u64(out_sec, sec)
+    let ca = Hal.call_va1(base + NT_RVA_B51_SEC_TO_CA, sec)
+    if ca != 0u64 && Hal.raw_load_u64(ca + 0x40u64) != 0u64 {
+        let tok = Hal.call_va3(base + NT_RVA_B51_CA_ACQ_TOK, ca, TAG_MMSC_B51, 0u64)
+        let _ = Hal.call_va1(base + NT_RVA_B51_CA_UPD_TOK, tok)
+        let _ = Hal.call_va3(base + NT_RVA_B51_CA_REL_TOK, ca + 0x40u64, tok, TAG_MMSC_B51)
+    }
+    st
+}
+
+// ============================================================================
+// Target 4: sub_140a3073c (Driver file open / KD-cache / section loader; PAGE)
+// ============================================================================
+
+@export("nb_fast_sub_140a3073c")
+@overflow(wrap)
+pub fn nb_fast_sub_140a3073c(name: u64, handle_in: u64, flags: u32, out_sec: u64) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    Hal.raw_store_u64(out_sec, 0u64)
+    Hal.raw_store_u8(base + NT_RVA_B51_KD_USED_FLAG, 1u8)
+
+    let local_sec_buf: [u64; 1] = [0u64]
+    let local_sec_ptr = Hal.buf_ptr(mut local_sec_buf)
+    let handle_buf: [u64; 1] = [0u64]
+    let handle_ptr = Hal.buf_ptr(mut handle_buf)
+    let iosb_buf: [u64; 2] = [0u64, 0u64]
+    let iosb_ptr = Hal.buf_ptr(mut iosb_buf)
+    let cached_buf: [u64; 2] = [0u64, 0u64]
+    let cached_ptr = Hal.buf_ptr(mut cached_buf)
+    let extra_buf: [u64; 2] = [0u64, 0u64]
+    let extra_ptr = Hal.buf_ptr(mut extra_buf)
+    let file_handle = handle_in
+
+    if handle_in == 0u64 {
+        let open_name = name
+        let pool_buf: u64 = 0u64
+        if Hal.raw_load_u8(base + NT_RVA_B51_KD_ENABLED) != 0u8
+            && Hal.raw_load_u8(base + NT_RVA_B51_KD_NOT_PRESENT) == 0u8
+        {
+            if (Hal.raw_load_u32(base + NT_RVA_B51_KD_CACHE_FLAGS) & 0x08u32) != 0u32 {
+                let max_len: u32 = 0xB0u32
+                let st_ex = Hal.call_va2(base + NT_RVA_B51_KD_EXTRA_NAME, name, extra_ptr).to_i32()
+                let ex_len = Hal.raw_load_u16(extra_ptr).to_u32()
+                if st_ex >= 0i32 && ex_len != 0u32 && (0xB2u32 + ex_len) <= 0xFFFFu32 {
+                    max_len = 0xB2u32 + ex_len
+                } else {
+                    Hal.raw_store_u16(extra_ptr, 0u16)
+                }
+                Hal.raw_store_u16(cached_ptr + 2u64, max_len.to_u16())
+                pool_buf = nb_fast_sub_140b800f0(0x40u64, max_len.to_u64(), TAG_MMKD_B51)
+            }
+            if pool_buf != 0u64 {
+                Hal.raw_store_u64(cached_ptr + 8u64, pool_buf)
+                let digest_buf: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+                let digest_ptr = Hal.buf_ptr(mut digest_buf)
+                let _ = Hal.call_va3(
+                    base + NT_RVA_B51_SHA_HASH_NAME,
+                    Hal.raw_load_u64(name + 8u64),
+                    Hal.raw_load_u16(name).to_u64(),
+                    digest_ptr,
+                )
+                nb_fast_rtl_copy_unicode_string(cached_ptr, base + NT_RVA_B51_KD_PREFIX_USTR)
+                let hex_buf: [u64; 1] = [0u64]
+                let hex_ptr = Hal.buf_ptr(mut hex_buf)
+                let bi: u64 = 0u64
+                while bi < 32u64 {
+                    let b = Hal.raw_load_u8(digest_ptr + bi)
+                    Hal.raw_store_u16(hex_ptr, hex_nibble_utf16_b51(b >> 4u8))
+                    Hal.raw_store_u16(hex_ptr + 2u64, hex_nibble_utf16_b51(b))
+                    Hal.raw_store_u16(hex_ptr + 4u64, 0u16)
+                    let _ = nb_fast_rtl_append_unicode_to_string(cached_ptr, hex_ptr)
+                    bi = bi + 1u64
+                }
+                if Hal.raw_load_u16(extra_ptr) != 0u16 {
+                    let _ = nb_fast_rtl_append_unicode_to_string(cached_ptr, base + NT_RVA_B51_KD_UNDERSCORE_W)
+                    let _ = nb_fast_rtl_append_unicode_string_to_string(cached_ptr, extra_ptr)
+                }
+                open_name = cached_ptr
+            }
+            let st_kd = Hal.call_va2(base + NT_RVA_B51_KD_PULL_FILE, name, open_name).to_i32()
+            if st_kd >= 0i32 {
+                let _ = Hal.call_va4(base + NT_RVA_B51_DBG_PRINT_EX, 0x66u64, 2u64, base + NT_RVA_B51_KD_PULL_FMT, name)
+            } else {
+                open_name = name
+            }
+        }
+        let oa_buf: [u64; 6] = [0x30u64, 0u64, open_name, 0x240u64, 0u64, 0u64]
+        let oa_ptr = Hal.buf_ptr(mut oa_buf)
+        let st_open = Hal.call_va6(base + NT_RVA_B51_ZW_OPEN_FILE, handle_ptr, 0x20u64, oa_ptr, iosb_ptr, 5u64, 0u64).to_i32()
+        if pool_buf != 0u64 {
+            let _ = Hal.call_va2(base + NT_RVA_B51_EX_FREE_POOL_TAG, pool_buf, 0u64)
+        }
+        if st_open < 0i32 {
+            return st_open
+        }
+        file_handle = Hal.raw_load_u64(handle_ptr)
+    }
+
+    let oa2_buf: [u64; 6] = [0x30u64, 0u64, 0u64, 0x240u64, 0u64, 0u64]
+    let oa2_ptr = Hal.buf_ptr(mut oa2_buf)
+    let alloc_attrs = sec_open_alloc_attrs_b51(flags)
+    let flags_s = (flags >> 27u32) & 8u32
+    let st = nb_fast_sub_140452d88(
+        local_sec_ptr, 0u64, oa2_ptr, 0u64, 0x10u32, alloc_attrs, flags_s,
+        file_handle, 0u64, 0u64, 0xFFFF_FFFFu32, 0u32, 0u8,
+    )
+    let opened = Hal.raw_load_u64(handle_ptr)
+    if opened != 0u64 {
+        let _ = Hal.call_va2(base + NT_RVA_B51_OB_CLOSE_HANDLE, opened, 0u64)
+    }
+    if st < 0i32 {
+        let _ = Hal.call_va4(base + NT_RVA_B51_LDR_FAIL_LOG, name, 0u64, 0u64, st.to_u64())
+        return st
+    }
+    Hal.raw_store_u64(out_sec, Hal.raw_load_u64(local_sec_ptr))
+    0i32
+}

@@ -1,0 +1,497 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-44: `v78` `0x7f(8)` kernel-stack frame eaters
+// (see analysis/specs/NT-MM-FRAME-FAST-0005.md; zero SEH, zero base-relocs, zero RETADDR):
+//   - sub_1402ba550 (0x2ba550 — 11 chunks, 853 B, 160 B -> 64 B native, argc = 4, 18 callers)
+//   - sub_1402b87d0 (0x2b87d0 — 1 chunk, 63 B, 144 B -> 48 B native, argc = 2, 11 callers)
+//   - sub_14029d980 (0x29d980 — 1 chunk, 248 B, 144 B -> 48 B native, argc = 4, 26 callers)
+//   - sub_1402538f0 (0x2538f0 — 1 chunk, 474 B, 176 B -> 64 B native, argc = 1, 1 DVRT via pfn_database_b40, 16 callers)
+//   - sub_1402ba900 (0x2ba900 — 8 chunks, 617 B, 368 B -> 112 B native, argc = 5, _NB_FAST_ARGC_GT4, 1 caller)
+
+namespace north_ntos_fast
+
+// Globals & data RVAs
+pub const NT_RVA_B44_PFN_RUN_CACHE: u64 = 0x00E2_DC00u64
+pub const NT_RVA_B44_PFN_RUN_MAX: u64 = 0x00E2_DC04u64
+pub const NT_RVA_B44_PFN_RUN_TABLE: u64 = 0x00E2_DC60u64
+pub const NT_RVA_B44_PFN_EXT_EN: u64 = 0x00E2_DC68u64
+pub const NT_RVA_B44_PFN_COLOR_MOD: u64 = 0x00E2_DD00u64
+pub const NT_RVA_B44_SYS_PARTITION: u64 = 0x00E3_8D40u64
+pub const NT_RVA_B44_STK_INIT: u64 = 0x00F0_FEE8u64
+pub const NT_RVA_B44_BOOT_PRCB: u64 = 0x00F1_0450u64
+pub const NT_RVA_B44_STK_FALLBACK: u64 = 0x00F4_6BACu64
+pub const NT_RVA_B44_STD_STK_SZ: u64 = 0x00FC_5020u64
+pub const NT_RVA_B44_ISR_STK_SZ: u64 = 0x00FC_505Cu64
+pub const NT_RVA_B44_IST_STK_SZ: u64 = 0x00FC_5060u64
+pub const NT_RVA_B44_EXC_STK_SZ: u64 = 0x00FC_507Cu64
+pub const NT_RVA_B44_MAX_EXP_SZ: u64 = 0x00FC_519Cu64
+pub const NT_RVA_B44_EXP_DBL_EN: u64 = 0x00FC_ECA8u64
+pub const NT_RVA_B44_IST_ALT_CFG: u64 = 0x0120_1840u64
+
+// Callee RVAs
+pub const NT_RVA_B44_EXPAND_INLINE: u64 = 0x0020_4590u64
+pub const NT_RVA_B44_PFN_EXT_LOOKUP: u64 = 0x0025_7EF4u64
+pub const NT_RVA_B44_COMMIT_CHARGE: u64 = 0x0029_DBD0u64
+pub const NT_RVA_B44_RES_CHARGE_FORCED: u64 = 0x002A_0E10u64
+pub const NT_RVA_B44_RES_CHARGE: u64 = 0x002A_1D20u64
+pub const NT_RVA_B44_GET_IE: u64 = 0x002B_A8E0u64
+pub const NT_RVA_B44_CALLOUT_DISPATCH: u64 = 0x002B_B100u64
+pub const NT_RVA_B44_COMMIT_ROLLBACK: u64 = 0x0030_1020u64
+pub const NT_RVA_B44_IST_EXTRA_CHK: u64 = 0x0041_FE44u64
+pub const NT_RVA_B44_KE_BUGCHECK_EX: u64 = 0x004F_D130u64
+pub const NT_RVA_B44_GET_RSP: u64 = 0x006A_DD90u64
+
+// Constants
+pub const STK_SENTINEL_LOW_B44: u64 = 0xFFFF_8000_0000_0000u64
+pub const STK_SENTINEL_HIGH_B44: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+pub const PFN_LARGE_BIT40_B44: u64 = 0x0000_0100_0000_0000u64
+
+pub const STATUS_COMMITMENT_LIMIT_B44: i32 = -1073741523i32      // 0xC000012D
+pub const STATUS_INSUFF_RES_B44: i32 = -1073741670i32            // 0xC000009A
+pub const STATUS_BAD_STK_SZ_B44: i32 = -1073741583i32            // 0xC00000F1
+pub const STATUS_BAD_STK_IRQL_B44: i32 = -1073741582i32          // 0xC00000F2
+pub const STATUS_BAD_STK_EXTRA_B44: i32 = -1073741581i32         // 0xC00000F3
+pub const STATUS_INLINE_STK_OK_B44: i32 = -1073740661i32         // 0xC000048B
+
+// ============================================================================
+// Pure unit-testable helpers
+// ============================================================================
+
+@overflow(wrap)
+pub fn map_charge_flags_b44(flags: u32) -> u32 {
+    let cf0 = if (flags & 0x02u32) != 0u32 { 0x01u32 } else { 0u32 }
+    let cf1 = if (flags & 0x04u32) != 0u32 { 0x02u32 } else { 0u32 }
+    let cf2 = if (flags & 0x08u32) != 0u32 { 0x10u32 } else { 0u32 }
+    cf0 | cf1 | cf2
+}
+
+// Returns `(ok, next)`. `ok == false` when `pages > cur` or `cur == 0xFFFFFFFF` (QUIRK-MM-CHG-0002).
+@overflow(wrap)
+pub fn try_sub_pcpu_cache_ok_b44(cur: u32, pages: u64) -> bool {
+    cur != 0xFFFF_FFFFu32 && pages <= cur.to_u64()
+}
+
+@overflow(wrap)
+pub fn try_sub_pcpu_cache_val_b44(cur: u32, pages: u64) -> u32 {
+    cur - pages.to_u32()
+}
+
+@overflow(wrap)
+pub fn pfn_class_shift_b44(cls: u32) -> u64 {
+    if cls == 0u32 {
+        18u64
+    } else if cls == 1u32 {
+        9u64
+    } else if cls == 2u32 {
+        4u64
+    } else {
+        0u64
+    }
+}
+
+// Preserves QUIRK-MM-RUN-0002: bit 15 is set iff `cls != 3 && pfn_idx < 0x100000`.
+@overflow(wrap)
+pub fn pack_pfn_desc_b44(p20: u32, cls: u32, node: u32, ext: u32, color: u8, pfn_idx: u64) -> u32 {
+    let p20_hi2 = (p20 >> 16u32) & 0xC0u32
+    let base = (((((p20_hi2 | ((cls & 3u32) << 4u32)) << 3u32) | (node & 0x3Fu32)) << 1u32) | (ext & 1u32)) << 8u32
+    let res = base | color.to_u32()
+    if (cls & 3u32) != 3u32 && pfn_idx < 0x10_0000u64 {
+        res | 0x8000u32
+    } else {
+        res
+    }
+}
+
+@overflow(wrap)
+pub fn range_contains_half_open_b44(sp: u64, high: u64, size: u64) -> bool {
+    let low = high - size
+    sp >= low && sp < high
+}
+
+@overflow(wrap)
+pub fn range_contains_inclusive_b44(sp: u64, high: u64, size: u64) -> bool {
+    let low = high - size
+    sp >= low && sp <= high
+}
+
+// Returns `(low, high)` matching target double-read stabilization rule.
+@overflow(wrap)
+pub fn stabilize_stack_low_b44(low1: u64, low2: u64, high1: u64, high2: u64) -> u64 {
+    if high1 != high2 || low1 > low2 || low2 >= high2 {
+        low1
+    } else {
+        low2
+    }
+}
+
+// Returns `0` on success (use `compute_expand_size_b44`), else negative NTSTATUS.
+@overflow(wrap)
+pub fn validate_expand_status_b44(
+    size: u64,
+    flags: u32,
+    extra_nonnull: bool,
+    extra_bit0: bool,
+    max_sz: u32,
+    std_sz: u32,
+    dbl: bool,
+) -> i32 {
+    if size > max_sz.to_u64() {
+        return STATUS_BAD_STK_SZ_B44
+    }
+    let eff = compute_expand_size_b44(size, flags, std_sz, dbl)
+    if (flags & 0x4000_0000u32) != 0u32 {
+        if !extra_nonnull || !extra_bit0 {
+            return STATUS_BAD_STK_EXTRA_B44
+        }
+        if eff > std_sz.to_u64() {
+            return STATUS_BAD_STK_SZ_B44
+        }
+    } else if extra_nonnull && extra_bit0 {
+        return STATUS_BAD_STK_EXTRA_B44
+    }
+    0i32
+}
+
+@overflow(wrap)
+pub fn compute_expand_size_b44(size: u64, flags: u32, std_sz: u32, dbl: bool) -> u64 {
+    let eff = if dbl && size <= 0x1_1800u64 {
+        size << 1u64
+    } else {
+        size
+    }
+    if flags.to_i32() < 0i32 && eff > std_sz.to_u64() {
+        std_sz.to_u64()
+    } else {
+        eff
+    }
+}
+
+// ============================================================================
+// Internal helper
+// ============================================================================
+
+@overflow(wrap)
+fn write_stk_result_b44(kind_out: u64, low_out: u64, high_out: u64, kind: u32, low: u64, high: u64) -> u8 needs { Hal } {
+    Hal.raw_store_u32(kind_out, kind)
+    Hal.raw_store_u64(low_out, low)
+    Hal.raw_store_u64(high_out, high)
+    1u8
+}
+
+// ============================================================================
+// Target 5: sub_1402ba550 (Active kernel stack classifier & bounds check)
+// ============================================================================
+
+@export("nb_fast_sub_1402ba550")
+@overflow(wrap)
+pub fn nb_fast_sub_1402ba550(sp: u64, kind_out: u64, low_out: u64, high_out: u64) -> u8 needs { Hal } {
+    let base = Hal.image_base()
+
+    // 1. Early boot fallback
+    if Hal.raw_load_u8(base + NT_RVA_B44_STK_INIT) == 0u8
+        && (Hal.raw_load_u32(base + NT_RVA_B44_STK_FALLBACK) & 3u32) != 0u32
+    {
+        return write_stk_result_b44(kind_out, low_out, high_out, 0u32, STK_SENTINEL_LOW_B44, STK_SENTINEL_HIGH_B44)
+    }
+
+    let irql = Hal.read_cr8() & 0xFFu64
+
+    // 3. Elevated IRQL stacks (ISR, exception, DPC, boot PRCB)
+    if irql >= 2u64 {
+        let isr_hi = Hal.gs_load_u64(0x9158u64)
+        let isr_sz = Hal.raw_load_u32(base + NT_RVA_B44_ISR_STK_SZ).to_u64()
+        if range_contains_half_open_b44(sp, isr_hi, isr_sz) {
+            return write_stk_result_b44(kind_out, low_out, high_out, 6u32, isr_hi - isr_sz, isr_hi)
+        }
+        let exc_hi = Hal.gs_load_u64(0x88E8u64) + 0x50u64
+        let exc_sz = Hal.raw_load_u32(base + NT_RVA_B44_EXC_STK_SZ).to_u64()
+        if range_contains_half_open_b44(sp, exc_hi, exc_sz) {
+            return write_stk_result_b44(kind_out, low_out, high_out, 10u32, exc_hi - exc_sz, exc_hi)
+        }
+        let dpc_hi = Hal.gs_load_u64(0x3A20u64) + 0x50u64
+        let dpc_sz = Hal.raw_load_u32(base + NT_RVA_B44_STD_STK_SZ).to_u64()
+        if range_contains_half_open_b44(sp, dpc_hi, dpc_sz) {
+            return write_stk_result_b44(kind_out, low_out, high_out, 1u32, dpc_hi - dpc_sz, dpc_hi)
+        }
+        if Hal.gs_load_u64(0x20u64) == Hal.raw_load_u64(base + NT_RVA_B44_BOOT_PRCB) {
+            return write_stk_result_b44(kind_out, low_out, high_out, 7u32, STK_SENTINEL_LOW_B44, STK_SENTINEL_HIGH_B44)
+        }
+    } else if (Hal.call_va0(base + NT_RVA_B44_GET_IE) & 0xFFu64) == 0u64 {
+        // 4. Interrupt-disabled exception stack check when irql < 2
+        let exc_hi = Hal.gs_load_u64(0x88E8u64) + 0x50u64
+        let exc_sz = Hal.raw_load_u32(base + NT_RVA_B44_EXC_STK_SZ).to_u64()
+        if range_contains_half_open_b44(sp, exc_hi, exc_sz) {
+            return write_stk_result_b44(kind_out, low_out, high_out, 10u32, exc_hi - exc_sz, exc_hi)
+        }
+    }
+
+    // 5. Thread identity check
+    let thr = Hal.gs_load_u64(0x188u64)
+    if Hal.raw_load_u64(thr + 0x28u64) != Hal.gs_load_u64(0x1A8u64) {
+        return write_stk_result_b44(kind_out, low_out, high_out, 5u32, STK_SENTINEL_LOW_B44, STK_SENTINEL_HIGH_B44)
+    }
+
+    // 6. IST / alternate stack check (IF == 0 || cr8 >= 0x0F, regardless of irql >= 2)
+    let irql_now = Hal.read_cr8() & 0xFFu64
+    if irql_now >= 0x0Fu64 || (Hal.call_va0(base + NT_RVA_B44_GET_IE) & 0xFFu64) == 0u64 {
+        let kpcr_self = Hal.gs_load_u64(0x18u64)
+        let tss = Hal.raw_load_u64(kpcr_self + 0x08u64)
+        let ist_top = Hal.raw_load_u64(tss + 0x34u64)
+        let cfg = Hal.raw_load_u8(base + NT_RVA_B44_IST_ALT_CFG)
+        let sz0 = Hal.raw_load_u32(base + NT_RVA_B44_IST_STK_SZ)
+        let sz = if cfg != 0u8 { 0x1D0u64 } else { sz0.to_u64() }
+        // QUIRK-KE-STK-0002: inclusive upper bound for IST stacks
+        if range_contains_inclusive_b44(sp, ist_top, sz) {
+            return write_stk_result_b44(kind_out, low_out, high_out, 8u32, STK_SENTINEL_LOW_B44, STK_SENTINEL_HIGH_B44)
+        }
+        if cfg != 0u8 {
+            // QUIRK-KE-STK-0003: secondary IST top is indirect via *(u64*)(ist_top + 0x08), not tss + 0x3c
+            let ist2_top = Hal.raw_load_u64(ist_top + 0x08u64)
+            let sz2 = (sz0 - 0x20u32).to_u64()
+            if range_contains_inclusive_b44(sp, ist2_top, sz2) {
+                return write_stk_result_b44(kind_out, low_out, high_out, 8u32, STK_SENTINEL_LOW_B44, STK_SENTINEL_HIGH_B44)
+            }
+        }
+        if Hal.call_va2(base + NT_RVA_B44_IST_EXTRA_CHK, 2u64, sp).to_u32() != 0u32 {
+            return write_stk_result_b44(kind_out, low_out, high_out, 9u32, STK_SENTINEL_LOW_B44, STK_SENTINEL_HIGH_B44)
+        }
+    }
+
+    // 7. Thread stack classification & double-read stabilization
+    let kind: u32 = if (Hal.raw_load_u8(thr + 0x7Du64) & 1u8) != 0u8 {
+        2u32
+    } else if Hal.raw_load_u8(thr + 0x2DBu64) != 0u8 {
+        4u32
+    } else {
+        3u32
+    }
+    let low1 = Hal.raw_load_u64(thr + 0x30u64)
+    let low2 = Hal.raw_load_u64(thr + 0x30u64)
+    let high1 = Hal.raw_load_u64(thr + 0x38u64)
+    let high2 = Hal.raw_load_u64(thr + 0x38u64)
+    let low = stabilize_stack_low_b44(low1, low2, high1, high2)
+    Hal.raw_store_u32(kind_out, kind)
+    Hal.raw_store_u64(low_out, low)
+    Hal.raw_store_u64(high_out, high1)
+    if sp >= low && sp < high1 { 1u8 } else { 0u8 }
+}
+
+// ============================================================================
+// Target 1: sub_1402b87d0 (Active stack-limits query + fastfail 4)
+// ============================================================================
+
+@export("nb_fast_sub_1402b87d0")
+@overflow(wrap)
+pub fn nb_fast_sub_1402b87d0(low_out: u64, high_out: u64) -> u8 needs { Hal } {
+    let kind_buf: [u64; 1] = [0u64]
+    let kind_ptr = Hal.buf_ptr(mut kind_buf)
+    let ok = nb_fast_sub_1402ba550(kind_ptr, kind_ptr, low_out, high_out)
+    if ok == 0u8 {
+        Hal.fastfail(4u32)
+    }
+    // QUIRK-KE-STK-0001: callers (e.g. RtlUnwindEx) test al != 0 on return
+    1u8
+}
+
+// ============================================================================
+// Target 2: sub_14029d980 (Charge commit & resident pages)
+// ============================================================================
+
+@export("nb_fast_sub_14029d980")
+@overflow(wrap)
+pub fn nb_fast_sub_14029d980(partition: u64, pages: u64, arg3: u64, flags: u32) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    // QUIRK-MM-CHG-0001: flags & 1 ignores commit return and always returns 0
+    if (flags & 0x01u32) != 0u32 {
+        let _ = Hal.call_va3(base + NT_RVA_B44_COMMIT_CHARGE, partition, pages, 4u64)
+        let _ = Hal.call_va3(base + NT_RVA_B44_RES_CHARGE_FORCED, partition, pages, 0xFFFF_FFFFu64)
+        return 0i32
+    }
+
+    let commit_flags = map_charge_flags_b44(flags)
+    if Hal.call_va3(base + NT_RVA_B44_COMMIT_CHARGE, partition, pages, commit_flags.to_u64()).to_u32() == 0u32 {
+        return STATUS_COMMITMENT_LIMIT_B44
+    }
+
+    if partition == base + NT_RVA_B44_SYS_PARTITION {
+        let prcb = Hal.gs_load_u64(0x20u64)
+        let quota_addr = prcb + 0x8B9Cu64
+        let cur = Hal.raw_load_u32(quota_addr)
+        while try_sub_pcpu_cache_ok_b44(cur, pages) {
+            let next = try_sub_pcpu_cache_val_b44(cur, pages)
+            let prev = Hal.atomic_cmpxchg_u32(quota_addr, cur, next)
+            if prev == cur {
+                return 0i32
+            }
+            cur = prev
+        }
+    }
+
+    if Hal.call_va3(base + NT_RVA_B44_RES_CHARGE, partition, pages, arg3).to_u32() != 0u32 {
+        return 0i32
+    }
+    let _ = Hal.call_va3(base + NT_RVA_B44_COMMIT_ROLLBACK, partition, pages, commit_flags.to_u64())
+    STATUS_INSUFF_RES_B44
+}
+
+// ============================================================================
+// Target 3: sub_1402538f0 (PFN run lookup & packed color/class descriptor)
+// ============================================================================
+
+@export("nb_fast_sub_1402538f0")
+@overflow(wrap)
+pub fn nb_fast_sub_1402538f0(pfn_idx: u64) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let pfn_db = pfn_database_b40()
+    let pfn = pfn_from_index_b43(pfn_db, pfn_idx)
+
+    let cache_addr = base + NT_RVA_B44_PFN_RUN_CACHE
+    let idx = Hal.raw_load_u32(cache_addr)
+    let max_idx = Hal.raw_load_u32(base + NT_RVA_B44_PFN_RUN_MAX)
+    let table = Hal.raw_load_u64(base + NT_RVA_B44_PFN_RUN_TABLE)
+
+    let entry: u64 = 0u64
+    let found = false
+    if idx <= max_idx {
+        let e = table + (idx.to_u64() << 4u64)
+        if pfn_idx >= Hal.raw_load_u64(e)
+            && (idx == max_idx || pfn_idx < Hal.raw_load_u64(e + 0x10u64))
+        {
+            entry = e
+            found = true
+        }
+    }
+
+    if !found {
+        let lo: i32 = 0i32
+        let hi: i32 = max_idx.to_i32()
+        while hi >= lo {
+            let mid: i32 = (lo.to_u32() + hi.to_u32()).to_i32() >> 1i32
+            let mid_u = mid.to_u32()
+            let e = table + (mid_u.to_u64() << 4u64)
+            if pfn_idx < Hal.raw_load_u64(e) {
+                if mid == 0i32 {
+                    let _ = Hal.call_va5(base + NT_RVA_B44_KE_BUGCHECK_EX, 0x1Au64, 0x5180u64, pfn_idx, e, 0u64)
+                    return 0u32
+                }
+                hi = mid - 1i32
+            } else if mid_u == max_idx || pfn_idx < Hal.raw_load_u64(e + 0x10u64) {
+                // QUIRK-MM-RUN-0001: non-atomic racy hint cache update
+                Hal.raw_store_u32(cache_addr, mid_u)
+                entry = e
+                found = true
+                break
+            } else {
+                lo = mid + 1i32
+            }
+        }
+        if !found {
+            let _ = Hal.call_va5(base + NT_RVA_B44_KE_BUGCHECK_EX, 0x1Au64, 0x5180u64, pfn_idx, 0u64, 0u64)
+            return 0u32
+        }
+    }
+
+    let node = Hal.raw_load_u32(entry + 0x08u64) & 0x3Fu32
+    let ext: u32 = if Hal.raw_load_u64(base + NT_RVA_B44_PFN_EXT_EN) != 0u64 {
+        let ext_ent = Hal.call_va1(base + NT_RVA_B44_PFN_EXT_LOOKUP, pfn_idx)
+        (Hal.raw_load_u8(ext_ent + 0x0Cu64) & 1u8).to_u32()
+    } else {
+        0u32
+    }
+
+    let cls: u32 = 3u32
+    if (Hal.raw_load_u64(pfn + 0x28u64) & PFN_LARGE_BIT40_B44) != 0u64 {
+        let sub = (Hal.raw_load_u32(pfn + 0x24u64) >> 27u32) & 3u32
+        let cand = 3u32 - sub
+        if cand != 3u32 {
+            cls = cand
+        }
+    }
+
+    let cmod = Hal.raw_load_u32(base + NT_RVA_B44_PFN_COLOR_MOD + (cls.to_u64() << 2u64)).to_u64()
+    let color = ((pfn_idx >> pfn_class_shift_b44(cls)) % cmod).to_u8()
+    let p20 = Hal.raw_load_u32(pfn + 0x20u64)
+    pack_pfn_desc_b44(p20, cls, node, ext, color, pfn_idx)
+}
+
+// ============================================================================
+// Target 4: sub_1402ba900 (Stack expansion check & callout; _NB_FAST_ARGC_GT4)
+// ============================================================================
+
+@export("nb_fast_sub_1402ba900")
+@overflow(wrap)
+pub fn nb_fast_sub_1402ba900(callout: u64, param: u64, size_in: u64, flags_in: u32, extra: u64) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let max_sz = Hal.raw_load_u32(base + NT_RVA_B44_MAX_EXP_SZ)
+    let std_sz = Hal.raw_load_u32(base + NT_RVA_B44_STD_STK_SZ)
+    let dbl = Hal.raw_load_u8(base + NT_RVA_B44_EXP_DBL_EN) != 0u8
+    let extra_nonnull = extra != 0u64
+    let extra_bit0 = if extra_nonnull { (Hal.raw_load_u8(extra + 7u64) & 1u8) != 0u8 } else { false }
+
+    let vst = validate_expand_status_b44(size_in, flags_in, extra_nonnull, extra_bit0, max_sz, std_sz, dbl)
+    if vst != 0i32 {
+        return vst
+    }
+    let size = compute_expand_size_b44(size_in, flags_in, std_sz, dbl)
+    let flags = flags_in
+
+    let sp = Hal.call_va0(base + NT_RVA_B44_GET_RSP)
+    let thr = Hal.gs_load_u64(0x188u64)
+    let stack_limit = Hal.raw_load_u64(thr + 0x30u64)
+    let stk_desc = Hal.raw_load_u64(thr + 0x28u64)
+    let low_limit = Hal.raw_load_u64(stk_desc + 0x08u64) & 0xFFFF_FFFF_FFFF_FFFEu64
+
+    if (Hal.call_va0(base + NT_RVA_B44_GET_IE) & 0xFFu64) == 0u64 {
+        let _ = Hal.call_va5(base + NT_RVA_B44_KE_BUGCHECK_EX, 0x0Au64, 2u64, 0x0Fu64, 0u64, 0u64)
+    }
+
+    let irql = Hal.read_cr8() & 0xFFu64
+    if irql > 2u64 {
+        let _ = Hal.call_va5(base + NT_RVA_B44_KE_BUGCHECK_EX, 0x0Au64, 2u64, irql, 0u64, 0u64)
+    }
+
+    if irql == 2u64 {
+        if (flags & 0x02u32) != 0u32 {
+            return STATUS_BAD_STK_IRQL_B44
+        }
+        let kind_buf: [u64; 1] = [0u64]
+        let low_buf: [u64; 1] = [0u64]
+        let high_buf: [u64; 1] = [0u64]
+        let kind_ptr = Hal.buf_ptr(mut kind_buf)
+        let low_ptr = Hal.buf_ptr(mut low_buf)
+        let high_ptr = Hal.buf_ptr(mut high_buf)
+        let sp2 = Hal.call_va0(base + NT_RVA_B44_GET_RSP)
+        let ok = nb_fast_sub_1402ba550(sp2, kind_ptr, low_ptr, high_ptr)
+        if ok == 0u8 {
+            Hal.fastfail(4u32)
+        }
+        let kind = Hal.raw_load_u32(kind_ptr)
+        if kind == 1u32 || kind == 10u32 {
+            let out_low = Hal.raw_load_u64(low_ptr)
+            stack_limit = out_low
+            low_limit = out_low
+        } else if kind == 5u32 {
+            flags = flags | 0x01u32
+        }
+    } else {
+        // QUIRK-KE-EXP-0003: irql < 2 && size == std_sz sets both bit 0 and bit 2
+        let std64 = std_sz.to_u64()
+        if size == std64 || (size == 0x6000u64 && std64 >= 0x6000u64) {
+            flags = flags | 0x05u32
+        }
+    }
+
+    if (sp - low_limit) < size || (flags & 0x01u32) != 0u32 {
+        return nb_fast_sub_1402bb100(callout, param, size, flags, extra)
+    }
+    if (sp - stack_limit) < size {
+        if (flags & 0xC000_0000u32) != 0u32 {
+            return nb_fast_sub_1402bb100(callout, param, size, flags, extra)
+        }
+        // QUIRK-KE-EXP-0002: negative return delegates to 0x2bb100; non-negative returns 0xC000048B
+        let st = Hal.call_va2(base + NT_RVA_B44_EXPAND_INLINE, sp, size).to_i32()
+        if st < 0i32 {
+            return nb_fast_sub_1402bb100(callout, param, size, flags, extra)
+        }
+    }
+    STATUS_INLINE_STK_OK_B44
+}

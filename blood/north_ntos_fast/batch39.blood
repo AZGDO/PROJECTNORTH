@@ -244,17 +244,17 @@ pub fn nb_fast_sub_140256a30(req: u64) needs { Hal } {
                 }
                 Hal.write_cr8(saved_irql)
                 let _ = Hal.call_va5(base + NT_RVA_B39_FREE_PT_RANGE, partition, adj_pte, pages.to_u64(), ty.to_u64(), orig_val)
-                let _ = Hal.call_va3(base + NT_RVA_B39_LOG_RELEASE, base + NT_RVA_B39_LOG_DESC_T5, adj_pte, dyn_cap.to_u64())
+                let _ = Hal.call_va3(base + NT_RVA_B39_LOG_RELEASE, base + NT_RVA_B39_LOG_DESC_T5, adj_pte, log_count.to_u64())
                 return
             }
 
             let node = Hal.call_va1(base + NT_RVA_B39_SLIST_POP, partition + 0x1C0u64)
             if node == 0u64 {
                 let _ = Hal.call_va5(base + NT_RVA_B39_FREE_PT_RANGE, partition, adj_pte, pages.to_u64(), ty.to_u64(), orig_val)
-                let _ = Hal.call_va3(base + NT_RVA_B39_LOG_RELEASE, base + NT_RVA_B39_LOG_DESC_OTHER, adj_pte, dyn_cap.to_u64())
+                let _ = Hal.call_va3(base + NT_RVA_B39_LOG_RELEASE, base + NT_RVA_B39_LOG_DESC_OTHER, adj_pte, log_count.to_u64())
                 return
             }
-            let val_buf: [u64; 1] = [0u64]
+            let val_buf: [u64; 1] = [orig_val]
             if r12d != 5i32 {
                 let st = Hal.call_va2(base + NT_RVA_B39_TYPE_ALLOC, ty.to_u64(), Hal.buf_ptr(mut val_buf)).to_u32()
                 if st >= 0x8000_0000u32 {
@@ -278,7 +278,6 @@ pub fn nb_fast_sub_140256a30(req: u64) needs { Hal } {
             }
             return
         }
-        log_count = dyn_cap
     }
 
     let _ = Hal.call_va5(base + NT_RVA_B39_FREE_PT_RANGE, partition, adj_pte, pages.to_u64(), ty.to_u64(), orig_val)

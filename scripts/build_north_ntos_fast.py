@@ -27,6 +27,40 @@ import flex_pe_link as fpl  # noqa: E402
 _ATTR_RE = re.compile(r"^(attributes #\d+ = \{)([^}]*)(\})", re.MULTILINE)
 _FN_DEF_RE = re.compile(r"^define\b[^\n]*@(?:nb_fast_\w+|\"blood\$[^\"]+\")", re.MULTILINE)
 _FN_ALIGN64_RE = re.compile(r"^(define\b[^\n]*?)\balign\s+64\b", re.MULTILINE)
+_WRAP_RET_EXT_RE = re.compile(r"^define ccc (zeroext|signext) (i1|i8|i16) @(nb_fast_\w+)\(", re.MULTILINE)
+_WRAP_CALL_FASTCC_RE = re.compile(r"call fastcc (i1|i8|i16) @(\"blood\$[^\"]+\"|blood\$[^\s(]+)\(")
+
+
+def propagate_wrapper_ret_ext(ir_text: str) -> str:
+    """Propagate `zeroext`/`signext` from `@nb_fast_*` wrappers to same-shard `define hidden fastcc`
+    bodies so `clang -Oz` emits a 1-instruction `jmp` tail-call instead of a 40 B frame."""
+    pairs: list[tuple[str, str, str]] = []
+    for m in _WRAP_RET_EXT_RE.finditer(ir_text):
+        ext, ty = m.group(1), m.group(2)
+        end = ir_text.find("\n}", m.end())
+        if end < 0:
+            continue
+        cm = _WRAP_CALL_FASTCC_RE.search(ir_text, m.end(), end)
+        if cm is None or cm.group(1) != ty:
+            continue
+        bsym = cm.group(2)
+        if f"define hidden fastcc noundef {ty} @{bsym}(" not in ir_text:
+            continue
+        pairs.append((ext, ty, bsym))
+    if not pairs:
+        return ir_text
+    out = ir_text
+    for ext, ty, bsym in pairs:
+        out = out.replace(
+            f"define hidden fastcc noundef {ty} @{bsym}(",
+            f"define hidden fastcc noundef {ext} {ty} @{bsym}(",
+            1,
+        )
+        out = out.replace(
+            f"call fastcc {ty} @{bsym}(",
+            f"call fastcc {ext} {ty} @{bsym}(",
+        )
+    return out
 
 
 WIN64_DATALAYOUT = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
@@ -113,6 +147,7 @@ def main() -> int:
             txt = inject_uwtable_async(txt)
             # Strip Blood's `align 64` cache-line padding on function definitions to match `-Oz` kernel density.
             txt = _FN_ALIGN64_RE.sub(r"\1align 1", txt)
+            txt = propagate_wrapper_ret_ext(txt)
             assert "call void @__blood_export_enter" not in txt, f"unstripped __blood_export_enter in {ll.name}"
             assert "call void @__blood_export_leave" not in txt, f"unstripped __blood_export_leave in {ll.name}"
             assert "e-m:w-" in txt, f"wrong datalayout in {ll.name}"

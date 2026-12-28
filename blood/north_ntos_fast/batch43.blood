@@ -207,7 +207,7 @@ pub fn nb_fast_sub_14029e2b0(pfn: u64, flags: u32) -> u32 needs { Hal } {
         sublist = part + 0x0CC0u64 + (node.to_u64() * 0x58u64)
 
         if (state & 0x02u32) != 0u32 {
-            state = state & 0xFFFF_FFEDu32
+            state = state & 0xFFFF_FFEEu32
         } else if ovr == 9u32 && (Hal.raw_load_u8(pfn + 0x23u64) & 0x08u8) != 0u8 {
             state = state | 0x04u32
         } else if ovr < 9u32 {

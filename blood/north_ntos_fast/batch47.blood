@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-47: `v78` `0x7f(8)` kernel-stack frame eater
+// (see analysis/specs/NT-MM-FRAME-FAST-0008.md §2; zero SEH, zero DVRT movabs, zero ARGC_GT4, zero RETADDR):
+//   - sub_1402b2318 (0x2b2318 — 1 chunk, 1,993 B, 360 B -> 168 B native, argc = 2, 3 callers: IofCompleteRequest core worker)
+
+namespace north_ntos_fast
+
+// Globals & data RVAs
+pub const NT_RVA_B47_IRP_QUEUE: u64 = 0x00F8_CAF0u64
+pub const NT_RVA_B47_IRQL_TRACE_EN: u64 = 0x00FC_6D60u64
+
+// Code callback RVAs
+pub const NT_RVA_B47_COMP_APC_ROUTINE: u64 = 0x0021_4750u64
+pub const NT_RVA_B47_PAGING_APC_ROUTINE: u64 = 0x002A_ED30u64
+pub const NT_RVA_B47_APC_RUNDOWN: u64 = 0x0071_A4B0u64
+pub const NT_RVA_B47_CFG_DISPATCH: u64 = 0x006B_77F0u64
+
+// Exported & internal callee RVAs
+pub const NT_RVA_B47_MM_UNLOCK_PAGES: u64 = 0x0020_D310u64
+pub const NT_RVA_B47_IO_FREE_MDL: u64 = 0x0020_D7C0u64
+pub const NT_RVA_B47_IRP_PREP_FREE: u64 = 0x0021_1320u64
+pub const NT_RVA_B47_KE_ACQ_SPINLOCK_DPC: u64 = 0x0021_1C70u64
+pub const NT_RVA_B47_IRP_CANCEL_CLEANUP: u64 = 0x0021_9FB0u64
+pub const NT_RVA_B47_KE_SET_EVENT: u64 = 0x0025_B3E0u64
+pub const NT_RVA_B47_KE_INSERT_APC: u64 = 0x0026_3E70u64
+pub const NT_RVA_B47_POWER_PRE_HOOK: u64 = 0x0028_4C28u64
+pub const NT_RVA_B47_KE_REL_QSL: u64 = 0x0028_9260u64
+pub const NT_RVA_B47_KE_ACQ_QSL: u64 = 0x0028_AAA0u64
+pub const NT_RVA_B47_IO_GET_REL_DEV: u64 = 0x002B_1E40u64
+pub const NT_RVA_B47_IOF_COMPLETE_REQ: u64 = 0x002B_22E0u64
+pub const NT_RVA_B47_OBF_DEREF_TAG: u64 = 0x002B_A160u64
+pub const NT_RVA_B47_KE_ARE_APCS_DISABLED: u64 = 0x002B_A340u64
+pub const NT_RVA_B47_IO_FREE_IRP: u64 = 0x0030_6B80u64
+pub const NT_RVA_B47_GET_COMP_HOOK: u64 = 0x0030_79C0u64
+pub const NT_RVA_B47_BIT13_COMPLETE: u64 = 0x0030_7F40u64
+pub const NT_RVA_B47_POWER_POST_HOOK: u64 = 0x0032_917Cu64
+pub const NT_RVA_B47_KE_REL_SPINLOCK: u64 = 0x0038_78A0u64
+pub const NT_RVA_B47_BIT21_COMPLETE: u64 = 0x003A_9924u64
+pub const NT_RVA_B47_BIT21_GUARD: u64 = 0x0040_AC34u64
+pub const NT_RVA_B47_KE_INIT_APC: u64 = 0x0043_1380u64
+pub const NT_RVA_B47_KE_BUGCHECK_EX: u64 = 0x004F_D130u64
+pub const NT_RVA_B47_BIT21_MODE: u64 = 0x0059_71C4u64
+pub const NT_RVA_B47_DEFER_DEREF_MODE: u64 = 0x0059_7218u64
+pub const NT_RVA_B47_EX_FREE_POOL_TAG: u64 = 0x00B8_0870u64
+
+pub const TAG_DFLT_B47: u64 = 0x746C_6644u64
+pub const STATUS_REPARSE_B47: u32 = 0x0000_0104u32
+pub const STATUS_REPARSE_OBJECT_INVALID_B47: u32 = 0xC000_0279u32
+pub const STATUS_MORE_PROCESSING_REQ_B47: i32 = -1073741802i32  // 0xC0000016
+
+// ============================================================================
+// Pure unit-testable helpers
+// ============================================================================
+
+@overflow(wrap)
+pub fn is_valid_reparse_tag_b47(info: u64) -> bool {
+    let delta = info - 0xA000_0003u64
+    delta <= 0x16u64 && ((0x40_0201u64 >> delta) & 1u64) != 0u64
+}
+
+@overflow(wrap)
+pub fn should_invoke_completion_b47(status: i32, ctrl: u8, canceled: bool) -> bool {
+    if status >= 0i32 && (ctrl & 0x40u8) != 0u8 {
+        return true
+    }
+    if status < 0i32 && (ctrl & 0x80u8) != 0u8 {
+        return true
+    }
+    canceled && (ctrl & 0x20u8) != 0u8
+}
+
+@overflow(wrap)
+pub fn is_valid_irp_header_b47(irp_type: u16, cur_loc: i8, stack_count: i8) -> bool {
+    let limit = (stack_count.to_u8() + 1u8).to_i8()
+    irp_type == 6u16 && cur_loc <= limit
+}
+
+// ============================================================================
+// Internal helpers
+// ============================================================================
+
+@overflow(wrap)
+fn sign_ext_i8_to_u64_b47(v: u8) -> u64 {
+    ((v.to_u64() ^ 0x80u64) - 0x80u64)
+}
+
+@overflow(wrap)
+fn irp_queue_apc_and_finish_b47(
+    base: u64,
+    irp: u64,
+    thread: u64,
+    file_obj: u64,
+    reparse_aux: u64,
+    boost_u64: u64,
+) needs { Hal } {
+    let env = sign_ext_i8_to_u64_b47(Hal.raw_load_u8(irp + 0x46u64)) & 0xFFFF_FFFFu64
+    let apc = irp + 0x78u64
+    let _ = Hal.call_va8(
+        base + NT_RVA_B47_KE_INIT_APC,
+        apc,
+        thread,
+        env,
+        base + NT_RVA_B47_COMP_APC_ROUTINE,
+        base + NT_RVA_B47_APC_RUNDOWN,
+        0u64,
+        0u64,
+        0u64,
+    )
+    let _ = Hal.call_va4(base + NT_RVA_B47_KE_INSERT_APC, apc, file_obj, reparse_aux, boost_u64)
+}
+
+@overflow(wrap)
+fn epilogue_deref_b47(base: u64, deferred_deref_thread: u64) needs { Hal } {
+    if deferred_deref_thread != 0u64 && Hal.call_va0(base + NT_RVA_B47_DEFER_DEREF_MODE).to_u32() != 0u32 {
+        let _ = Hal.call_va2(base + NT_RVA_B47_OBF_DEREF_TAG, deferred_deref_thread, TAG_DFLT_B47)
+    }
+}
+
+@overflow(wrap)
+fn clear_io_stack_frame_b47(sp: u64) needs { Hal } {
+    let ctrl = Hal.raw_load_u8(sp + 0x03u64)
+    Hal.raw_store_u8(sp + 0x01u64, 0u8)
+    Hal.raw_store_u8(sp + 0x02u64, 0u8)
+    Hal.raw_store_u8(sp + 0x03u64, ctrl & 0x02u8)
+    Hal.raw_store_u64(sp + 0x08u64, 0u64)
+    Hal.raw_store_u64(sp + 0x10u64, 0u64)
+    Hal.raw_store_u64(sp + 0x18u64, 0u64)
+    Hal.raw_store_u64(sp + 0x30u64, 0u64)
+}
+
+// ============================================================================
+// Target 1: sub_1402b2318 (IofCompleteRequest core worker)
+// ============================================================================
+
+@export("nb_fast_sub_1402b2318")
+@overflow(wrap)
+pub fn nb_fast_sub_1402b2318(irp_in: u64, priority_boost_in: i8) needs { Hal } {
+    let base = Hal.image_base()
+    let irp = irp_in
+    let reparse_aux: u64 = 0u64
+    let deferred_deref_thread: u64 = 0u64
+    let priority_boost = priority_boost_in
+
+    let irp_type = Hal.raw_load_u16(irp)
+    let stack_count = Hal.raw_load_u8(irp + 0x42u64).to_i8()
+    let cur_loc = Hal.raw_load_u8(irp + 0x43u64).to_i8()
+    if !is_valid_irp_header_b47(irp_type, cur_loc, stack_count) {
+        let _ = Hal.call_va5(base + NT_RVA_B47_KE_BUGCHECK_EX, 0x44u64, irp, 0x1314u64, 0u64, 0u64)
+        return
+    }
+
+    let orig_sp = Hal.raw_load_u64(irp + 0xB8u64)
+    let is_power_irp = false
+    if cur_loc <= stack_count && Hal.raw_load_u8(orig_sp) == 0x16u8 {
+        is_power_irp = true
+        let _ = Hal.call_va3(
+            base + NT_RVA_B47_POWER_POST_HOOK,
+            irp,
+            Hal.raw_load_u8(orig_sp + 0x01u64).to_u64(),
+            Hal.raw_load_u64(orig_sp + 0x28u64),
+        )
+    }
+
+    let saved_err: u32 = if (Hal.raw_load_u8(irp + 0xD3u64) & 0x02u8) != 0u8 {
+        Hal.raw_load_u32(irp + 0xF0u64)
+    } else {
+        0u32
+    }
+
+    // Advance stack location past entry frame
+    Hal.raw_store_u8(irp + 0x43u64, cur_loc.to_u8() + 1u8)
+    Hal.raw_store_u64(irp + 0xB8u64, orig_sp + 0x48u64)
+    let sp = orig_sp
+    let limit_loc = (stack_count.to_u8() + 1u8).to_i8()
+
+    // 5. Stack-location unwind loop
+    while Hal.raw_load_u8(irp + 0x43u64).to_i8() <= limit_loc {
+        let ctrl = Hal.raw_load_u8(sp + 0x03u64)
+        let pending = ctrl & 0x01u8
+        Hal.raw_store_u8(irp + 0x41u64, pending)
+
+        let st = Hal.raw_load_u32(irp + 0x30u64).to_i32()
+        if st < 0i32 && st.to_u32() != saved_err {
+            ctrl = ctrl | 0x02u8
+            Hal.raw_store_u8(sp + 0x03u64, ctrl)
+            saved_err = st.to_u32()
+            Hal.raw_store_u8(irp + 0xD3u64, Hal.raw_load_u8(irp + 0xD3u64) | 0x02u8)
+            Hal.raw_store_u64(irp + 0xF0u64, st.to_i64().to_u64())
+        }
+
+        let canceled = Hal.raw_load_u8(irp + 0x44u64) != 0u8
+        if !should_invoke_completion_b47(st, ctrl, canceled) {
+            if pending != 0u8 && Hal.raw_load_u8(irp + 0x43u64).to_i8() <= stack_count {
+                let next_sp = Hal.raw_load_u64(irp + 0xB8u64)
+                Hal.raw_store_u8(next_sp + 0x03u64, Hal.raw_load_u8(next_sp + 0x03u64) | 0x01u8)
+            }
+            clear_io_stack_frame_b47(sp)
+        } else {
+            let saved_minor = Hal.raw_load_u8(sp + 0x01u64).to_u64()
+            let comp_fn = Hal.raw_load_u64(sp + 0x38u64)
+            let comp_ctx = Hal.raw_load_u64(sp + 0x40u64)
+            clear_io_stack_frame_b47(sp)
+            let dev_obj = if Hal.raw_load_u8(irp + 0x43u64).to_i8() == limit_loc {
+                0u64
+            } else {
+                Hal.raw_load_u64(Hal.raw_load_u64(irp + 0xB8u64) + 0x28u64)
+            }
+            if is_power_irp {
+                let _ = Hal.call_va3(base + NT_RVA_B47_POWER_PRE_HOOK, irp, saved_minor, dev_obj)
+            }
+            let cst = Hal.call_icall4(base + NT_RVA_B47_CFG_DISPATCH, comp_fn, dev_obj, irp, comp_ctx, 0u64).to_i32()
+            if cst == STATUS_MORE_PROCESSING_REQ_B47 {
+                epilogue_deref_b47(base, deferred_deref_thread)
+                return
+            }
+            if is_power_irp {
+                let _ = Hal.call_va3(base + NT_RVA_B47_POWER_POST_HOOK, irp, saved_minor, dev_obj)
+            }
+        }
+
+        sp = sp + 0x48u64
+        let next_loc = Hal.raw_load_u8(irp + 0x43u64) + 1u8
+        Hal.raw_store_u8(irp + 0x43u64, next_loc)
+        Hal.raw_store_u64(irp + 0xB8u64, Hal.raw_load_u64(irp + 0xB8u64) + 0x48u64)
+    }
+
+    let irp_flags = Hal.raw_load_u32(irp + 0x10u64)
+
+    // 6. Associated IRP path
+    if (irp_flags & 0x08u32) != 0u32 {
+        let master = Hal.raw_load_u64(irp + 0x18u64)
+        let mdl = Hal.raw_load_u64(irp + 0x08u64)
+        while mdl != 0u64 {
+            let next_mdl = Hal.raw_load_u64(mdl)
+            let _ = Hal.call_va1(base + NT_RVA_B47_IO_FREE_MDL, mdl)
+            mdl = next_mdl
+        }
+        let _ = Hal.call_va1(base + NT_RVA_B47_IO_FREE_IRP, irp)
+        let prev = Hal.atomic_xadd_u32(master + 0x18u64, 0xFFFF_FFFFu32).to_i32()
+        if prev == 1i32 {
+            let boost_u64 = sign_ext_i8_to_u64_b47(priority_boost.to_u8())
+            let _ = Hal.call_va2(base + NT_RVA_B47_IOF_COMPLETE_REQ, master, boost_u64)
+        }
+        epilogue_deref_b47(base, deferred_deref_thread)
+        return
+    }
+
+    // 7. Reparse auxiliary buffer save (QUIRK-IO-COMP-0002: info > 2 check here only)
+    if Hal.raw_load_u32(irp + 0x30u64) == STATUS_REPARSE_B47 {
+        let info = Hal.raw_load_u64(irp + 0x38u64)
+        if info > 2u64 {
+            if is_valid_reparse_tag_b47(info) {
+                reparse_aux = Hal.raw_load_u64(irp + 0xA0u64)
+                Hal.raw_store_u64(irp + 0xA0u64, 0u64)
+            } else {
+                Hal.raw_store_u32(irp + 0x30u64, STATUS_REPARSE_OBJECT_INVALID_B47)
+            }
+        }
+    }
+
+    // 8. File-system priority boost
+    let orig_fo = Hal.raw_load_u64(irp + 0xC0u64)
+    if priority_boost == 0i8 && orig_fo != 0u64 && (irp_flags & 0x400u32) == 0u32 {
+        let dev = Hal.call_va1(base + NT_RVA_B47_IO_GET_REL_DEV, orig_fo)
+        let dt = Hal.raw_load_u32(dev + 0x48u64)
+        if dt == 8u32 || dt == 0x14u32 {
+            priority_boost = 1i8
+        }
+    }
+    let boost_u8_u64 = priority_boost.to_u8().to_u64()
+
+    // 9. Auxiliary buffer free & hook
+    let aux = Hal.raw_load_u64(irp + 0xA0u64)
+    if aux != 0u64 {
+        let _ = Hal.call_va2(base + NT_RVA_B47_EX_FREE_POOL_TAG, aux, 0u64)
+        Hal.raw_store_u64(irp + 0xA0u64, 0u64)
+    }
+    let hook = Hal.call_va3(base + NT_RVA_B47_GET_COMP_HOOK, irp, 0xFFFF_FFFFu64, 1u64)
+    if hook != 0u64 {
+        let irp_slot: [u64; 1] = [irp]
+        let irp_slot_ptr = Hal.buf_ptr(mut irp_slot)
+        let handled = Hal.call_icall4(
+            base + NT_RVA_B47_CFG_DISPATCH,
+            hook,
+            irp_slot_ptr,
+            Hal.raw_load_u64(irp + 0xC0u64),
+            boost_u8_u64,
+            0u64,
+        ).to_u8()
+        if handled != 0u8 {
+            epilogue_deref_b47(base, deferred_deref_thread)
+            return
+        }
+        irp = Hal.raw_load_u64(irp_slot_ptr)
+    }
+
+    irp_flags = Hal.raw_load_u32(irp + 0x10u64)
+
+    // 10. Paging / close fast completion
+    if (irp_flags & 0x402u32) != 0u32 {
+        if (irp_flags & 0x440u32) != 0u32 {
+            let iosb_ptr = Hal.raw_load_u64(irp + 0x48u64)
+            Hal.raw_store_u64(iosb_ptr, Hal.raw_load_u64(irp + 0x30u64))
+            Hal.raw_store_u64(iosb_ptr + 0x08u64, Hal.raw_load_u64(irp + 0x38u64))
+            let must_free = (irp_flags & 0x42u32) != 0u32
+            if must_free {
+                let _ = Hal.call_va1(base + NT_RVA_B47_IRP_PREP_FREE, irp)
+            }
+            let _ = Hal.call_va3(base + NT_RVA_B47_KE_SET_EVENT, Hal.raw_load_u64(irp + 0x50u64), boost_u8_u64, 0u64)
+            if must_free {
+                let _ = Hal.call_va1(base + NT_RVA_B47_IO_FREE_IRP, irp)
+            }
+        } else {
+            let _ = Hal.call_va1(base + NT_RVA_B47_IRP_PREP_FREE, irp)
+            let env = sign_ext_i8_to_u64_b47(Hal.raw_load_u8(irp + 0x46u64)) & 0xFFFF_FFFFu64
+            let apc = irp + 0x78u64
+            let _ = Hal.call_va8(
+                base + NT_RVA_B47_KE_INIT_APC,
+                apc,
+                Hal.raw_load_u64(irp + 0x98u64),
+                env,
+                base + NT_RVA_B47_PAGING_APC_ROUTINE,
+                0u64,
+                0u64,
+                0u64,
+                0u64,
+            )
+            let _ = Hal.call_va4(base + NT_RVA_B47_KE_INSERT_APC, apc, 0u64, 0u64, boost_u8_u64)
+        }
+        epilogue_deref_b47(base, deferred_deref_thread)
+        return
+    }
+
+    // 11. Standard completion
+    let mdl = Hal.raw_load_u64(irp + 0x08u64)
+    while mdl != 0u64 {
+        if (Hal.raw_load_u8(mdl + 0x0Au64) & 0x02u8) != 0u8 {
+            let _ = Hal.call_va1(base + NT_RVA_B47_MM_UNLOCK_PAGES, mdl)
+        }
+        mdl = Hal.raw_load_u64(mdl)
+    }
+
+    if (irp_flags & 0x2000u32) != 0u32 {
+        let thr_deref = Hal.raw_load_u64(irp + 0x98u64)
+        if Hal.call_va0(base + NT_RVA_B47_DEFER_DEREF_MODE).to_u32() == 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B47_OBF_DEREF_TAG, thr_deref, TAG_DFLT_B47)
+        } else {
+            deferred_deref_thread = thr_deref
+        }
+    }
+
+    if (irp_flags & 0x800u32) != 0u32 && Hal.raw_load_u8(irp + 0x41u64) == 0u8 {
+        if Hal.raw_load_u32(irp + 0x30u64) == STATUS_REPARSE_B47
+            && is_valid_reparse_tag_b47(Hal.raw_load_u64(irp + 0x38u64))
+        {
+            Hal.raw_store_u64(irp + 0xA0u64, reparse_aux)
+        }
+        epilogue_deref_b47(base, deferred_deref_thread)
+        return
+    }
+
+    let file_obj = Hal.raw_load_u64(irp + 0xC0u64)
+    let thread = Hal.raw_load_u64(irp + 0x98u64)
+    let cur_thread = Hal.gs_load_u64(0x188u64)
+
+    // Bit-21 (0x200000) path
+    if (irp_flags & 0x0020_0000u32) != 0u32 {
+        let bit21_mode = Hal.call_va0(base + NT_RVA_B47_BIT21_MODE).to_u32()
+        if bit21_mode == 0u32 {
+            if Hal.call_va1(base + NT_RVA_B47_BIT21_GUARD, irp).to_u32() == 0u32
+                && (Hal.raw_load_u8(irp + 0x44u64) == 0u8 || (irp_flags & 0x2000u32) != 0u32)
+            {
+                let _ = Hal.call_va3(base + NT_RVA_B47_BIT21_COMPLETE, irp, file_obj, boost_u8_u64)
+                epilogue_deref_b47(base, deferred_deref_thread)
+                return
+            }
+        } else if (irp_flags & 0x2000u32) != 0u32 {
+            if Hal.call_va1(base + NT_RVA_B47_BIT21_GUARD, irp).to_u32() == 0u32 {
+                // QUIRK-IO-COMP-0001: returns directly without epilogue deref
+                let _ = Hal.call_va3(base + NT_RVA_B47_BIT21_COMPLETE, irp, file_obj, boost_u8_u64)
+                return
+            }
+        } else if Hal.raw_load_u8(irp + 0x44u64) == 0u8
+            && Hal.call_va0(base + NT_RVA_B47_KE_ARE_APCS_DISABLED).to_u32() == 0u32
+            && Hal.raw_load_u8(cur_thread + 0x24Au64) != 1u8
+            && thread == cur_thread
+        {
+            let _ = Hal.call_va3(base + NT_RVA_B47_BIT21_COMPLETE, irp, file_obj, boost_u8_u64)
+            return
+        }
+    } else if (irp_flags & 0x2000u32) != 0u32 {
+        if Hal.call_va3(base + NT_RVA_B47_BIT13_COMPLETE, irp, file_obj, boost_u8_u64).to_u8() != 0u8 {
+            epilogue_deref_b47(base, deferred_deref_thread)
+            return
+        }
+    }
+
+    // Thread lock barrier
+    if thread != 0u64 {
+        let tlock = thread + 0x618u64
+        let old_ti = Hal.call_va1(base + NT_RVA_B47_KE_ACQ_SPINLOCK_DPC, tlock)
+        let _ = Hal.call_va2(base + NT_RVA_B47_KE_REL_SPINLOCK, tlock, old_ti & 0xFFu64)
+    }
+
+    if Hal.raw_load_u8(irp + 0x44u64) == 0u8 {
+        if thread == cur_thread
+            && Hal.call_va0(base + NT_RVA_B47_KE_ARE_APCS_DISABLED).to_u32() == 0u32
+            && Hal.raw_load_u8(cur_thread + 0x24Au64) != 1u8
+        {
+            let old_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+            Hal.write_cr8(1u64)
+            if Hal.raw_load_u32(base + NT_RVA_B47_IRQL_TRACE_EN) != 0u32 {
+                nb_fast_sub_1404f50ec(old_irql, 1u8)
+            }
+            let out1_buf: [u64; 1] = [0u64]
+            let norm_buf: [u64; 1] = [0u64]
+            let fo_buf: [u64; 1] = [file_obj]
+            let aux_buf: [u64; 1] = [reparse_aux]
+            let _ = Hal.call_va5(
+                base + NT_RVA_B47_COMP_APC_ROUTINE,
+                irp + 0x78u64,
+                Hal.buf_ptr(mut out1_buf),
+                Hal.buf_ptr(mut norm_buf),
+                Hal.buf_ptr(mut fo_buf),
+                Hal.buf_ptr(mut aux_buf),
+            )
+            if Hal.raw_load_u32(base + NT_RVA_B47_IRQL_TRACE_EN) != 0u32 {
+                let cur_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+                nb_fast_sub_1404f5088(cur_irql, old_irql)
+            }
+            Hal.write_cr8(old_irql.to_u64())
+        } else {
+            irp_queue_apc_and_finish_b47(base, irp, thread, file_obj, reparse_aux, boost_u8_u64)
+        }
+    } else {
+        // Canceled IRP path: search global IRP queue under queued spinlock #0x0B
+        let old_q = Hal.call_va1(base + NT_RVA_B47_KE_ACQ_QSL, 0x0Bu64) & 0xFFu64
+        let qhead = base + NT_RVA_B47_IRP_QUEUE
+        let node = Hal.raw_load_u64(qhead)
+        let found = false
+        while node != qhead {
+            if node - 0x20u64 == irp {
+                found = true
+                break
+            }
+            node = Hal.raw_load_u64(node)
+        }
+        if found {
+            let flink = Hal.raw_load_u64(node)
+            let blink = Hal.raw_load_u64(node + 0x08u64)
+            if Hal.raw_load_u64(flink + 0x08u64) != node || Hal.raw_load_u64(blink) != node {
+                Hal.fastfail(3u32)
+            }
+            Hal.raw_store_u64(blink, flink)
+            Hal.raw_store_u64(flink + 0x08u64, blink)
+            Hal.raw_store_u64(node, node)
+            Hal.raw_store_u64(node + 0x08u64, node)
+            let _ = Hal.call_va2(base + NT_RVA_B47_OBF_DEREF_TAG, thread, TAG_DFLT_B47)
+            let _ = Hal.call_va2(base + NT_RVA_B47_KE_REL_QSL, 0x0Bu64, old_q)
+            let _ = Hal.call_va2(base + NT_RVA_B47_IRP_CANCEL_CLEANUP, irp, file_obj)
+        } else if thread != 0u64 {
+            irp_queue_apc_and_finish_b47(base, irp, thread, file_obj, reparse_aux, boost_u8_u64)
+            let _ = Hal.call_va2(base + NT_RVA_B47_KE_REL_QSL, 0x0Bu64, old_q)
+        } else {
+            let _ = Hal.call_va2(base + NT_RVA_B47_KE_REL_QSL, 0x0Bu64, old_q)
+            let _ = Hal.call_va2(base + NT_RVA_B47_IRP_CANCEL_CLEANUP, irp, file_obj)
+        }
+    }
+
+    epilogue_deref_b47(base, deferred_deref_thread)
+}

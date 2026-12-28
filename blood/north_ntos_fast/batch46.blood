@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-46: `v78` `0x7f(8)` kernel-stack frame eater
+// (see analysis/specs/NT-MM-FRAME-FAST-0007.md §2; zero SEH, zero ARGC_GT4, zero RETADDR):
+//   - sub_1402a09c8 (0x2a09c8 — 2 chunks, 1,152 B, 472 B -> 264 B native, argc = 1, 1 DVRT via pfn_database_b40, 3 callers incl. batch45's 0x2a16f8)
+
+namespace north_ntos_fast
+
+// Globals & data RVAs
+pub const NT_RVA_B46_PFN_IDX_CEIL: u64 = 0x00E2_DD20u64
+pub const NT_RVA_B46_PART_ARRAY: u64 = 0x00E3_00C8u64
+pub const NT_RVA_B46_SPIN_MASK: u64 = 0x00FC_52ACu64
+pub const NT_RVA_B46_PFN_TRACE_FLAGS: u64 = 0x00FC_6AF8u64
+pub const NT_RVA_B46_IRQL_TRACE_EN: u64 = 0x00FC_6D60u64
+
+// Callee RVAs
+pub const NT_RVA_B46_PFN_UNLOCK: u64 = 0x0023_64B0u64
+pub const NT_RVA_B46_PFN_SCRUB_CHK: u64 = 0x0023_A6B4u64
+pub const NT_RVA_B46_PFN_CONSUME: u64 = 0x0025_2D10u64
+pub const NT_RVA_B46_COLOR_PREF_PRED: u64 = 0x002A_1EF0u64
+pub const NT_RVA_B46_LIST_ACQ_EXCL: u64 = 0x0030_1A90u64
+pub const NT_RVA_B46_LIST_REL_EXCL: u64 = 0x0030_23F0u64
+pub const NT_RVA_B46_LIST_TRY_ACQ: u64 = 0x0032_5730u64
+pub const NT_RVA_B46_TRACE_HOOK1: u64 = 0x0044_705Cu64
+pub const NT_RVA_B46_TRACE_HOOK2: u64 = 0x0044_717Cu64
+pub const NT_RVA_B46_TRACE_COMMIT: u64 = 0x0037_52F8u64
+pub const NT_RVA_B46_LIST_BASE: u64 = 0x0037_5DC0u64
+
+pub const PFN_LIST_EMPTY_B46: u64 = 0x0000_003F_FFFF_FFFFu64
+pub const PFN_BIT54_B46: u64 = 0x0040_0000_0000_0000u64
+
+// ============================================================================
+// Pure unit-testable helpers
+// ============================================================================
+
+@overflow(wrap)
+pub fn list_lock_must_spin_b46(flags: u32) -> bool {
+    (((flags >> 4u32) | flags) & 0x40u32) != 0u32
+}
+
+@overflow(wrap)
+pub fn pfn_lock_must_spin_b46(flags: u32) -> bool {
+    (flags & 0x440u32) != 0u32
+}
+
+@overflow(wrap)
+pub fn pfn_entry_offset_b46(desc: u32) -> u64 {
+    (desc & 0xFFu32).to_u64() * 0x58u64
+}
+
+// ============================================================================
+// Internal helpers
+// ============================================================================
+
+@overflow(wrap)
+fn spin_acquire_pfn_bit63_b46(base: u64, pfn: u64, must_spin: bool) -> bool needs { Hal } {
+    let lock_addr = pfn + 0x18u64
+    if Hal.atomic_bts_u64(lock_addr, 63u32) == 0u8 {
+        return true
+    }
+    if !must_spin {
+        return false
+    }
+    let spin_mask = Hal.raw_load_u32(base + NT_RVA_B46_SPIN_MASK)
+    let hv_on = (Hal.raw_load_u32(base + NT_RVA_B46_PFN_TRACE_FLAGS) & 0x40u32) != 0u32
+    let spins: u32 = 0u32
+    while true {
+        spins = spins + 1u32
+        if (Hal.raw_load_u64(lock_addr) & 0x8000_0000_0000_0000u64) == 0u64 {
+            if Hal.atomic_bts_u64(lock_addr, 63u32) == 0u8 {
+                return true
+            }
+        }
+        if hv_on && (spins & spin_mask) == 0u32 && nb_fast_sub_14022b560() != 0u8 {
+            let _ = nb_fast_sub_14022b530(spins)
+        } else {
+            Hal.pause()
+        }
+    }
+    false
+}
+
+@overflow(wrap)
+fn clear_pfn_bit63_b46(pfn: u64) needs { Hal } {
+    let addr = pfn + 0x18u64
+    let cur = Hal.raw_load_u64(addr)
+    while true {
+        let next = cur & 0x7FFF_FFFF_FFFF_FFFFu64
+        let prev = Hal.atomic_cmpxchg_u64(addr, cur, next)
+        if prev == cur {
+            return
+        }
+        cur = prev
+    }
+}
+
+@overflow(wrap)
+fn release_pfn_for_flags_b46(base: u64, pfn: u64, flags: u32, old_irql: u8) needs { Hal } {
+    // QUIRK-MM-DEQ-0001: flags & 2 skips 0x2364b0 and only clears lock bit 63
+    if (flags & 0x02u32) != 0u32 {
+        clear_pfn_bit63_b46(pfn)
+    } else {
+        let _ = Hal.call_va2(base + NT_RVA_B46_PFN_UNLOCK, pfn, old_irql.to_u64())
+    }
+}
+
+// ============================================================================
+// Target 1: sub_1402a09c8 (Lock, validate & dequeue PFN from node list)
+// ============================================================================
+
+@export("nb_fast_sub_1402a09c8")
+@overflow(wrap)
+pub fn nb_fast_sub_1402a09c8(ctx: u64) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let part = Hal.raw_load_u64(ctx)
+    let bmap_ptr = Hal.raw_load_u64(ctx + 0x10u64)
+    let list_type = Hal.raw_load_u32(bmap_ptr)
+    let desc = Hal.raw_load_u32(ctx + 0x1Cu64)
+    let flags = Hal.raw_load_u32(ctx + 0x20u64)
+    let pri = (desc >> 18u32) & 3u32
+
+    let list_base = Hal.call_va4(base + NT_RVA_B46_LIST_BASE, part, desc.to_u64(), list_type.to_u64(), pri.to_u64())
+    let list = list_base + pfn_entry_offset_b46(desc)
+    let pfn_db = pfn_database_b40()
+    let part_owner = Hal.raw_load_u64(part + 0x3A88u64)
+    let pfn_must_spin = pfn_lock_must_spin_b46(flags)
+    let list_must_spin = list_lock_must_spin_b46(flags)
+
+    while true {
+        let pfn_idx = Hal.raw_load_u64(list + 0x10u64)
+        if pfn_idx == PFN_LIST_EMPTY_B46 {
+            return 0u64
+        }
+        let pfn = pfn_from_index_b43(pfn_db, pfn_idx)
+        let old_irql: u8 = 0x11u8
+
+        if (flags & 0x02u32) != 0u32 {
+            if Hal.atomic_bts_u64(pfn + 0x18u64, 63u32) != 0u8 {
+                return 0u64
+            }
+        } else if (flags & 0x01u32) != 0u32 {
+            if !spin_acquire_pfn_bit63_b46(base, pfn, pfn_must_spin) {
+                return 0u64
+            }
+        } else {
+            old_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+            Hal.write_cr8(2u64)
+            if Hal.raw_load_u32(base + NT_RVA_B46_IRQL_TRACE_EN) != 0u32 {
+                nb_fast_sub_1404f50ec(old_irql, 2u8)
+            }
+            let ceil = Hal.raw_load_u64(base + NT_RVA_B46_PFN_IDX_CEIL)
+            if pfn_idx > ceil || (Hal.raw_load_u64(pfn + 0x28u64) & PFN_BIT54_B46) == 0u64 {
+                if Hal.raw_load_u32(base + NT_RVA_B46_IRQL_TRACE_EN) != 0u32 {
+                    nb_fast_sub_1404f5088(2u8, old_irql)
+                }
+                Hal.write_cr8(old_irql.to_u64())
+                continue
+            }
+            if !spin_acquire_pfn_bit63_b46(base, pfn, pfn_must_spin) {
+                if Hal.raw_load_u32(base + NT_RVA_B46_IRQL_TRACE_EN) != 0u32 {
+                    nb_fast_sub_1404f5088(2u8, old_irql)
+                }
+                Hal.write_cr8(old_irql.to_u64())
+                return 0u64
+            }
+        }
+
+        // Validate list membership and owning partition
+        let loc = (Hal.raw_load_u8(pfn + 0x22u64) & 7u8).to_u32()
+        let p_arr = Hal.raw_load_u64(base + NT_RVA_B46_PART_ARRAY)
+        let p_idx = (Hal.raw_load_u64(pfn + 0x28u64) >> 43u64) & 0x3FFu64
+        let pfn_part = Hal.raw_load_u64(p_arr + (p_idx << 3u64))
+        if loc != list_type || pfn_part != part_owner {
+            release_pfn_for_flags_b46(base, pfn, flags, old_irql)
+            continue
+        }
+
+        // Acquire list spinlock
+        let list_lock = list + 0x20u64
+        if list_must_spin {
+            let _ = Hal.call_va1(base + NT_RVA_B46_LIST_ACQ_EXCL, list_lock)
+        } else if Hal.call_va1(base + NT_RVA_B46_LIST_TRY_ACQ, list_lock).to_u32() == 0u32 {
+            release_pfn_for_flags_b46(base, pfn, flags, old_irql)
+            return 0u64
+        }
+
+        // Re-check list head under lock
+        if Hal.raw_load_u64(list + 0x10u64) != pfn_idx {
+            let _ = Hal.call_va1(base + NT_RVA_B46_LIST_REL_EXCL, list_lock)
+            release_pfn_for_flags_b46(base, pfn, flags, old_irql)
+            continue
+        }
+
+        // Consume PFN; return sentinel 2 on failure
+        if Hal.call_va3(base + NT_RVA_B46_PFN_CONSUME, pfn_idx, list, (flags | 0x100u32).to_u64()).to_u32() == 0u32 {
+            let _ = Hal.call_va1(base + NT_RVA_B46_LIST_REL_EXCL, list_lock)
+            release_pfn_for_flags_b46(base, pfn, flags, old_irql)
+            return 2u64
+        }
+
+        // Release PFN lock
+        clear_pfn_bit63_b46(pfn)
+
+        // Optional trace path
+        if (flags & 0x02u32) == 0u32
+            && Hal.call_va1(base + NT_RVA_B46_COLOR_PREF_PRED, desc.to_u64()).to_u32() != 0u32
+            && Hal.raw_load_u64(list + 0x10u64) != PFN_LIST_EMPTY_B46
+        {
+            let trace_buf: [u64; 18] = [
+                0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+                0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+                0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+            ]
+            let tb_ptr = Hal.buf_ptr(mut trace_buf)
+            Hal.raw_store_u32(tb_ptr, 0x81u32)
+            if (Hal.raw_load_u32(base + NT_RVA_B46_PFN_TRACE_FLAGS) & 0x0020_0000u32) != 0u32
+                && Hal.call_va1(base + NT_RVA_B46_PFN_SCRUB_CHK, pfn).to_u32() != 0u32
+            {
+                let _ = Hal.call_va3(base + NT_RVA_B46_TRACE_HOOK1, tb_ptr, pfn_idx, 3u64)
+            }
+            let _ = Hal.call_va4(base + NT_RVA_B46_TRACE_COMMIT, part, list_type.to_u64(), desc.to_u64(), tb_ptr)
+            if Hal.raw_load_u32(tb_ptr + 0x04u64) != 0u32 {
+                let _ = Hal.call_va1(base + NT_RVA_B46_TRACE_HOOK2, tb_ptr)
+            }
+        }
+
+        let _ = Hal.call_va1(base + NT_RVA_B46_LIST_REL_EXCL, list_lock)
+        if old_irql != 0x11u8 {
+            if Hal.raw_load_u32(base + NT_RVA_B46_IRQL_TRACE_EN) != 0u32 {
+                let cur_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+                nb_fast_sub_1404f5088(cur_irql, old_irql)
+            }
+            Hal.write_cr8(old_irql.to_u64())
+        }
+        return pfn
+    }
+    0u64
+}

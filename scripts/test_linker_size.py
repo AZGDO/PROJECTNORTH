@@ -3320,7 +3320,9 @@ entry_alloca:
         self.assertIn("leaq\t72(%rsp), %r10", out)
         self.assertIn("jmp\tflex_lkf_enter_s2", out)
         self.assertIn("\tjmp\t__pn_epi_0", out)
-        self.assertIn("\tcallq\t__pn_ol2_0", out)
+        # `__pn_ol_t_0` tail-jumps to `flex_nm_0_1234`, so Pass 2 must NOT place it in a
+        # non-final `callq` slot (extra 8 B return address leaves `%rsp % 16 == 0`).
+        self.assertNotIn("\tcallq\t__pn_ol2_0", out)
 
     def test_strip_private_frame_volatile_and_batch18_inlines(self) -> None:
         ir = (
@@ -3698,27 +3700,38 @@ entry_alloca:
         out, n_hlp, _ = fpl._outline_seh_safe_asm(asm)
         self.assertGreaterEqual(n_hlp, 2)
         self.assertIn("__pn_ol_t_0:", out)
-        self.assertIn("\tjmp\t__pn_lkf_0", out)
+        # `_suffix_fold_helpers` drops the redundant fallthrough `jmp __pn_lkf_0` when `__pn_lkf_0:` immediately follows.
+        self.assertNotIn("\tjmp\t__pn_lkf_0", out)
+        self.assertIn("\tmovq\t%rax, %r13\n__pn_lkf_0:", out)
         self.assertEqual(out.count("\tcallq\t__pn_ol_t_0"), 3)
         # Verify deleted_lines bridging in Pass 2 directly:
-        # Pass 0 deletes the two flex_lkf_enter setup lines between `callq flex_nm_a` and
+        # Pass 0 deletes the two flex_lkf_enter setup lines between safe `callq __pn_gs_0` and
         # `callq __pn_lkf_0`, so Pass 2 must skip those deleted "" lines and emit `__pn_ol2_0`.
         pair_blk = (
-            "\tcallq\tflex_nm_a\n"
+            "\tmovl\t$0x188, %eax\n"
+            "\t#APP\n"
+            "\tmovq\t%gs:(%rax), %rax\n"
+            "\t#NO_APP\n"
             "\tleaq\t8(%rsp), %r10\n"
             "\tmovl\t$40, %r11d\n"
             "\tcallq\tflex_lkf_enter\n"
         )
         asm2 = (
             "f_b:\n\t.seh_proc f_b\n\t.seh_endprologue\n"
-            + (pair_blk + "\tnop\n") * 3
+            + (pair_blk + "\tnop\n") * 4
             + "\tretq\n\t.seh_endproc\n"
         )
         out2, n_hlp2, _ = fpl._outline_seh_safe_asm(asm2)
         self.assertGreaterEqual(n_hlp2, 2)
         self.assertIn("__pn_ol2_0:", out2)
-        self.assertIn("\tcallq\tflex_nm_a\n\tjmp\t__pn_lkf_0", out2)
-        self.assertEqual(out2.count("\tcallq\t__pn_ol2_0"), 3)
+        # `_suffix_fold_helpers` drops the redundant fallthrough `jmp __pn_lkf_0`.
+        self.assertIn("\tcallq\t__pn_gs_0\n__pn_lkf_0:", out2)
+        self.assertEqual(out2.count("\tcallq\t__pn_ol2_0"), 4)
+        # Ensure `flex_nm_*` is never placed in a non-final Pass 2 `callq` slot.
+        nm_blk = "\tcallq\tflex_nm_a\n\tleaq\t8(%rsp), %r10\n\tmovl\t$40, %r11d\n\tcallq\tflex_lkf_enter\n"
+        asm3 = "f_c:\n\t.seh_proc f_c\n\t.seh_endprologue\n" + (nm_blk + "\tnop\n") * 3 + "\tretq\n\t.seh_endproc\n"
+        out3, _, _ = fpl._outline_seh_safe_asm(asm3)
+        self.assertNotIn("__pn_ol2_", out3)
 
     def test_outline_gs_mid_ok_and_no_unwound_cc_pair(self) -> None:
         # Pass 2 chains `__pn_gs_0; nb_fast_foo` (zero extra stack depth, 10 B helper)
@@ -4191,9 +4204,10 @@ entry_alloca:
             "\tretq",
         ]) + "\n"
         out, _n, _saved = fpl._outline_seh_safe_asm(asm)
-        self.assertIn("__pn_cc_0:", out)
-        self.assertIn("\tjmp\texternal_sink", out)
-        self.assertEqual(out.count("\tcallq\t__pn_cc_0"), 3)
+        # Never place `nb_fast_*` (or `flex_nm_*`) in a non-final `__pn_cc_` / `__pn_ol2_` `callq`
+        # slot: the extra 8 B return address leaves `%rsp % 16 == 0`, breaking Win64 `movaps`!
+        self.assertNotIn("__pn_cc_", out)
+        self.assertNotIn("jmp\texternal_sink", out)
         self.assertNotIn("jmp\texternal_sink2", out)
         self.assertNotIn("jmp\texternal_sink3", out)
         # Keep `_NB_FAST_UNSAFE_MID` synced with actual `blood/north_ntos_fast/*.blood`.
@@ -4211,6 +4225,338 @@ entry_alloca:
                     if argc > 4 or "retaddr" in bm.group(0):
                         found_bad.add(bnm)
             self.assertEqual(found_bad - fpl._NB_FAST_UNSAFE_MID, set())
+
+    def test_mark_bugcheck_noreturn_ir(self):
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            'declare void @flex_sp14m_b_4fd130(i64)\n'
+            'declare void @nb_fast_ExRaiseDatatypeMisalignment()\n'
+            'declare void @hal_flex_trap(i64)\n'
+            'declare void @"blood$fear_out_fear_out.fear_trap$1111"()\n'
+            'declare i32 @__C_specific_handler(...)\n'
+            'define i64 @"blood$fear_out_fear_out.f_KeBugCheckEx$0318"(i64 %a) {\n'
+            'entry:\n'
+            '  call void @flex_sp14m_b_4fd130(i64 %a)\n'
+            '  ret i64 0\n'
+            '}\n'
+            'define i64 @"blood$fear_out_fear_out.f_ExRaiseStatus$4c43"(i64 %a) {\n'
+            'entry:\n'
+            '  %r = call i64 @flex_sysv_call_x64_sp_mem(i64 0, i64 %a)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'declare i64 @flex_sysv_call_x64_sp_mem(i64, i64)\n'
+            'define i64 @caller(i64 %x) {\n'
+            'entry:\n'
+            '  %c = icmp eq i64 %x, 0\n'
+            '  br i1 %c, label %bad, label %ok\n'
+            'bad:\n'
+            '  %r = call i64 @"blood$fear_out_fear_out.f_KeBugCheckEx$0318"(i64 %x)\n'
+            '  call void @"blood$fear_out_fear_out.fear_trap$1111"()\n'
+            '  br label %ok\n'
+            'ok:\n'
+            '  %c2 = icmp eq i64 %x, 1\n'
+            '  br i1 %c2, label %bad2, label %ok2\n'
+            'bad2:\n'
+            '  %r2 = call i64 @"blood$fear_out_fear_out.f_ExRaiseStatus$4c43"(i64 %x)\n'
+            '  call void @"blood$fear_out_fear_out.fear_trap$1111"()\n'
+            '  br label %ok2\n'
+            'ok2:\n'
+            '  ret i64 %x\n'
+            '}\n'
+            'define i64 @raise_in_try(i64 %x) uwtable personality ptr @__C_specific_handler {\n'
+            'entry:\n'
+            '  %c = icmp eq i64 %x, 0\n'
+            '  br i1 %c, label %bad, label %ok\n'
+            'bad:\n'
+            '  invoke void @nb_fast_ExRaiseDatatypeMisalignment() to label %cont unwind label %lpad\n'
+            'cont:\n'
+            '  call void @"blood$fear_out_fear_out.fear_trap$1111"()\n'
+            '  br label %ok\n'
+            'lpad:\n'
+            '  %cs = catchswitch within none [label %catch] unwind to caller\n'
+            'catch:\n'
+            '  %cp = catchpad within %cs [ptr null]\n'
+            '  catchret from %cp to label %caught\n'
+            'caught:\n'
+            '  ret i64 -1\n'
+            'ok:\n'
+            '  ret i64 %x\n'
+            '}\n'
+        )
+        out, n_nr = fpl._mark_bugcheck_noreturn_ir(ir)
+        self.assertEqual(n_nr, 5)
+        out2, n_nr2 = fpl._mark_bugcheck_noreturn_ir(out)
+        self.assertEqual(n_nr2, 0)
+        self.assertEqual(out2, out)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "bc_nr.ll"
+            ll_p.write_text(out, encoding="utf-8")
+            opt_exe = shutil.which("opt") or "/opt/homebrew/opt/llvm/bin/opt"
+            opt_ir = subprocess.check_output([opt_exe, "-S", "-passes=default<O2>", str(ll_p)], text=True)
+            self.assertNotIn("fear_trap", opt_ir)
+            self.assertIn("unreachable", opt_ir)
+            self.assertIn("unwind label %lpad", opt_ir)
+
+    def test_raise_lkf_body_sp_depth(self):
+        # 1. In-body sub rsp, 80 (sub_14036f6b4 shape): exact 176 -> raised to 256.
+        fn_body_sub = (
+            "pub fn f_sub_14036f6b4(mut mem: Mem) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp // rsp\n"
+            "    while true {\n"
+            "        match __pc {\n"
+            "            0u64 => {\n"
+            "                v3 = fear_sub(r_rsp, 168u64)\n"
+            "                __pc = 1u64\n"
+            "            },\n"
+            "            1u64 => {\n"
+            "                v42 = fear_sub(v3, 80u64)\n"
+            "                mem.sp = fear_sub(v42, 8u64)\n"
+            "                mem.sp = __sp\n"
+            "                __pc = 2u64\n"
+            "            },\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual(fpl._compute_fn_body_sp_need(fn_body_sub), 256)
+
+        # 2. Multi-path divergent constants (-192 vs -320): must catch -328, not mask via TOP.
+        fn_div = (
+            "pub fn f_div(mut mem: Mem) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp // rsp\n"
+            "    while true {\n"
+            "        match __pc {\n"
+            "            0u64 => {\n"
+            "                __pc = 1u64\n"
+            "                __pc = 2u64\n"
+            "            },\n"
+            "            1u64 => {\n"
+            "                v1 = fear_sub(r_rsp, 192u64)\n"
+            "                __pc = 3u64\n"
+            "            },\n"
+            "            2u64 => {\n"
+            "                v1 = fear_sub(r_rsp, 320u64)\n"
+            "                __pc = 3u64\n"
+            "            },\n"
+            "            3u64 => {\n"
+            "                mem.sp = fear_sub(v1, 8u64)\n"
+            "                mem.sp = __sp\n"
+            "            },\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual(fpl._compute_fn_body_sp_need(fn_div), 328)
+
+        # 3. Sequential same-arm self-sub (sub_140a466b0 shape): must NOT multiply across iterations.
+        fn_seq = (
+            "pub fn f_seq(mut mem: Mem) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp // rsp\n"
+            "    while true {\n"
+            "        match __pc {\n"
+            "            0u64 => {\n"
+            "                v1 = fear_sub(r_rsp, 32u64)\n"
+            "                v1 = fear_sub(v1, 24u64)\n"
+            "                v1 = fear_sub(v1, 2688u64)\n"
+            "                mem.sp = fear_sub(v1, 8u64)\n"
+            "                mem.sp = __sp\n"
+            "                __pc = 1u64\n"
+            "            },\n"
+            "            1u64 => {\n"
+            "                mem.sp = fear_sub(v1, 8u64)\n"
+            "                __pc = 1u64\n"
+            "            },\n"
+            "        }\n"
+            "    }\n"
+            "}\n"
+        )
+        self.assertEqual(fpl._compute_fn_body_sp_need(fn_seq), 2752)
+
+        with tempfile.TemporaryDirectory() as td:
+            mp = pathlib.Path(td) / "mod_0001.blood"
+            mp.write_text(fn_body_sub + "\n" + fn_seq, encoding="utf-8")
+            out, n, add_b, keys = fpl._raise_lkf_body_sp_depth(
+                pathlib.Path(td),
+                {"f_sub_14036f6b4": 176, "f_seq": 2752},
+            )
+            self.assertEqual(n, 1)
+            self.assertEqual(add_b, 80)
+            self.assertEqual(keys, frozenset({"f_sub_14036f6b4"}))
+            self.assertEqual(out["f_sub_14036f6b4"], 256)
+            self.assertEqual(out["f_seq"], 2752)
+
+    def test_suffix_fold_drops_fallthrough_jmp(self):
+        helpers = [
+            ("__pn_ol_a", ("movl\t$1, %eax", "retq")),
+            ("__pn_ol_b", ("xorl\t%ecx, %ecx", "movl\t$1, %eax", "retq")),
+        ]
+        out_lines, full_f, part_f = fpl._suffix_fold_helpers(helpers)
+        self.assertGreaterEqual(full_f + part_f, 1)
+        for i in range(len(out_lines) - 1):
+            if out_lines[i].startswith("\tjmp\t"):
+                tgt = out_lines[i][5:].strip()
+                j = i + 1
+                while j < len(out_lines) and out_lines[j].endswith(":"):
+                    self.assertNotEqual(out_lines[j][:-1], tgt)
+                    j += 1
+
+    def test_shrink_lkf_dead_shadow_bridges(self):
+        mod_txt = (
+            "pub fn f_sp0_bridge(mut mem: Mem, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {\n"
+            "    let _ = a4; let _ = a5\n"
+            "    Hal.native_call_x64_sp(fear_img_va(0x22b560u64), a0, a1, a2, a3, mem.sp)\n"
+            "}\n"
+            "pub fn f_sarg_bridge(mut mem: Mem, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {\n"
+            "    let _ = a4; let _ = a5\n"
+            "    Hal.native_call_x64_sp(fear_img_va(0x333333u64), a0, a1, a2, a3, mem.sp)\n"
+            "}\n"
+            "pub fn f_real_sp_user(mut mem: Mem, a0: u64) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp // rsp\n"
+            "    fear_store_u64(mut mem, fear_add(r_rsp, 8u64), a0)\n"
+            "    0u64\n"
+            "}\n"
+            "pub fn f_caller_sp0(mut mem: Mem) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp // rsp\n"
+            "    let v1: u64 = fear_sub(r_rsp, 80u64)\n"
+            "    let __sp: u64 = mem.sp\n"
+            "    mem.sp = fear_sub(v1, 8u64)\n"
+            "    let _ = f_sp0_bridge(mut mem, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)\n"
+            "    mem.sp = __sp\n"
+            "    fear_store_u64(mut mem, fear_add(v1, 48u64), 1u64)\n"
+            "    0u64\n"
+            "}\n"
+            "pub fn f_caller_sarg(mut mem: Mem) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp // rsp\n"
+            "    let v1: u64 = fear_sub(r_rsp, 128u64)\n"
+            "    let __sp: u64 = mem.sp\n"
+            "    mem.sp = fear_sub(v1, 8u64)\n"
+            "    let _ = f_sarg_bridge(mut mem, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)\n"
+            "    mem.sp = __sp\n"
+            "    fear_store_u64(mut mem, fear_add(v1, 80u64), 1u64)\n"
+            "    0u64\n"
+            "}\n"
+            "pub fn f_caller_unsafe(mut mem: Mem) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp // rsp\n"
+            "    let v1: u64 = fear_sub(r_rsp, 80u64)\n"
+            "    let __sp: u64 = mem.sp\n"
+            "    mem.sp = fear_sub(v1, 8u64)\n"
+            "    let _ = f_real_sp_user(mut mem, 0u64)\n"
+            "    mem.sp = __sp\n"
+            "    0u64\n"
+            "}\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            (pathlib.Path(td) / "mod_0001.blood").write_text(mod_txt, encoding="utf-8")
+            out, n, saved = fpl._shrink_lkf_dead_shadow(
+                pathlib.Path(td),
+                {"f_caller_sp0": 96, "f_caller_sarg": 144, "f_caller_unsafe": 96},
+                set(),
+                set(),
+                set(),
+                sp0_bridge_rvas=frozenset({0x22B560}),
+            )
+            self.assertEqual(n, 2)
+            # f_caller_sp0: min_lo=-32 (v1+48 = -80+48), floor_sp=0 -> 32 B
+            self.assertEqual(out["f_caller_sp0"], 32)
+            # f_caller_sarg: min_sp=-136, floor_sp=max(0, 136-40)=96 -> 96 B
+            self.assertEqual(out["f_caller_sarg"], 96)
+            # f_caller_unsafe: blocked by f_real_sp_user -> unchanged 96 B
+            self.assertEqual(out["f_caller_unsafe"], 96)
+            self.assertEqual(saved, (96 - 32) + (144 - 96))
+
+    def test_zero_store_coalesce_and_ol_lock_lea_fixes(self) -> None:
+        # 1. Negative %rsp allowed ONLY for lea/leaq, never memory deref.
+        self.assertEqual(fpl._rewrite_ol_rsp_ins("leaq -0x18(%rsp), %rax"), "leaq\t-0x10(%rsp), %rax")
+        self.assertEqual(fpl._rewrite_ol_rsp_ins("leaq -0x8(%rsp), %rax"), "leaq\t(%rsp), %rax")
+        self.assertIsNone(fpl._rewrite_ol_rsp_ins("movq -0x18(%rsp), %rax"))
+
+        # 2. Single-line `lock\t\txaddq` must NOT swallow the next instruction in outlining.
+        asm = (
+            "\t.text\n"
+            "fn_a:\n"
+            "\tlock\t\txaddq\t%rax, (%rcx)\n"
+            "\tandl\t$6, %eax\n"
+            "\tcmpl\t$2, %eax\n"
+            "\tjne\t.L1\n"
+            ".L1:\n"
+            "\tretq\n"
+            "fn_b:\n"
+            "\tlock\t\txaddq\t%rax, (%rdx)\n"
+            "\tandl\t$6, %eax\n"
+            "\tcmpl\t$2, %eax\n"
+            "\tjne\t.L2\n"
+            ".L2:\n"
+            "\tretq\n"
+        )
+        # Ensure repeating 12x satisfies break-even for 6-byte pair.
+        asm_rep = "\t.text\n" + "".join(
+            f"fn_{i}:\n\tlock\t\txaddq\t%rax, (%rcx)\n\tandl\t$6, %eax\n\tcmpl\t$2, %eax\n\tjne\t.L{i}\n.L{i}:\n\tretq\n"
+            for i in range(12)
+        )
+        out_asm, n_h, saved = fpl._outline_seh_safe_asm(asm_rep)
+        self.assertGreater(n_h, 0)
+        self.assertGreater(saved, 0)
+        self.assertIn("__pn_ol_", out_asm)
+
+        # 3. Zero-store coalescing merges contiguous non-volatile runs >= 24 B and skips volatile/gapped/SEH.
+        ir = (
+            "define void @f1(ptr %p) {\n"
+            "  %p8 = getelementptr inbounds i8, ptr %p, i64 8\n"
+            "  %p16 = getelementptr inbounds i8, ptr %p8, i64 8\n"
+            "  %p24 = getelementptr inbounds i8, ptr %p, i64 24\n"
+            "  store i64 0, ptr %p, align 8\n"
+            "  store i64 0, ptr %p8, align 8\n"
+            "  store i64 0, ptr %p16, align 8\n"
+            "  store ptr null, ptr %p24, align 8\n"
+            "  ret void\n"
+            "}\n"
+            "define void @f2(ptr %q) {\n"
+            "  %q8 = getelementptr i8, ptr %q, i64 8\n"
+            "  %q16 = getelementptr i8, ptr %q, i64 16\n"
+            "  %q24 = getelementptr i8, ptr %q, i64 24\n"
+            "  store i64 0, ptr %q24, align 8\n"
+            "  store i64 0, ptr %q16, align 8\n"
+            "  store i64 0, ptr %q8, align 8\n"
+            "  store i64 0, ptr %q, align 8\n"
+            "  ret void\n"
+            "}\n"
+            "define void @f_vol(ptr %p) {\n"
+            "  %p8 = getelementptr i8, ptr %p, i64 8\n"
+            "  %p16 = getelementptr i8, ptr %p, i64 16\n"
+            "  %p24 = getelementptr i8, ptr %p, i64 24\n"
+            "  store volatile i64 0, ptr %p, align 8\n"
+            "  store volatile i64 0, ptr %p8, align 8\n"
+            "  store volatile i64 0, ptr %p16, align 8\n"
+            "  store volatile i64 0, ptr %p24, align 8\n"
+            "  ret void\n"
+            "}\n"
+            "define void @f_gap(ptr %p) {\n"
+            "  %p8 = getelementptr i8, ptr %p, i64 8\n"
+            "  %p24 = getelementptr i8, ptr %p, i64 24\n"
+            "  store i64 0, ptr %p, align 8\n"
+            "  store i64 0, ptr %p8, align 8\n"
+            "  store i64 0, ptr %p24, align 8\n"
+            "  ret void\n"
+            "}\n"
+            "define void @f_seh(ptr %p) personality ptr @__C_specific_handler {\n"
+            "  %p8 = getelementptr i8, ptr %p, i64 8\n"
+            "  %p16 = getelementptr i8, ptr %p, i64 16\n"
+            "  %p24 = getelementptr i8, ptr %p, i64 24\n"
+            "  store i64 0, ptr %p, align 8\n"
+            "  store i64 0, ptr %p8, align 8\n"
+            "  store i64 0, ptr %p16, align 8\n"
+            "  store i64 0, ptr %p24, align 8\n"
+            "  ret void\n"
+            "}\n"
+        )
+        out_ir, n_h, n_s, n_st = fpl._coalesce_zero_stores_ir(ir)
+        self.assertEqual((n_h, n_s, n_st), (1, 2, 8))
+        self.assertIn("define private x86_64_sysvcc void @__pn_zero_32(ptr %p)", out_ir)
+        self.assertIn("call x86_64_sysvcc void @__pn_zero_32(ptr %p)", out_ir)
+        self.assertIn("call x86_64_sysvcc void @__pn_zero_32(ptr %q)", out_ir)
+        self.assertEqual(out_ir.count("store volatile i64 0"), 4)
+        self.assertIn("define void @f_gap", out_ir)
+        self.assertIn("define void @f_seh", out_ir)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,135 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-50: `v84_opt43`/`v86_opt45` `0x7f(8)` frame eater
+// (see analysis/specs/NT-MM-FRAME-FAST-0012.md §1; zero SEH, zero DVRT, zero ARGC_GT4, zero RETADDR):
+//   - sub_14034c040 (0x34c040 — 1 chunk, 446 B, 320 vs 64 B (+256 B delta), argc = 2,
+//                    pool/cache-aware push-lock & spinlock release; reuses batch20 0x4f5088 & batch23 ExfTryToWakePushLock)
+
+namespace north_ntos_fast
+
+// Globals & data RVAs
+pub const NT_RVA_B50_LOCK_DBG_BYPASS: u64 = 0x00F0_D498u64
+pub const NT_RVA_B50_LOCK_DBG_FLAGS: u64 = 0x00FC_6B46u64
+pub const NT_RVA_B50_IRQL_TRACE_EN: u64 = 0x00FC_6D60u64
+
+// Callee RVAs
+pub const NT_RVA_B50_AB_RELEASE: u64 = 0x0027_8ED0u64
+pub const NT_RVA_B50_PRCB_DEFERRED_CHK: u64 = 0x0027_9DD0u64
+pub const NT_RVA_B50_SPIN_REL_DBG: u64 = 0x0033_3E14u64
+pub const NT_RVA_B50_KI_CHECK_APC: u64 = 0x0034_C250u64
+pub const NT_RVA_B50_KE_BUGCHECK_EX: u64 = 0x004F_D130u64
+
+pub const AB_LOCK_MASK_B50: u64 = 0x7FFF_FFFF_FFFF_FFFCu64
+pub const AB_PENDING_BIT_B50: u32 = 0x0020_0000u32
+
+// ============================================================================
+// Pure unit-testable helpers
+// ============================================================================
+
+@overflow(wrap)
+pub fn ab_should_wake_pushlock_b50(prev: u64) -> bool {
+    (prev & 0x06u64) == 0x02u64
+}
+
+@overflow(wrap)
+pub fn ab_lock_key_b50(p: u64) -> u64 {
+    p & AB_LOCK_MASK_B50
+}
+
+@overflow(wrap)
+pub fn ab_entry_matches_b50(raw_ptr: u64, active: u8, lock_ptr: u64) -> bool {
+    (raw_ptr & AB_LOCK_MASK_B50) == (lock_ptr & AB_LOCK_MASK_B50)
+        && active != 0u8
+        && (raw_ptr & 1u64) == 0u64
+}
+
+// ============================================================================
+// Target 1: sub_14034c040 (Pool / cache-aware push-lock & spinlock release)
+// ============================================================================
+
+@export("nb_fast_sub_14034c040")
+@overflow(wrap)
+pub fn nb_fast_sub_14034c040(mode: u32, lock_ctx: u64) needs { Hal } {
+    let base = Hal.image_base()
+    let lock_ptr = Hal.raw_load_u64(lock_ctx + 0x08u64)
+
+    if mode != 0u32 {
+        // Path A: spinlock release + IRQL lower
+        let old_irql = Hal.raw_load_u8(lock_ctx + 0x10u64)
+        if (Hal.raw_load_u8(base + NT_RVA_B50_LOCK_DBG_FLAGS) & 0x01u8) != 0u8
+            && Hal.raw_load_u32(base + NT_RVA_B50_LOCK_DBG_BYPASS) == 0u32
+        {
+            // QUIRK-EX-LOCKREL-0001: native passes uninitialized rdx; 0x333e14 ignores it.
+            let _ = Hal.call_va2(base + NT_RVA_B50_SPIN_REL_DBG, lock_ptr, 0u64)
+        } else {
+            Hal.raw_store_u32(lock_ptr, 0u32)
+        }
+        if Hal.raw_load_u32(base + NT_RVA_B50_IRQL_TRACE_EN) != 0u32 {
+            nb_fast_sub_1404f5088(Hal.read_cr8().to_u8(), old_irql)
+        }
+        Hal.write_cr8(old_irql.to_u64())
+        Hal.raw_store_u64(lock_ctx + 0x08u64, 0u64)
+        return
+    }
+
+    // Path B: exclusive push-lock release + AutoBoost + critical-region leave
+    let prev = Hal.atomic_xadd_u64(lock_ptr, 0xFFFF_FFFF_FFFF_FFFFu64)
+    if ab_should_wake_pushlock_b50(prev) {
+        nb_fast_exf_try_to_wake_push_lock(lock_ptr)
+    }
+
+    let thread = Hal.gs_load_u64(0x188u64)
+    Hal.cli()
+
+    let ab_base = Hal.raw_load_u64(thread + 0x470u64)
+    let ab_cnt = Hal.raw_load_u8(ab_base + 0x0Cu64).to_u64()
+    let matched = false
+    let i: u64 = 0u64
+    while i < ab_cnt {
+        let entry = ab_base + i * 0x58u64
+        let raw_ptr = Hal.raw_load_u64(entry + 0x10u64)
+        let active = Hal.raw_load_u8(entry + 0x1Au64)
+        if ab_entry_matches_b50(raw_ptr, active, lock_ptr) {
+            Hal.raw_store_u8(entry + 0x1Au64, 0u8)
+            // QUIRK-EX-LOCKREL-0002: 0x278ed0 owns sti / KPRCB+0x8eb8 bit-21 restore.
+            nb_fast_sub_140278ed0(entry + 0x10u64, thread, lock_ptr, 1u32, 0u64)
+            matched = true
+            break
+        }
+        i = i + 1u64
+    }
+
+    if !matched {
+        if (Hal.raw_load_u32(thread + 0x78u64) & 0x0001_0000u32) == 0u32 {
+            let _ = Hal.call_va5(base + NT_RVA_B50_KE_BUGCHECK_EX, 0x162u64, thread, lock_ptr, 0u64, 0u64)
+            return
+        }
+        let prcb = Hal.gs_load_u64(0x20u64)
+        let flags_ptr = Hal.raw_load_u64(prcb + 0x8EB8u64)
+        if flags_ptr != 0u64 {
+            let cur = Hal.raw_load_u32(flags_ptr)
+            while true {
+                let next = cur & (0xFFFF_FFFFu32 ^ AB_PENDING_BIT_B50)
+                let old = Hal.atomic_cmpxchg_u32(flags_ptr, cur, next)
+                if old == cur {
+                    if (old & AB_PENDING_BIT_B50) != 0u32 {
+                        let _ = Hal.call_va0(base + NT_RVA_B50_PRCB_DEFERRED_CHK)
+                    }
+                    break
+                }
+                cur = old
+            }
+        }
+        Hal.sti()
+    }
+
+    // Critical-region leave & APC check
+    let new_apc = Hal.raw_load_u16(thread + 0x1E6u64) + 1u16
+    Hal.raw_store_u16(thread + 0x1E6u64, new_apc)
+    if new_apc == 0u16 {
+        let apc_head = thread + 0x98u64
+        if Hal.raw_load_u64(apc_head) != apc_head {
+            let _ = Hal.call_va0(base + NT_RVA_B50_KI_CHECK_APC)
+        }
+    }
+    Hal.raw_store_u64(lock_ctx + 0x08u64, 0u64)
+}

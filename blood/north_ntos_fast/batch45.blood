@@ -1,0 +1,596 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-45: `v78` `0x7f(8)` kernel-stack frame eaters
+// (see analysis/specs/NT-MM-FRAME-FAST-0006.md; zero SEH, zero base-relocs, zero RETADDR):
+//   - sub_1402bb100 (0x2bb100 — 4 chunks, 1,237 B, 536 B -> 280 B native, argc = 5, _NB_FAST_ARGC_GT4, 1 caller: batch44's 0x2ba900)
+//   - sub_1402a16f8 (0x2a16f8 — 2 chunks, 750 B, 312 B -> 168 B native, argc = 4, 5 callers)
+//   - sub_1402a1210 (0x2a1210 — 1 chunk, 1,190 B, 312 B -> 120 B native, argc = 3, 1 DVRT via pfn_database_b40, 3 callers)
+
+namespace north_ntos_fast
+
+// Globals & data RVAs
+pub const NT_RVA_B45_EXT_MODE_U16: u64 = 0x00FC_5002u64
+pub const NT_RVA_B45_STD_STK_SZ: u64 = 0x00FC_5020u64
+pub const NT_RVA_B45_LRG_STK_SZ: u64 = 0x00FC_5080u64
+pub const NT_RVA_B45_MAX_EXP_SZ: u64 = 0x00FC_519Cu64
+pub const NT_RVA_B45_PART_PTR_TBL: u64 = 0x00FC_8C80u64
+pub const NT_RVA_B45_PFN_TRACE_FLAGS: u64 = 0x00FC_6AF8u64
+pub const NT_RVA_B45_IRQL_TRACE_EN: u64 = 0x00FC_6D60u64
+pub const NT_RVA_B45_PFN_COLOR_MOD: u64 = 0x00E2_DD00u64
+
+// Callee RVAs
+pub const NT_RVA_B45_KE_INSERT_DPC: u64 = 0x0021_1450u64
+pub const NT_RVA_B45_KE_WAIT_SINGLE: u64 = 0x0021_7EB0u64
+pub const NT_RVA_B45_SPLIT_FINALIZE: u64 = 0x0023_87E0u64
+pub const NT_RVA_B45_PFN_SCRUB_CHK: u64 = 0x0023_A6B4u64
+pub const NT_RVA_B45_ALLOC_KSTACK: u64 = 0x0025_3DF0u64
+pub const NT_RVA_B45_RELEASE_WAIT: u64 = 0x0026_35C0u64
+pub const NT_RVA_B45_PFN_TRY_DEQUEUE: u64 = 0x0029_F1E0u64
+pub const NT_RVA_B45_COLOR_DEQ_STD: u64 = 0x002A_09C8u64
+pub const NT_RVA_B45_COLOR_DEQ_PREF: u64 = 0x002A_0E90u64
+pub const NT_RVA_B45_COLOR_PREF_PRED: u64 = 0x002A_1EF0u64
+pub const NT_RVA_B45_FALLBACK_THRESH: u64 = 0x002A_2058u64
+pub const NT_RVA_B45_PFN_TRACE_HOOK2: u64 = 0x0036_8A68u64
+pub const NT_RVA_B45_PFN_SPLIT_BLOCK: u64 = 0x0043_9B84u64
+pub const NT_RVA_B45_PFN_TRACE_HOOK1: u64 = 0x0044_6F7Cu64
+pub const NT_RVA_B45_KE_BUGCHECK_EX: u64 = 0x004F_D130u64
+pub const NT_RVA_B45_GET_RSP: u64 = 0x006A_DD90u64
+pub const NT_RVA_B45_SWITCH_CALLOUT: u64 = 0x006A_F330u64
+pub const NT_RVA_B45_SLIST_PUSH: u64 = 0x006B_72D0u64
+
+pub const STATUS_NO_MEMORY_B45: i32 = -1073741801i32           // 0xC0000017
+pub const STATUS_CALLOUT_BUSY_B45: i32 = -1073740024i32       // 0xC0000708
+pub const STATUS_TIMEOUT_B45: u32 = 0x102u32
+
+// ============================================================================
+// Pure unit-testable helpers
+// ============================================================================
+
+@overflow(wrap)
+pub fn ctrl_arg_bits_b45(ctrl: u64, alloc_flags: u32) -> u64 {
+    let b0 = if (alloc_flags & 1u32) != 0u32 { 1u64 } else { 0u64 }
+    let b1 = if (alloc_flags & 5u32) == 5u32 { 2u64 } else { 0u64 }
+    ctrl | b0 | b1
+}
+
+@overflow(wrap)
+pub fn restore_t7d_bit1_b45(t7d: u8, state: u8) -> u8 {
+    (t7d & 0xFDu8) | ((state >> 1u8) & 0x02u8)
+}
+
+@overflow(wrap)
+pub fn irql_mismatch_p1_b45(saved: u8, cur: u8) -> u64 {
+    2u64 | (saved.to_u64() << 8u64) | (cur.to_u64() << 16u64)
+}
+
+@overflow(wrap)
+pub fn build_skip_mask_b45(start_nibble: u32, limit: u32) -> u64 {
+    let mask: u64 = 0u64
+    let pos: u32 = start_nibble & 0x0Fu32
+    while pos < 64u32 && pos < limit {
+        mask = mask | (1u64 << pos.to_u64())
+        pos = pos + 16u32
+    }
+    mask
+}
+
+@overflow(wrap)
+pub fn hint_index_b45(cls: u32, sub15: u32, d: u32, ext: u32, pri: u32) -> u64 {
+    (pri + 4u32 * (ext + 2u32 * (d + 2u32 * (sub15 + 10u32 * cls)))).to_u64()
+}
+
+@overflow(wrap)
+pub fn bmap_offset_b45(d: u32, sub15: u32, pri: u32) -> u64 {
+    (16u32 * (d + 2u32 * (4u32 + 4u32 * sub15 + pri))).to_u64()
+}
+
+@overflow(wrap)
+pub fn is_pri_1_or_2_b45(pri: u32) -> bool {
+    pri == 1u32 || pri == 2u32
+}
+
+// Packed counter in node+0x3b58/0x3b60: decrement [15:0]; if new [15:0] == 0, increment [31:16].
+@overflow(wrap)
+pub fn dec_packed_node_counter_b45(cur: u64) -> u64 {
+    let lo16 = (cur.to_u32() - 1u32) & 0xFFFFu32
+    let hi_keep = cur & 0xFFFF_FFFF_0000_0000u64
+    let mid16 = (cur >> 16u64).to_u32() & 0xFFFFu32
+    let new_mid16 = if lo16 == 0u32 { (mid16 + 1u32) & 0xFFFFu32 } else { mid16 }
+    hi_keep | (new_mid16.to_u64() << 16u64) | lo16.to_u64()
+}
+
+@overflow(wrap)
+pub fn split_step_idx_b45(desc_lo8: u8, cur_cls: u32) -> u64 {
+    let shift_next = pfn_class_shift_b44(cur_cls + 1u32)
+    let shift_cur = pfn_class_shift_b44(cur_cls)
+    (desc_lo8.to_u64() << shift_next) & ((1u64 << shift_cur) - 1u64)
+}
+
+// ============================================================================
+// Internal helpers
+// ============================================================================
+
+@overflow(wrap)
+fn atomic_set_extra_busy_b45(extra: u64) -> bool needs { Hal } {
+    // Byte extra+7 bit 1 (0x02) == u32 at extra+4 bit 25 (0x0200_0000) on little-endian x64.
+    let word_addr = extra + 4u64
+    let cur = Hal.raw_load_u32(word_addr)
+    while true {
+        if (cur & 0x0200_0000u32) != 0u32 {
+            return false
+        }
+        let next = cur | 0x0200_0000u32
+        let prev = Hal.atomic_cmpxchg_u32(word_addr, cur, next)
+        if prev == cur {
+            return true
+        }
+        cur = prev
+    }
+    false
+}
+
+@overflow(wrap)
+fn atomic_dec_packed_node_counter_b45(addr: u64) needs { Hal } {
+    let cur = Hal.raw_load_u64(addr)
+    while true {
+        let next = dec_packed_node_counter_b45(cur)
+        let prev = Hal.atomic_cmpxchg_u64(addr, cur, next)
+        if prev == cur {
+            return
+        }
+        cur = prev
+    }
+}
+
+@overflow(wrap)
+fn lower_irql_if_saved_b45(base: u64, old_irql: u8) needs { Hal } {
+    if old_irql < 2u8 {
+        if Hal.raw_load_u32(base + NT_RVA_B45_IRQL_TRACE_EN) != 0u32 {
+            let cur_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+            nb_fast_sub_1404f5088(cur_irql, old_irql)
+        }
+        Hal.write_cr8(old_irql.to_u64())
+    }
+}
+
+// ============================================================================
+// Target 1: sub_1402bb100 (Expanded kernel-stack alloc, switch & teardown)
+// ============================================================================
+
+@export("nb_fast_sub_1402bb100")
+@overflow(wrap)
+pub fn nb_fast_sub_1402bb100(callout: u64, param: u64, size_in: u64, flags_in: u32, extra: u64) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let saved_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+    let zero_to: [u64; 1] = [0u64]
+    let timeout_ptr = if saved_irql == 2u8 { Hal.buf_ptr(mut zero_to) } else { 0u64 }
+    let state: u8 = if extra != 0u64 && (saved_irql == 2u8 || (flags_in & 0x08u32) != 0u32) {
+        0x10u8
+    } else {
+        0u8
+    }
+
+    let flags = flags_in
+    let size = size_in
+    let free_flags: u32 = 0u32
+    let alloc_flags: u32 = 0u32
+
+    let std_sz = Hal.raw_load_u32(base + NT_RVA_B45_STD_STK_SZ).to_u64()
+    if size > std_sz {
+        state = state | 0x01u8
+        free_flags = 1u32
+        alloc_flags = if extra != 0u64 && Hal.raw_load_u8(extra + 4u64) != 0u8 { 5u32 } else { 1u32 }
+    } else {
+        // QUIRK-KE-CSW-0003: force size = 0 when <= standard stack size
+        flags = flags | 0x04u32
+        size = 0u64
+        free_flags = 0u32
+        alloc_flags = 0u32
+    }
+
+    let thr = Hal.gs_load_u64(0x188u64)
+    let new_stack_top: u64 = 0u64
+    let req_buf: [u64; 6] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let req_ptr = Hal.buf_ptr(mut req_buf)
+
+    if (state & 0x10u8) == 0u8 {
+        if (flags & 0x02u32) == 0u32 {
+            alloc_flags = alloc_flags | 0x02u32
+        }
+        if (flags & 0x04u32) != 0u32 {
+            free_flags = free_flags | 0x04u32
+            alloc_flags = alloc_flags | 0x10u32
+        }
+        if flags.to_i32() < 0i32 {
+            alloc_flags = alloc_flags | 0x40u32
+        }
+        let part_idx = Hal.raw_load_u32(thr + 0x24Cu64).to_u64()
+        let part = Hal.raw_load_u64(base + NT_RVA_B45_PART_PTR_TBL + (part_idx << 3u64))
+        let node_obj = Hal.raw_load_u64(part + 0xC0u64)
+        let node_id = Hal.raw_load_u16(node_obj + 0x8Au64).to_u32()
+
+        Hal.raw_store_u32(req_ptr, alloc_flags)
+        Hal.raw_store_u32(req_ptr + 0x04u64, 5u32)
+        Hal.raw_store_u32(req_ptr + 0x08u64, node_id)
+        Hal.raw_store_u32(req_ptr + 0x0Cu64, 0u32)
+        Hal.raw_store_u64(req_ptr + 0x10u64, if flags.to_i32() < 0i32 { 0u64 } else { thr })
+        Hal.raw_store_u64(req_ptr + 0x18u64, 0u64)
+        Hal.raw_store_u64(req_ptr + 0x20u64, 0u64)
+        Hal.raw_store_u64(req_ptr + 0x28u64, 0u64)
+
+        let _ = Hal.call_va1(base + NT_RVA_B45_ALLOC_KSTACK, req_ptr)
+        new_stack_top = Hal.raw_load_u64(req_ptr + 0x18u64)
+    }
+
+    if new_stack_top == 0u64 {
+        if extra == 0u64 {
+            return STATUS_NO_MEMORY_B45
+        }
+        if (state & 0x01u8) != 0u8 && Hal.raw_load_u8(extra + 4u64) == 0u8 {
+            return STATUS_NO_MEMORY_B45
+        }
+        let t7d = Hal.raw_load_u8(thr + 0x7Du64)
+        if (t7d & 0x02u8) != 0u8 {
+            state = state | 0x04u8
+        } else {
+            Hal.raw_store_u8(thr + 0x7Du64, t7d | 0x02u8)
+        }
+        if (flags & 0x4000_0000u32) != 0u32 {
+            if !atomic_set_extra_busy_b45(extra) {
+                let cur_t7d = Hal.raw_load_u8(thr + 0x7Du64)
+                Hal.raw_store_u8(thr + 0x7Du64, restore_t7d_bit1_b45(cur_t7d, state))
+                return STATUS_CALLOUT_BUSY_B45
+            }
+        } else {
+            let wst = Hal.call_va5(base + NT_RVA_B45_KE_WAIT_SINGLE, extra + 8u64, 0x19u64, 0u64, 0u64, timeout_ptr).to_u32()
+            if wst == STATUS_TIMEOUT_B45 {
+                let cur_t7d = Hal.raw_load_u8(thr + 0x7Du64)
+                Hal.raw_store_u8(thr + 0x7Du64, restore_t7d_bit1_b45(cur_t7d, state))
+                return STATUS_CALLOUT_BUSY_B45
+            }
+        }
+        let used = Hal.raw_load_u8(extra + 6u64)
+        if used >= Hal.raw_load_u8(extra + 5u64) {
+            // QUIRK-KE-CSW-0004: does NOT clear thr[+0x7d] bit 1 on this failure path
+            let prev_buf: [u64; 1] = [0u64]
+            let prev_ptr = Hal.buf_ptr(mut prev_buf)
+            let _ = Hal.call_va4(base + NT_RVA_B45_RELEASE_WAIT, extra + 8u64, 1u64, 4u64, prev_ptr)
+            return STATUS_NO_MEMORY_B45
+        }
+        new_stack_top = Hal.raw_load_u64(extra + 0x40u64 + (used.to_u64() << 3u64))
+        Hal.raw_store_u8(extra + 6u64, used + 1u8)
+        state = state | 0x08u8
+        if (state & 0x01u8) == 0u8 && Hal.raw_load_u8(extra + 4u64) != 0u8 {
+            size = Hal.raw_load_u32(base + NT_RVA_B45_MAX_EXP_SZ).to_u64()
+            alloc_flags = 5u32
+            state = state | 0x01u8
+        }
+    }
+
+    // Build KSTACK_CONTROL at new_stack_top - 0x50
+    let stack_sz = if (state & 0x01u8) != 0u8 {
+        Hal.raw_load_u32(base + NT_RVA_B45_LRG_STK_SZ).to_u64()
+    } else {
+        std_sz
+    }
+    let ctrl = new_stack_top - 0x50u64
+    Hal.raw_store_u64(ctrl, new_stack_top)
+    // QUIRK-KE-CSW-0002: StackLimit is new_stack_top - stack_sz + 1
+    Hal.raw_store_u64(ctrl + 0x08u64, new_stack_top - stack_sz + 1u64)
+    Hal.raw_store_u64(ctrl + 0x10u64, Hal.raw_load_u64(thr + 0x38u64))
+    Hal.raw_store_u64(ctrl + 0x18u64, 0u64)
+    Hal.raw_store_u64(ctrl + 0x20u64, 0u64)
+    Hal.raw_store_u64(ctrl + 0x28u64, Hal.raw_load_u64(thr + 0x28u64))
+    Hal.raw_store_u64(ctrl + 0x30u64, 0u64)
+    Hal.raw_store_u64(ctrl + 0x38u64, 0u64)
+    Hal.raw_store_u64(ctrl + 0x40u64, 0u64)
+    Hal.raw_store_u64(ctrl + 0x48u64, 0u64)
+
+    let ctrl_arg = ctrl_arg_bits_b45(ctrl, alloc_flags)
+    let t7d2 = Hal.raw_load_u8(thr + 0x7Du64)
+    if (t7d2 & 0x01u8) != 0u8 {
+        state = state | 0x02u8
+    } else {
+        Hal.raw_store_u8(thr + 0x7Du64, t7d2 | 0x01u8)
+    }
+
+    let kind_buf: [u64; 1] = [0u64]
+    let lo_buf: [u64; 1] = [0u64]
+    let hi_buf: [u64; 1] = [0u64]
+    let kind_ptr = Hal.buf_ptr(mut kind_buf)
+    let sp = Hal.call_va0(base + NT_RVA_B45_GET_RSP)
+    let _ = nb_fast_sub_1402ba550(sp, kind_ptr, Hal.buf_ptr(mut lo_buf), Hal.buf_ptr(mut hi_buf))
+    let is_exc_stk = Hal.raw_load_u32(kind_ptr) == 10u32
+    let kpcr_self = Hal.gs_load_u64(0x18u64)
+    if is_exc_stk {
+        Hal.raw_store_u8(kpcr_self + 0x88E6u64, 1u8)
+    }
+    // QUIRK-KE-CSW-0001: KxSwitchKernelStackCallout swaps (param, callout)
+    let ret = Hal.call_va4(base + NT_RVA_B45_SWITCH_CALLOUT, param, callout, ctrl_arg, size).to_i32()
+    if is_exc_stk {
+        Hal.raw_store_u8(kpcr_self + 0x88E6u64, 0u8)
+    }
+
+    // Teardown
+    if (state & 0x08u8) != 0u8 {
+        let new_used = Hal.raw_load_u8(extra + 6u64) - 1u8
+        Hal.raw_store_u8(extra + 6u64, new_used)
+        if new_used == 0u8 && (state & 0x04u8) == 0u8 {
+            Hal.raw_store_u8(thr + 0x7Du64, Hal.raw_load_u8(thr + 0x7Du64) & 0xFDu8)
+        }
+        if (flags & 0x4000_0000u32) != 0u32 {
+            let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_AND, extra + 4u64, 0xFDFF_FFFFu32)
+        } else {
+            let prev_buf: [u64; 1] = [0u64]
+            let prev_ptr = Hal.buf_ptr(mut prev_buf)
+            let _ = Hal.call_va4(base + NT_RVA_B45_RELEASE_WAIT, extra + 8u64, 1u64, 4u64, prev_ptr)
+        }
+    } else if flags.to_i32() < 0i32 {
+        let prcb = Hal.gs_load_u64(0x20u64)
+        let _ = Hal.call_va2(base + NT_RVA_B45_SLIST_PUSH, prcb + 0xA1D0u64, new_stack_top - 0x10u64)
+        let _ = Hal.call_va3(base + NT_RVA_B45_KE_INSERT_DPC, prcb + 0xA150u64, 0u64, 0u64)
+    } else {
+        Hal.raw_store_u32(req_ptr, free_flags)
+        Hal.raw_store_u32(req_ptr + 0x04u64, 5u32)
+        Hal.raw_store_u64(req_ptr + 0x08u64, 0u64)
+        Hal.raw_store_u64(req_ptr + 0x10u64, thr)
+        Hal.raw_store_u64(req_ptr + 0x18u64, new_stack_top)
+        Hal.raw_store_u64(req_ptr + 0x20u64, 0u64)
+        Hal.raw_store_u64(req_ptr + 0x28u64, 0u64)
+        nb_fast_sub_140256a30(req_ptr)
+    }
+
+    if (state & 0x02u8) == 0u8 {
+        Hal.raw_store_u8(thr + 0x7Du64, Hal.raw_load_u8(thr + 0x7Du64) & 0xFEu8)
+    }
+
+    let cur_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+    if cur_irql != saved_irql {
+        let p1 = irql_mismatch_p1_b45(saved_irql, cur_irql)
+        let _ = Hal.call_va5(base + NT_RVA_B45_KE_BUGCHECK_EX, 0xC8u64, p1, callout, param, 0u64)
+    }
+    ret
+}
+
+// ============================================================================
+// Target 2: sub_1402a16f8 (Node/class color-bitmap PFN scan)
+// ============================================================================
+
+@export("nb_fast_sub_1402a16f8")
+@overflow(wrap)
+pub fn nb_fast_sub_1402a16f8(partition: u64, desc_in: u32, flags: u32, arg4: u32) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let desc = desc_in
+    let node_idx = ((desc >> 9u32) & 0x3Fu32).to_u64()
+    let cls = (desc >> 16u32) & 3u32
+    let sub15 = (desc >> 15u32) & 1u32
+    let flag10 = (flags & 0x10u32) != 0u32
+    let d: u32 = if flag10 { 0u32 } else { 1u32 }
+    let d64 = d.to_u64()
+
+    let node_ptr = Hal.raw_load_u64(partition + 0x10u64) + node_idx * 0xDF80u64
+    let bucket = node_ptr + cls.to_u64() * 0x500u64
+    let ext_mode = Hal.raw_load_u8(base + NT_RVA_B45_EXT_MODE_U16) > 1u8
+
+    let avail = if !ext_mode {
+        Hal.raw_load_u64(bucket + ((d64 + 1u64) << 3u64))
+    } else {
+        let ext_raw = ((desc >> 8u32) & 1u32).to_u64()
+        Hal.raw_load_u64(node_ptr + ((d64 + 2u64 * (0x3B3u64 + ext_raw)) << 3u64))
+    }
+    if avail == 0u64 {
+        return 0u64
+    }
+
+    let ext: u32 = if ext_mode { (desc >> 8u32) & 1u32 } else { 0u32 }
+    let pri = (desc >> 18u32) & 3u32
+    let hint_idx = hint_index_b45(cls, sub15, d, ext, pri)
+    let hint_ptr = Hal.raw_load_u64(node_ptr + 0x3E0u64 + (hint_idx << 3u64))
+    let bmap = bucket + bmap_offset_b45(d, sub15, pri)
+    let words = Hal.raw_load_u64(bmap + 0x08u64)
+    let color_limit = Hal.raw_load_u32(base + NT_RVA_B45_PFN_COLOR_MOD + (cls.to_u64() << 2u64))
+    let start_color = desc & 0xFFu32
+    let skip_mask = if (flags & 0x40u32) != 0u32 { build_skip_mask_b45(desc, color_limit) } else { 0u64 }
+
+    let table_ptr = if flag10 { base + 0x0001_0670u64 } else { base + 0x0001_0418u64 }
+    let ctx: [u64; 6] = [node_ptr, hint_ptr, table_ptr, 0u64, 0u64, 0u64]
+    let ctx_ptr = Hal.buf_ptr(mut ctx)
+    Hal.raw_store_u32(ctx_ptr + 0x18u64, arg4)
+    Hal.raw_store_u32(ctx_ptr + 0x1Cu64, desc)
+    Hal.raw_store_u32(ctx_ptr + 0x20u64, flags)
+    Hal.raw_store_u32(ctx_ptr + 0x24u64, 0u32)
+    Hal.raw_store_u64(ctx_ptr + 0x28u64, 0u64)
+
+    let pass: u32 = 0u32
+    let arg4_st = arg4
+    while pass < 2u32 {
+        let p_start = if pass == 0u32 { start_color } else { 0u32 }
+        let p_limit = if pass == 0u32 { color_limit } else { start_color }
+        if pass == 1u32 && start_color == 0u32 {
+            break
+        }
+        let cur = p_start & 0xFFFF_FFC0u32
+        while cur < p_limit {
+            let w = Hal.raw_load_u64(words + ((cur >> 6u32).to_u64() << 3u64))
+            if cur < p_start {
+                w = w & (0xFFFF_FFFF_FFFF_FFFFu64 << (p_start & 63u32).to_u64())
+            }
+            if (flags & 0x40u32) != 0u32 {
+                w = w & (skip_mask ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+            }
+            if (cur ^ p_limit) < 64u32 {
+                let end_b = p_limit & 63u32
+                w = if end_b != 0u32 { w & ((1u64 << end_b.to_u64()) - 1u64) } else { 0u64 }
+            }
+            while w != 0u64 {
+                let bit = ctz_u64_b38(w)
+                w = w & (w - 1u64)
+                let col = cur + bit
+                let new_color = if color_limit != 0u32 { (col % color_limit) & 0xFFu32 } else { col & 0xFFu32 }
+                desc = (desc & 0xFFFF_FF00u32) | new_color
+                Hal.raw_store_u32(ctx_ptr + 0x1Cu64, desc)
+                if arg4_st == 0u32 && Hal.call_va1(base + NT_RVA_B45_COLOR_PREF_PRED, desc.to_u64()).to_u32() != 0u32 {
+                    let r = Hal.call_va2(base + NT_RVA_B45_COLOR_DEQ_PREF, ctx_ptr, 0u64)
+                    if r != 0u64 {
+                        return r
+                    }
+                }
+                let r2 = nb_fast_sub_1402a09c8(ctx_ptr)
+                if r2 != 0u64 {
+                    return r2
+                }
+                arg4_st = arg4
+            }
+            cur = cur + 64u32
+        }
+        pass = pass + 1u32
+    }
+    0u64
+}
+
+// ============================================================================
+// Target 3: sub_1402a1210 (Higher-to-lower class PFN fallback & split)
+// ============================================================================
+
+@export("nb_fast_sub_1402a1210")
+@overflow(wrap)
+pub fn nb_fast_sub_1402a1210(partition: u64, desc: u32, flags_in: u32) -> u64 needs { Hal } {
+    if (flags_in & 0x4000u32) != 0u32 {
+        return 0u64
+    }
+    let orig_cls = (desc >> 16u32) & 3u32
+    if orig_cls == 0u32 {
+        return 0u64
+    }
+
+    let base = Hal.image_base()
+    let node = Hal.raw_load_u64(partition + 0x10u64) + ((desc >> 9u32) & 0x3Fu32).to_u64() * 0xDF80u64
+    let pri = (desc >> 18u32) & 3u32
+    let sub15 = if orig_cls == 3u32 { 0u32 } else { (desc >> 15u32) & 1u32 }
+    let bucket = node + orig_cls.to_u64() * 0x500u64
+    let thresh = Hal.call_va2(base + NT_RVA_B45_FALLBACK_THRESH, node, desc.to_u64())
+    if Hal.raw_load_u64(bucket + 0x18u64 + ((pri + 4u32 * sub15).to_u64() << 3u64)) >= thresh {
+        return 0u64
+    }
+
+    // QUIRK-MM-SPLIT-0001: flags & 0x8000 sets min_cls = 3 >= orig_cls -> always returns 0
+    let min_cls: u32 = if (flags_in & 0x8000u32) != 0u32 {
+        3u32
+    } else if (flags_in & 0x800u32) != 0u32 {
+        2u32
+    } else {
+        0u32
+    }
+    if min_cls >= orig_cls {
+        return 0u64
+    }
+
+    let flags = (flags_in & 0xFFFF_FFDFu32) | 0x0003_7604u32
+    let old_irql: u8 = 0x11u8
+    if (flags & 1u32) == 0u32 {
+        flags = flags | 1u32
+        old_irql = (Hal.read_cr8() & 0xFFu64).to_u8()
+        Hal.write_cr8(2u64)
+        if Hal.raw_load_u32(base + NT_RVA_B45_IRQL_TRACE_EN) != 0u32 {
+            nb_fast_sub_1404f50ec(old_irql, 2u8)
+        }
+    }
+
+    let pri_1_or_2 = is_pri_1_or_2_b45(pri)
+    let cur_desc = desc
+    let cur_cls = orig_cls
+    let found_idx: u64 = 0xFFFF_FFFF_FFFF_FFFFu64
+    let from_pri1_fb = false
+    let target_pri = pri
+
+    if orig_cls == 3u32 && !pri_1_or_2 {
+        cur_desc = cur_desc & 0xFFFF_7FFFu32
+    }
+
+    let pass: u32 = 0u32
+    while pass < 2u32 && found_idx == 0xFFFF_FFFF_FFFF_FFFFu64 {
+        if pass == 0u32 && !pri_1_or_2 && orig_cls != 3u32 {
+            cur_desc = (cur_desc & 0xFFF3_FFFFu32) | 0x0004_0000u32
+            flags = flags | 0x08u32
+            let idx0 = Hal.call_va3(base + NT_RVA_B45_PFN_TRY_DEQUEUE, partition, cur_desc.to_u64(), flags.to_u64())
+            if idx0 != 0xFFFF_FFFF_FFFF_FFFFu64 {
+                found_idx = idx0
+                cur_cls = orig_cls
+                from_pri1_fb = true
+                target_pri = 1u32
+                break
+            }
+        }
+        if pass == 1u32 {
+            if !(orig_cls == 3u32 && (cur_desc & 0x8000u32) == 0u32) {
+                break
+            }
+            cur_desc = (cur_desc & 0xFFFC_FFFFu32) | (desc & 0x0003_0000u32) | 0x8000u32
+            cur_cls = orig_cls
+        }
+        while cur_cls > min_cls {
+            cur_cls = cur_cls - 1u32
+            cur_desc = (cur_desc & 0xFFFC_FFFFu32) | (cur_cls << 16u32)
+            // QUIRK-MM-SPLIT-0002: use old_cnt returned by atomic fetch-add
+            let old_cnt = Hal.atomic_xadd_u32(node + cur_cls.to_u64() * 0x500u64, 1u32)
+            let cmod = Hal.raw_load_u32(base + NT_RVA_B45_PFN_COLOR_MOD + (cur_cls.to_u64() << 2u64))
+            let new_col = if cmod != 0u32 { (old_cnt % cmod) & 0xFFu32 } else { 0u32 }
+            cur_desc = (cur_desc & 0xFFFF_FF00u32) | new_col
+            flags = flags & 0xFFFF_FFF7u32
+            if cur_cls == 0u32 || (cur_cls == 1u32 && !pri_1_or_2) {
+                flags = flags | 0x08u32
+            }
+            let idx1 = Hal.call_va3(base + NT_RVA_B45_PFN_TRY_DEQUEUE, partition, cur_desc.to_u64(), flags.to_u64())
+            if idx1 != 0xFFFF_FFFF_FFFF_FFFFu64 {
+                found_idx = idx1
+                from_pri1_fb = false
+                target_pri = pri
+                break
+            }
+        }
+        pass = pass + 1u32
+    }
+
+    if found_idx == 0xFFFF_FFFF_FFFF_FFFFu64 {
+        lower_irql_if_saved_b45(base, old_irql)
+        return 0u64
+    }
+
+    let pfn_db = pfn_database_b40()
+    let pfn = pfn_from_index_b43(pfn_db, found_idx)
+    if Hal.call_va1(base + NT_RVA_B45_PFN_SCRUB_CHK, pfn).to_u32() != 0u32
+        && (Hal.raw_load_u32(base + NT_RVA_B45_PFN_TRACE_FLAGS) & 0x0020_0000u32) != 0u32
+    {
+        let _ = Hal.call_va3(base + NT_RVA_B45_PFN_TRACE_HOOK1, found_idx, cur_cls.to_u64(), 1u64)
+        let _ = Hal.call_va2(base + NT_RVA_B45_PFN_TRACE_HOOK2, pfn, 0u64)
+    }
+
+    let out_pfn = pfn
+    if !from_pri1_fb {
+        // QUIRK-MM-SPLIT-0003: bits [23:22] of pfn+0x20
+        let pfn_pri = (Hal.raw_load_u32(pfn + 0x20u64) >> 22u32) & 3u32
+        if cur_cls == 0u32 && pfn_pri == 1u32 {
+            // Skip relink; proceed directly to split.
+        } else if cur_cls == 1u32 && pri_1_or_2 {
+            if pfn_pri != 1u32 && pfn_pri != 2u32 && pfn_pri != target_pri {
+                nb_fast_sub_14024ef9c(pfn, 1u32, 0x10u32, 0u64)
+            }
+        } else if pfn_pri != target_pri {
+            nb_fast_sub_14024ef9c(pfn, target_pri, 0x10u32, 0u64)
+        }
+        let step_idx = split_step_idx_b45(desc.to_u8(), cur_cls)
+        out_pfn = pfn_from_index_b43(pfn, step_idx)
+        let _ = Hal.call_va4(base + NT_RVA_B45_PFN_SPLIT_BLOCK, node, pfn, out_pfn, orig_cls.to_u64())
+        let _ = Hal.call_va1(base + NT_RVA_B45_SPLIT_FINALIZE, out_pfn)
+    }
+
+    let cnt_off = if cur_cls < 2u32 { 0x3B60u64 } else { 0x3B58u64 }
+    atomic_dec_packed_node_counter_b45(node + cnt_off)
+    lower_irql_if_saved_b45(base, old_irql)
+
+    let final_pri = (Hal.raw_load_u32(out_pfn + 0x20u64) >> 22u32) & 3u32
+    if final_pri != target_pri {
+        let rel_fl = if old_irql < 2u8 { 0u32 } else { 0x10u32 }
+        nb_fast_sub_14024ef9c(out_pfn, target_pri, rel_fl, 0u64)
+    }
+    out_pfn
+}

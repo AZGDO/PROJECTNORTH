@@ -81,7 +81,7 @@ pub fn nb_fast_sub_140353f14(vs_ctx: u64, user_size: u32, alloc_size: u32, flags
     let subseg_idx = Hal.raw_load_u16(slot_table + (slot_idx.to_u64() << 2u64)).to_u64()
     let subseg = vs_ctx + (subseg_idx << 6u64)
 
-    let lock_ctx: [u64; 2] = [0u64, 0u64]
+    let lock_ctx: [u64; 3] = [0u64, 0u64, 0u64]
     let lock_ptr = Hal.buf_ptr(mut lock_ctx)
     let contended = false
     let skip_lock = (Hal.raw_load_u8(vs_ctx + 0x05u64) & 1u8) != 0u8

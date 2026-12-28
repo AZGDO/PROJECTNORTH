@@ -71,21 +71,11 @@ pub fn nb_fast_ex_acquire_rundown_ca_ex(ref_ptr: u64, count: u32) -> u8 needs { 
 @export("nb_fast_ExpInterlockedPopEntrySList")
 @overflow(wrap)
 pub fn nb_fast_exp_interlocked_pop_entry_slist(head: u64) -> u64 needs { Hal } {
-    while true {
-        let a = Hal.raw_load_u64(head)
-        let d = Hal.raw_load_u64(head + 8u64)
-        let entry = d & SLIST_PTR_MASK
-        if entry == 0u64 {
-            Hal.atomic_mfence()
-            return 0u64
-        }
-        let next = Hal.raw_load_u64(entry)
-        let new_a = slist_align_pop(a)
-        if Hal.atomic_cmpxchg16b(head, a, d, new_a, next) != 0u8 {
-            return entry
-        }
-    }
-    0u64
+    // Delegate to native `0x6b7290` because `MmAccessFault` matches the hardcoded
+    // `ExpInterlockedPopEntrySListFault` RIP inside `0x6b7290..0x6b72d0` to recover
+    // from benign SMP races when another CPU concurrently pops and frees `entry`.
+    // Link with `--exclude-rvas 0x6b7290` (or unhooked manifest) to prevent recursion.
+    Hal.call_va1(Hal.image_base() + 0x006B_7290u64, head)
 }
 
 @export("nb_fast_ExpInterlockedPushEntrySList")

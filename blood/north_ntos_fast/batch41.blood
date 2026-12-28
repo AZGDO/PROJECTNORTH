@@ -142,7 +142,7 @@ pub fn nb_fast_sub_14022d490(
             let i: u32 = 0u32
             while i < sub_cnt {
                 if Hal.raw_load_u64(base + NT_RVA_B41_SUB_AFF + 8u64 + (i.to_u64() * 8u64)) != 0u64 {
-                    let _ = Hal.call_va4(base + NT_RVA_B41_AFF_INTERSECT, aff_tgt, aff_tgt, aff_tgt, cap.to_u64())
+                    let _ = Hal.call_va4(base + NT_RVA_B41_AFF_INTERSECT, aff_tgt, base + NT_RVA_B41_SUB_AFF, aff_tgt, cap.to_u64())
                     mode = 0u32
                     break
                 }
@@ -209,8 +209,15 @@ pub fn nb_fast_sub_14022d490(
                 saved_pkt_28 = p3
             }
             Hal.raw_store_u64(pkt + 0x08u64, pkt_word8)
-            Hal.raw_store_u64(pkt + 0x00u64, 0u64)
-            let old = Hal.atomic_cmpxchg_u64(tprcb + 0x9AC0u64, 0u64, pkt)
+            let old = Hal.raw_load_u64(tprcb + 0x9AC0u64)
+            while true {
+                Hal.raw_store_u64(pkt + 0x00u64, old)
+                let seen = Hal.atomic_cmpxchg_u64(tprcb + 0x9AC0u64, old, pkt)
+                if seen == old {
+                    break
+                }
+                old = seen
+            }
             if old != 0u64 {
                 need_deferred = true
             } else {

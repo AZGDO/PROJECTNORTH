@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-52: `v88_opt47`/`v90_opt49` `0x7f(8)` call-chain frame eaters
+// (see analysis/specs/NT-MM-FRAME-FAST-0014.md §2.1-2.9; zero SEH, zero DVRT movabs):
+//   - sub_1404d7d60 (0x4d7d60 — .text,  36 B, 29 callers, argc = 1)
+//   - sub_1404f3a04 (0x4f3a04 — .text,  50 B,  7 callers, argc = 0)
+//   - sub_14094f200 (0x94f200 — PAGE,   59 B,  3 callers, argc = 6, _NB_FAST_ARGC_GT4, MmLoadSystemImage)
+//   - sub_14046bff4 (0x46bff4 — .text,  99 B,  1 caller,  argc = 0)
+//   - sub_1402fb8a0 (0x2fb8a0 — .text, 190 B, 68 callers, argc = 0, per-PRCB scratch buffer pop)
+//   - sub_14047433c (0x47433c — .text, 294 B,  1 caller,  argc = 1, worker-list top-up)
+//   - sub_140278ed0 (0x278ed0 — .text, 302 B, 33 callers, argc = 5, _NB_FAST_ARGC_GT4, AutoBoost release)
+//   - sub_1402add40 (0x2add40 — .text, 325 B, 51 callers, argc = 2, _NB_FAST_RETADDR, process AS lock release)
+//   - sub_14023e630 (0x23e630 — .text, 380 B,  4 callers, argc = 1, PFN bit-0x20 wait & unlock)
+
+namespace north_ntos_fast
+
+// Target 1 (0x4d7d60)
+pub const NT_RVA_B52_THR_HELPER: u64 = 0x0020_89F0u64
+
+// Target 2 (0x4f3a04)
+pub const NT_RVA_B52_FEAT_CACHE: u64 = 0x00FC_40F8u64
+pub const NT_RVA_B52_FEAT_QUERY: u64 = 0x005E_23C4u64
+
+// Target 3 (0x94f200 — MmLoadSystemImage)
+pub const NT_RVA_B52_MM_LOAD_SYS_IMG_EX: u64 = 0x0094_E3E8u64
+pub const STATUS_INVALID_IMAGE_FMT_B52: i32 = -1073741582i32 // 0xC00000F2
+
+// Target 4 (0x46bff4)
+pub const NT_RVA_B52_FEAT_INIT_FLAG: u64 = 0x00FC_3D30u64
+pub const NT_RVA_B52_FEAT_INIT_DESC: u64 = 0x000D_C948u64
+pub const NT_RVA_B52_FEAT_INIT_1: u64 = 0x0053_E1B4u64
+pub const NT_RVA_B52_FEAT_INIT_2: u64 = 0x0053_E244u64
+
+// Target 5 (0x2fb8a0)
+pub const NT_RVA_B52_SCRATCH_FALLBACK: u64 = 0x0100_F4C0u64
+pub const NT_RVA_B52_SCRATCH_INIT_FLG: u64 = 0x0100_F620u64
+pub const NT_RVA_B52_SCRATCH_CAP_DEF: u64 = 0x0101_1694u64
+pub const NT_RVA_B52_KE_BUGCHECK_EX: u64 = 0x004F_D130u64
+
+// Target 6 (0x47433c)
+pub const NT_RVA_B52_WORK_LOCK: u64 = 0x0047_4434u64
+pub const NT_RVA_B52_WORK_UNLOCK: u64 = 0x0047_43D0u64
+pub const NT_RVA_B52_WORK_ALLOC: u64 = 0x0047_96A8u64
+pub const NT_RVA_B52_KE_SET_EVENT: u64 = 0x0025_B3E0u64
+pub const STATUS_INSUFFICIENT_RESOURCES_B52: i32 = -1073741670i32 // 0xC000009A
+
+// Target 7 (0x278ed0)
+pub const NT_RVA_B52_AB_SLOW_REL: u64 = 0x0027_9010u64
+pub const NT_RVA_B52_AB_DEFERRED_CHK: u64 = 0x0027_9DD0u64
+pub const NT_RVA_B52_AB_PROPAGATE: u64 = 0x0021_A3B0u64
+pub const AB_PENDING_BIT_B52: u32 = 0x0020_0000u32
+
+// Target 8 (0x2add40)
+pub const NT_RVA_B52_LOCK_DBG_FLAGS: u64 = 0x00FC_6B46u64
+pub const NT_RVA_B52_LOCK_DBG_BYPASS: u64 = 0x00F0_D498u64
+pub const NT_RVA_B52_IRQL_TRACE_EN: u64 = 0x00FC_6D60u64
+pub const NT_RVA_B52_SPIN_REL_EXCL_DBG: u64 = 0x0033_3E14u64
+pub const NT_RVA_B52_SPIN_REL_SHR_DBG: u64 = 0x002B_3488u64
+
+// Target 9 (0x23e630)
+pub const NT_RVA_B52_PFN_GET_WAIT_TAIL: u64 = 0x0043_DAC0u64
+pub const NT_RVA_B52_PFN_WAIT_EVENT: u64 = 0x0043_88D0u64
+pub const NT_RVA_B52_PFN_PARENT_CB: u64 = 0x002A_9880u64
+
+// ============================================================================
+// Pure unit-testable helpers
+// ============================================================================
+
+@overflow(wrap)
+pub fn clamp_worker_cap_b52(raw: u64) -> u32 {
+    let shifted = raw >> 15u64
+    if shifted < 0x14u64 {
+        0x14u32
+    } else if shifted > 0x80u64 {
+        0x80u32
+    } else {
+        shifted.to_u32()
+    }
+}
+
+@overflow(wrap)
+pub fn ab_slot_bit_b52(idx: u8) -> u16 {
+    // QUIRK-EX-ABBIT-0001: x86 `shlb` shifts `1u8` by `idx & 31` (0 for 8..31).
+    let sh = idx & 0x1Fu8
+    if sh < 8u8 {
+        (1u8 << sh).to_u16()
+    } else {
+        0u16
+    }
+}
+
+@overflow(wrap)
+pub fn insert_wait_blk_pfn0_b52(old_pfn0: u64, wait_blk: u64) -> u64 {
+    (old_pfn0 & 0xFFFF_F000_0000_0001u64) | ((wait_blk >> 3u64) & 0x0000_0FFF_FFFF_FFFEu64)
+}
+
+@overflow(wrap)
+pub fn mm_load_flags_invalid_b52(flags: u32) -> bool {
+    (flags & 0x7FFF_FFFCu32) != 0u32
+}
+
+// ============================================================================
+// Internal helper
+// ============================================================================
+
+@overflow(wrap)
+fn ab_clear_bit21_and_sti_b52(base: u64) needs { Hal } {
+    let prcb = Hal.gs_load_u64(0x20u64)
+    let flags_ptr = Hal.raw_load_u64(prcb + 0x8EB8u64)
+    if flags_ptr != 0u64 {
+        let cur = Hal.raw_load_u32(flags_ptr)
+        while true {
+            let next = cur & (0xFFFF_FFFFu32 ^ AB_PENDING_BIT_B52)
+            let prev = Hal.atomic_cmpxchg_u32(flags_ptr, cur, next)
+            if prev == cur {
+                if (prev & AB_PENDING_BIT_B52) != 0u32 {
+                    let _ = Hal.call_va0(base + NT_RVA_B52_AB_DEFERRED_CHK)
+                }
+                break
+            }
+            cur = prev
+        }
+    }
+    Hal.sti()
+}
+
+// ============================================================================
+// Target 1: sub_1404d7d60 (Thread helper wrapper)
+// ============================================================================
+
+@export("nb_fast_sub_1404d7d60")
+@overflow(wrap)
+pub fn nb_fast_sub_1404d7d60(thread_opt: u64) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let thr = if thread_opt == 0u64 {
+        Hal.gs_load_u64(0x188u64)
+    } else {
+        thread_opt
+    }
+    Hal.call_va2(base + NT_RVA_B52_THR_HELPER, thr, 1u64)
+}
+
+// ============================================================================
+// Target 2: sub_1404f3a04 (Cached feature-flag query)
+// ============================================================================
+
+@export("nb_fast_sub_1404f3a04")
+@overflow(wrap)
+pub fn nb_fast_sub_1404f3a04() -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let v = Hal.raw_load_u32(base + NT_RVA_B52_FEAT_CACHE).to_u64()
+    if (v & 0x10u64) != 0u64 {
+        (v & 1u64).to_u32()
+    } else {
+        Hal.call_va2(base + NT_RVA_B52_FEAT_QUERY, v, 3u64).to_u32()
+    }
+}
+
+// ============================================================================
+// Target 3: sub_14094f200 (MmLoadSystemImage; PAGE, argc = 6, _NB_FAST_ARGC_GT4)
+// ============================================================================
+
+@export("nb_fast_sub_14094f200")
+@overflow(wrap)
+pub fn nb_fast_sub_14094f200(
+    name: u64,
+    prefix: u64,
+    loaded_name: u64,
+    flags: u32,
+    image_info: u64,
+    image_base: u64,
+) -> i32 needs { Hal } {
+    if mm_load_flags_invalid_b52(flags) {
+        return STATUS_INVALID_IMAGE_FMT_B52
+    }
+    let base = Hal.image_base()
+    // Dummy 8th slot is harmless under MS-x64 caller-owned stack cleanup (callee reads 7 args).
+    Hal.call_va8(
+        base + NT_RVA_B52_MM_LOAD_SYS_IMG_EX,
+        name,
+        prefix,
+        loaded_name,
+        0u64,
+        flags.to_u64(),
+        image_info,
+        image_base,
+        0u64,
+    ).to_i32()
+}
+
+// ============================================================================
+// Target 4: sub_14046bff4 (One-shot feature-flag init)
+// ============================================================================
+
+@export("nb_fast_sub_14046bff4")
+@overflow(wrap)
+pub fn nb_fast_sub_14046bff4() needs { Hal } {
+    let base = Hal.image_base()
+    let v = Hal.raw_load_u32(base + NT_RVA_B52_FEAT_INIT_FLAG)
+    if (v & 0x10u32) != 0u32 {
+        return
+    }
+    let w = (v | 1u32).to_u64()
+    let desc = base + NT_RVA_B52_FEAT_INIT_DESC
+    let _ = Hal.call_va3(base + NT_RVA_B52_FEAT_INIT_1, desc, w, 3u64)
+    let _ = Hal.call_va3(base + NT_RVA_B52_FEAT_INIT_2, w, 3u64, desc)
+}
+
+// ============================================================================
+// Target 5: sub_1402fb8a0 (Per-PRCB scratch/MDL-buffer pop; 68 callers)
+// ============================================================================
+
+@export("nb_fast_sub_1402fb8a0")
+@overflow(wrap)
+pub fn nb_fast_sub_1402fb8a0() -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let prcb = Hal.gs_load_u64(0x20u64)
+    let slot = Hal.raw_load_u64(prcb + 0x8838u64)
+    if slot == 0u64 {
+        Hal.raw_store_u32(base + NT_RVA_B52_SCRATCH_CAP_DEF, 0x200u32)
+        Hal.raw_store_u32(base + NT_RVA_B52_SCRATCH_INIT_FLG, 1u32)
+        slot = base + NT_RVA_B52_SCRATCH_FALLBACK
+    }
+    let idx = Hal.raw_load_u32(slot + 0x15Cu64)
+    if idx == Hal.raw_load_u32(slot + 0x160u64) {
+        let _ = Hal.call_va5(base + NT_RVA_B52_KE_BUGCHECK_EX, 0x1Au64, 0x440u64, 0u64, idx.to_u64(), 0u64)
+        return 0u64
+    }
+    let rec = slot + idx.to_u64() * 0x5078u64
+    Hal.raw_store_u64(rec + 0x51F0u64, Hal.gs_load_u64(0x188u64))
+    Hal.raw_store_u32(slot + 0x15Cu64, idx + 1u32)
+    let k: u64 = 0u64
+    while k < 2u64 {
+        let hdr = rec + 0x180u64 + k * 0x1028u64
+        Hal.raw_store_u64(hdr, 0u64)
+        Hal.raw_store_u64(hdr + 0x08u64, 0u64)
+        Hal.raw_store_u64(hdr + 0x10u64, 0u64)
+        Hal.raw_store_u64(hdr + 0x18u64, 0u64)
+        Hal.raw_store_u64(hdr + 0x20u64, 0u64)
+        Hal.raw_store_u32(hdr + 0x0Cu64, 0x200u32)
+        k = k + 1u64
+    }
+    rec + 0x180u64
+}
+
+// ============================================================================
+// Target 6: sub_14047433c (Worker-list top-up; up to 4 items)
+// ============================================================================
+
+@export("nb_fast_sub_14047433c")
+@overflow(wrap)
+pub fn nb_fast_sub_14047433c(ctx: u64) -> i32 needs { Hal } {
+    if Hal.raw_load_u32(ctx + 0x29Cu64) != 0u32 {
+        return 0i32
+    }
+    let base = Hal.image_base()
+    let thread = Hal.gs_load_u64(0x188u64)
+    let _ = Hal.call_va2(base + NT_RVA_B52_WORK_LOCK, ctx, thread)
+    if Hal.raw_load_u32(ctx + 0x29Cu64) != 0u32 {
+        let _ = Hal.call_va2(base + NT_RVA_B52_WORK_UNLOCK, ctx, thread)
+        return 0i32
+    }
+    let cap = clamp_worker_cap_b52(Hal.raw_load_u64(ctx + 0x4850u64))
+    Hal.raw_store_u32(ctx + 0x298u64, cap)
+    let head = ctx + 0x2A8u64
+    let n: u32 = 0u32
+    while n < 4u32 {
+        let item = Hal.call_va3(base + NT_RVA_B52_WORK_ALLOC, ctx, 0x10u64, 1u64)
+        if item == 0u64 {
+            break
+        }
+        Hal.raw_store_u32(item + 0x28u64, Hal.raw_load_u32(item + 0x28u64) | 1u32)
+        Hal.raw_store_u64(item + 0x38u64, ctx)
+        let blink = Hal.raw_load_u64(head + 0x08u64)
+        if Hal.raw_load_u64(blink) != head {
+            Hal.fastfail(3u32)
+        }
+        Hal.raw_store_u64(item, head)
+        Hal.raw_store_u64(item + 0x08u64, blink)
+        Hal.raw_store_u64(blink, item)
+        Hal.raw_store_u64(head + 0x08u64, item)
+        n = n + 1u32
+    }
+    let st: i32 = 0i32
+    if n == 0u32 {
+        st = STATUS_INSUFFICIENT_RESOURCES_B52
+    } else {
+        Hal.raw_store_u32(ctx + 0x29Cu64, n)
+        if Hal.raw_load_u8(ctx + 0x2D0u64) != 0u8 {
+            Hal.raw_store_u8(ctx + 0x2D0u64, 0u8)
+            let _ = Hal.call_va3(base + NT_RVA_B52_KE_SET_EVENT, ctx + 0x2B8u64, 0u64, 0u64)
+        }
+    }
+    let _ = Hal.call_va2(base + NT_RVA_B52_WORK_UNLOCK, ctx, thread)
+    st
+}
+
+// ============================================================================
+// Target 7: sub_140278ed0 (AutoBoost entry release; argc = 5, _NB_FAST_ARGC_GT4)
+// Entered with interrupts disabled; owns cli/sti restore.
+// ============================================================================
+
+@export("nb_fast_sub_140278ed0")
+@overflow(wrap)
+pub fn nb_fast_sub_140278ed0(
+    entry_plus_10: u64,
+    thread: u64,
+    lock_ptr: u64,
+    update_mask: u32,
+    out_boost: u64,
+) needs { Hal } {
+    let base = Hal.image_base()
+    if Hal.raw_load_u64(entry_plus_10).to_i64() < 0i64 {
+        Hal.raw_store_u8(entry_plus_10, Hal.raw_load_u8(entry_plus_10) | 0x02u8)
+        ab_clear_bit21_and_sti_b52(base)
+        let _ = Hal.call_va1(base + NT_RVA_B52_AB_SLOW_REL, entry_plus_10)
+        Hal.cli()
+    }
+    let boost = Hal.raw_load_u32(entry_plus_10 + 0x50u64)
+    Hal.raw_store_u32(entry_plus_10 + 0x50u64, 0u32)
+    Hal.raw_store_u8(entry_plus_10 + 0x09u64, 0u8)
+    Hal.raw_store_u64(entry_plus_10, 0u64)
+    if update_mask != 0u32 {
+        let idx = Hal.raw_load_u8(entry_plus_10 + 0x08u64) & 0x3Fu8
+        let slot_base = entry_plus_10 - idx.to_u64() * 0x58u64
+        let bit = ab_slot_bit_b52(idx)
+        Hal.raw_store_u16(slot_base - 0x08u64, Hal.raw_load_u16(slot_base - 0x08u64) | bit)
+    }
+    ab_clear_bit21_and_sti_b52(base)
+    if out_boost != 0u64 {
+        Hal.raw_store_u64(out_boost, boost.to_u64())
+    } else if boost != 0u32 {
+        let _ = Hal.call_va4(base + NT_RVA_B52_AB_PROPAGATE, thread, lock_ptr, boost.to_u64(), 0u64)
+    }
+}
+
+// ============================================================================
+// Target 8: sub_1402add40 (Process AS lock release; argc = 2, _NB_FAST_RETADDR)
+// ============================================================================
+
+@export("nb_fast_sub_1402add40")
+@overflow(wrap)
+pub fn nb_fast_sub_1402add40(mode: u32, old_irql: u8) needs { Hal } {
+    let base = Hal.image_base()
+    let retaddr = Hal.retaddr()
+    let proc = Hal.raw_load_u64(Hal.gs_load_u64(0x188u64) + 0xB8u64)
+    let lock_ptr = Hal.raw_load_u64(proc + 0x410u64) + 0x3ECu64
+    let skip_irql = (mode & 1u32) != 0u32 || old_irql == 0x11u8
+    let instr = (Hal.raw_load_u8(base + NT_RVA_B52_LOCK_DBG_FLAGS) & 1u8) != 0u8
+        && Hal.raw_load_u32(base + NT_RVA_B52_LOCK_DBG_BYPASS) == 0u32
+
+    if (mode & 2u32) != 0u32 {
+        if instr {
+            let _ = Hal.call_va2(base + NT_RVA_B52_SPIN_REL_EXCL_DBG, lock_ptr, retaddr)
+        } else {
+            Hal.raw_store_u32(lock_ptr, 0u32)
+        }
+    } else if instr {
+        let _ = Hal.call_va2(base + NT_RVA_B52_SPIN_REL_SHR_DBG, lock_ptr, retaddr)
+    } else {
+        let _ = Hal.atomic_rmw_u32(ATOMIC_RMW_AND, lock_ptr, 0xBFFF_FFFFu32)
+        let _ = Hal.atomic_xadd_u32(lock_ptr, 0xFFFF_FFFFu32)
+    }
+
+    if !skip_irql {
+        if Hal.raw_load_u32(base + NT_RVA_B52_IRQL_TRACE_EN) != 0u32 {
+            nb_fast_sub_1404f5088(Hal.read_cr8().to_u8(), old_irql)
+        }
+        Hal.write_cr8(old_irql.to_u64())
+    }
+}
+
+// ============================================================================
+// Target 9: sub_14023e630 (PFN bit-0x20 wait & unlock; 64 B-aligned wait_blk)
+// ============================================================================
+
+@export("nb_fast_sub_14023e630")
+@overflow(wrap)
+pub fn nb_fast_sub_14023e630(pfn: u64) needs { Hal } {
+    let base = Hal.image_base()
+    let raw_buf: [u64; 16] = [
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+    ]
+    let wait_blk = (Hal.buf_ptr(mut raw_buf) + 0x3Fu64) & 0xFFFF_FFFF_FFFF_FFC0u64
+    let pfn_parent = Hal.raw_load_u64(pfn + 0x08u64) | 0x8000_0000_0000_0000u64
+
+    while (Hal.raw_load_u8(pfn + 0x22u64) & 0x20u8) != 0u8 {
+        Hal.raw_store_u32(wait_blk + 0x10u64, 0u32)
+        let tail = Hal.call_va3(base + NT_RVA_B52_PFN_GET_WAIT_TAIL, pfn, 1u64, 0u64)
+        if tail != 0u64 {
+            let old_blink = Hal.raw_load_u64(tail + 0x08u64)
+            if Hal.raw_load_u64(old_blink) != tail {
+                Hal.fastfail(3u32)
+            }
+            Hal.raw_store_u64(wait_blk, tail)
+            Hal.raw_store_u64(wait_blk + 0x08u64, old_blink)
+            Hal.raw_store_u64(old_blink, wait_blk)
+            Hal.raw_store_u64(tail + 0x08u64, wait_blk)
+        } else {
+            Hal.raw_store_u64(wait_blk, wait_blk)
+            Hal.raw_store_u64(wait_blk + 0x08u64, wait_blk)
+            let old_pfn0 = Hal.raw_load_u64(pfn)
+            Hal.raw_store_u64(pfn, insert_wait_blk_pfn0_b52(old_pfn0, wait_blk))
+        }
+        clear_pfn_bit63_b48(pfn)
+        let _ = Hal.call_va1(base + NT_RVA_B52_PFN_WAIT_EVENT, wait_blk)
+        spin_acquire_pfn_bit63_b48(base, pfn)
+    }
+
+    Hal.raw_store_u8(pfn + 0x22u64, Hal.raw_load_u8(pfn + 0x22u64) | 0x20u8)
+    if (Hal.raw_load_u64(pfn + 0x18u64) & 0x4000_0000_0000_0000u64) == 0u64
+        && (Hal.raw_load_u8(pfn_parent) & 0x20u8) == 0u8
+    {
+        let _ = Hal.call_va3(base + NT_RVA_B52_PFN_PARENT_CB, pfn_parent, 1u64, 0u64)
+    }
+    clear_pfn_bit63_b48(pfn)
+}

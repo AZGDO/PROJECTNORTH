@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v81_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v83_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v42_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v50_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -123,6 +123,15 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_140245020",
     "nb_fast_sub_140241ddc",
     "nb_fast_sub_14022d490",
+    "nb_fast_sub_1402ba900",
+    "nb_fast_sub_1402bb100",
+    "nb_fast_sub_14092b940",
+    "nb_fast_sub_14096d850",
+    "nb_fast_sub_140a30454",
+    "nb_fast_sub_140452d88",
+    "nb_fast_sub_14096d5e0",
+    "nb_fast_sub_14094f200",
+    "nb_fast_sub_140278ed0",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -134,6 +143,8 @@ _NB_FAST_RETADDR = frozenset({
     "nb_fast_sub_14029e2b0",
     "nb_fast_sub_140300ed0",
     "nb_fast_sub_14031fff0",
+    "nb_fast_sub_140b800f0",
+    "nb_fast_sub_1402add40",
 })
 
 _NB_FAST_UNSAFE_MID = _NB_FAST_ARGC_GT4 | _NB_FAST_RETADDR
@@ -672,7 +683,7 @@ _NATIVE_INLINE_DECL_RE = re.compile(
 _FEAR_INLINE_NAMES = (
     r"fear_(?:load_u(?:8|16|32|64)|store_u(?:8|16|32|64)"
     r"|gs_load_u(?:8|16|32|64)|gs_store_u(?:8|16|32|64)"
-    r"|atomic_(?:mfence|cmpxchg|xadd|xchg|rmw|bt)|sys_(?:cli|sti|rflags_rd|rflags_wr_if|pause|invlpg|swapgs|ldmxcsr|stmxcsr|cet|cpuid|cpuid_reg|port_in|port_out|rdcr|wrcr|rdtsc|rdmsr|wrmsr)|img_va"
+    r"|atomic_(?:mfence|cmpxchg|xadd|xchg|rmw|bt)|sys_(?:cli|sti|rflags_rd|rflags_wr_if|pause|invlpg|swapgs|clac|stac|wbinvd|int2c|xsetbv|fxsave|fxrstor|ldmxcsr|stmxcsr|cet|cpuid|cpuid_reg|port_in|port_out|rdcr|wrcr|rdtsc|rdmsr|wrmsr)|img_va"
     r"|add|sub|mul|neg|not|and|or|xor|shl|shr|undef|signed_lt"
     r"|eq|ne|ult|ule|ugt|uge|slt|sle|sgt|sge|select|mask|sext|trunc|zext"
     r"|sar|sar_w|shl_w|shr_w|rol|ror|rol_w|ror_w|add_carry|sub_borrow"
@@ -1366,16 +1377,79 @@ def _fear_inline_body(
             f"  ret i8 0\n"
             f"}}"
         )
+    if kind == "fear_sys_clac" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "clac", "~{{memory}},~{{dirflag}},~{{flags}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_stac" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "stac", "~{{memory}},~{{dirflag}},~{{flags}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_wbinvd" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "wbinvd", "~{{memory}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_int2c" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "int $$0x2c", "~{{memory}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_xsetbv" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %idx, i64 %val) alwaysinline nounwind {{\n"
+            f"  %c = trunc i64 %idx to i32\n"
+            f"  %lo = trunc i64 %val to i32\n"
+            f"  %hi64 = lshr i64 %val, 32\n"
+            f"  %hi = trunc i64 %hi64 to i32\n"
+            f'  call void asm sideeffect "xsetbv", "{{cx}},{{ax}},{{dx}},~{{memory}}"(i32 %c, i32 %lo, i32 %hi)\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_fxsave" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %addr) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f'  call void asm sideeffect "fxsave64 ($0)", "r,~{{memory}}"(ptr %p)\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_fxrstor" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %addr) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f'  call void asm sideeffect "fxrstor64 ($0)", "r,~{{memory}}"(ptr %p)\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
     if kind == "fear_sys_ldmxcsr" and ret_ty == "i8":
         return (
             f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %val) alwaysinline nounwind {{\n"
+            f"  %slot = alloca i32, align 4\n"
+            f"  %v32 = trunc i64 %val to i32\n"
+            f"  store i32 %v32, ptr %slot, align 4\n"
+            f'  call void asm sideeffect "ldmxcsr $0", "*m,~{{memory}}"(ptr elementtype(i32) %slot)\n'
             f"  ret i8 0\n"
             f"}}"
         )
     if kind == "fear_sys_stmxcsr" and ret_ty == "i64":
         return (
             f"define available_externally fastcc i64 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
-            f"  ret i64 8064\n"
+            f"  %slot = alloca i32, align 4\n"
+            f'  call void asm sideeffect "stmxcsr $0", "=*m,~{{memory}}"(ptr elementtype(i32) %slot)\n'
+            f"  %v32 = load i32, ptr %slot, align 4\n"
+            f"  %v64 = zext i32 %v32 to i64\n"
+            f"  ret i64 %v64\n"
             f"}}"
         )
     if kind == "fear_sys_cet" and ret_ty == "i64":
@@ -2434,6 +2508,11 @@ def parse_rva_set(path: pathlib.Path | None) -> set[int]:
     return rvas
 
 
+# Native RVAs whose exact instruction addresses are matched by kernel fault handlers
+# (e.g., `MmAccessFault` checks `ExpInterlockedPopEntrySListFault` RIPs inside `0x6b7290..0x6b72c4`).
+MUST_STAY_NATIVE_RVAS = frozenset({0x6B7290})
+
+
 def select_manifest_entries(
     entries: list[ManifestEntry],
     *,
@@ -2448,8 +2527,11 @@ def select_manifest_entries(
     pool = [
         e
         for e in entries
-        if (e.safe == 1 and e.size >= 5 and (e.native_sym or e.export_sym))
-        or (include_short_exports and e.safe == 1 and e.size < 5 and bool(e.export_sym))
+        if (
+            (e.safe == 1 and e.size >= 5 and (e.native_sym or e.export_sym))
+            or (include_short_exports and e.safe == 1 and e.size < 5 and bool(e.export_sym))
+        )
+        and e.rva not in MUST_STAY_NATIVE_RVAS
     ]
     if exclude_rvas:
         pool = [e for e in pool if e.rva not in exclude_rvas]
@@ -4505,6 +4587,9 @@ def _build_exact_own_lkf(
     return out
 
 _LKF_CALL_F_RE = re.compile(r"\b(f_[A-Za-z0-9_]+)\(")
+_LKF_ARM_HDR_RE = re.compile(r"^\s*(\d+)u64\s*=>\s*\{")
+_LKF_PC_SET_RE = re.compile(r"^\s*__pc\s*=\s*(\d+)u64\b")
+_LKF_CONST_U64_RE = re.compile(r"(?:0x[0-9a-fA-F]+|\d+)u64")
 _LKF_PROTECTED_FLOORS = frozenset({
     "f_sub_14064d1c8",
     "f_sub_14060c0ac",
@@ -4513,27 +4598,265 @@ _LKF_PROTECTED_FLOORS = frozenset({
 })
 
 
+def _eval_lkf_rng_expr(
+    expr: str, env: dict[str, tuple[int | None, int | None]]
+) -> tuple[int | None, int | None] | None:
+    """Evaluate exact `(lo, hi)` `r_rsp`-relative offset for `fear_add`/`fear_sub` expressions."""
+    ex = expr.strip()
+    if ex == "mem.sp":
+        return (0, 0)
+    if ex in env:
+        return env[ex]
+    for op in ("fear_add", "fear_sub"):
+        if ex.startswith(op + "(") and ex.endswith(")"):
+            inner = ex[len(op) + 1 : -1]
+            depth = 0
+            comma = -1
+            for i, ch in enumerate(inner):
+                if ch == "(":
+                    depth += 1
+                elif ch == ")":
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    comma = i
+                    break
+            if comma < 0:
+                return None
+            ea = _eval_lkf_rng_expr(inner[:comma], env)
+            b = inner[comma + 1 :].strip()
+            if ea is None or not _LKF_CONST_U64_RE.fullmatch(b):
+                return None
+            c = int(b[:-3], 0)
+            sv = c - (1 << 64) if c >= (1 << 63) else c
+            delta = sv if op == "fear_add" else -sv
+            return (
+                None if ea[0] is None else ea[0] + delta,
+                None if ea[1] is None else ea[1] + delta,
+            )
+    return None
+
+
+def _compute_fn_body_sp_need(fn_body: str) -> int:
+    """Return deepest `r_rsp`-relative stack depth (bytes) reached inside a Blood `match __pc` body.
+
+    Uses forward CFG dataflow over `match __pc` arms with exact acyclic `(lo, hi)` joins and
+    backedge-only widening, so sequential same-arm `v1 = fear_sub(v1, K)` prologue steps evaluate
+    exactly once while multi-path constant decrements (e.g. in-body `sub rsp, imm`) are all caught.
+    """
+    if "let __r: [u64;" in fn_body or "let __v: [u64;" in fn_body:
+        return 0
+    arms: dict[int, list[str]] = {}
+    cur_pc: int | None = None
+    cur_lines: list[str] | None = None
+    for ln in fn_body.splitlines():
+        ma = _LKF_ARM_HDR_RE.match(ln)
+        if ma is not None:
+            if cur_pc is not None and cur_lines is not None:
+                arms[cur_pc] = cur_lines
+            cur_pc = int(ma.group(1))
+            cur_lines = []
+        elif cur_pc is not None and cur_lines is not None:
+            st = ln.strip()
+            if st == "},":
+                arms[cur_pc] = cur_lines
+                cur_pc = None
+                cur_lines = None
+            else:
+                cur_lines.append(st)
+    if cur_pc is not None and cur_lines is not None:
+        arms[cur_pc] = cur_lines
+    if not arms:
+        arms = {0: [ln.strip() for ln in fn_body.splitlines()]}
+
+    succs_map: dict[int, set[int]] = {}
+    for pc, sts in arms.items():
+        s: set[int] = set()
+        for st in sts:
+            mp = _LKF_PC_SET_RE.match(st)
+            if mp is not None:
+                t = int(mp.group(1))
+                if t in arms:
+                    s.add(t)
+        succs_map[pc] = s
+
+    # Identify DFS backedges so widening only triggers across real loop edges.
+    color: dict[int, int] = {}
+    back_edges: set[tuple[int, int]] = set()
+    if 0 in arms:
+        stack: list[tuple[int, Any]] = [(0, iter(sorted(succs_map.get(0, ()))))]
+        color[0] = 1
+        while stack:
+            u, it = stack[-1]
+            try:
+                v = next(it)
+                cv = color.get(v, 0)
+                if cv == 1:
+                    back_edges.add((u, v))
+                elif cv == 0:
+                    color[v] = 1
+                    stack.append((v, iter(sorted(succs_map.get(v, ())))))
+            except StopIteration:
+                color[u] = 2
+                stack.pop()
+
+    in_envs: dict[int, dict[str, tuple[int | None, int | None]]] = {0: {"r_rsp": (0, 0)}}
+    wl: list[int] = [0]
+    in_wl: set[int] = {0}
+    visits: dict[int, int] = {}
+    min_sp = 0
+    min_lo = 0
+    while wl:
+        pc = wl.pop(0)
+        in_wl.discard(pc)
+        visits[pc] = visits.get(pc, 0) + 1
+        if visits[pc] > 16:
+            continue
+        env = dict(in_envs[pc])
+        for st in arms.get(pc, ()):
+            if not st or st.startswith("//"):
+                continue
+            if st.startswith("mem.sp = "):
+                rhs = st[9:].strip()
+                if rhs not in ("__sp", "r_rsp", "mem.sp"):
+                    ev = _eval_lkf_rng_expr(rhs, env)
+                    if ev is not None and ev[0] is not None and ev[0] < min_sp:
+                        min_sp = ev[0]
+                continue
+            ma2 = _RSP_ASSIGN_RE.match(st)
+            if ma2 is not None:
+                lhs, rhs = ma2.group(1), ma2.group(2).strip()
+                if lhs in ("_", "__sp", "r_rsp") or lhs.startswith("mem."):
+                    continue
+                ev = _eval_lkf_rng_expr(rhs, env)
+                if ev is not None:
+                    env[lhs] = ev
+                elif lhs in env:
+                    del env[lhs]
+                continue
+            if any(tok in st for tok in ("fear_store_u", "fear_load_u", "fear_cmpxchg", "fear_xadd", "fear_xchg", "fear_lock_")):
+                for cm in _RSP_CALL_RE.finditer(st):
+                    fn_nm = cm.group(1)
+                    if not fn_nm.startswith(("fear_load_u", "fear_store_u", "fear_cmpxchg", "fear_xadd", "fear_xchg", "fear_lock_")):
+                        continue
+                    start = cm.end()
+                    d = 1
+                    j = start
+                    cur = start
+                    args: list[str] = []
+                    while j < len(st) and d > 0:
+                        c = st[j]
+                        if c == "(":
+                            d += 1
+                        elif c == ")":
+                            d -= 1
+                            if d == 0:
+                                args.append(st[cur:j].strip())
+                        elif c == "," and d == 1:
+                            args.append(st[cur:j].strip())
+                            cur = j + 1
+                        j += 1
+                    idxs = (1,) if fn_nm.startswith(("fear_load_u", "fear_store_u")) else range(len(args))
+                    for ai in idxs:
+                        if ai < len(args):
+                            ev = _eval_lkf_rng_expr(args[ai], env)
+                            if ev is not None and ev[0] is not None and ev[0] < min_lo:
+                                min_lo = ev[0]
+        for s in succs_map.get(pc, ()):
+            is_back = (pc, s) in back_edges
+            prev = in_envs.get(s)
+            if prev is None:
+                in_envs[s] = dict(env)
+                if s not in in_wl:
+                    wl.append(s)
+                    in_wl.add(s)
+            else:
+                changed = False
+                for vk, vv in env.items():
+                    if vk not in prev:
+                        prev[vk] = vv
+                        changed = True
+                    else:
+                        pv = prev[vk]
+                        if is_back:
+                            nlo = None if (pv[0] is None or vv[0] is None or vv[0] < pv[0]) else pv[0]
+                            nhi = None if (pv[1] is None or vv[1] is None or vv[1] > pv[1]) else pv[1]
+                        else:
+                            nlo = None if (pv[0] is None or vv[0] is None) else min(pv[0], vv[0])
+                            nhi = None if (pv[1] is None or vv[1] is None) else max(pv[1], vv[1])
+                        if (nlo, nhi) != pv:
+                            prev[vk] = (nlo, nhi)
+                            changed = True
+                if changed and s not in in_wl:
+                    wl.append(s)
+                    in_wl.add(s)
+    return max(0, -min_sp, -min_lo)
+
+
+def _raise_lkf_body_sp_depth(
+    flex_native_dir: pathlib.Path,
+    exact_lkf: dict[str, int],
+    *,
+    max_single_raise: int = 65536,
+) -> tuple[dict[str, int], int, int, frozenset[str]]:
+    """Raise `exact_lkf[fn]` whenever in-body `sub rsp, imm` reaches below the `.pdata` prologue frame."""
+    if not exact_lkf:
+        return exact_lkf, 0, 0, frozenset()
+    out = dict(exact_lkf)
+    raised: list[str] = []
+    added_bytes = 0
+    for mp in sorted(flex_native_dir.glob("mod_*.blood")):
+        txt = mp.read_text(encoding="utf-8", errors="ignore")
+        if "pub fn f_" not in txt:
+            continue
+        for fn_body in re.split(r"(?=^pub fn f_)", txt, flags=re.MULTILINE):
+            m = _XMM_MOD_FN_RE.match(fn_body)
+            if m is None:
+                continue
+            k = m.group(1)
+            orig = out.get(k)
+            if orig is None:
+                continue
+            need = _compute_fn_body_sp_need(fn_body)
+            if need > orig and (need - orig) <= max_single_raise:
+                need_al = ((need + 15) // 16) * 16
+                out[k] = need_al
+                raised.append(k)
+                added_bytes += need_al - orig
+    return out, len(raised), added_bytes, frozenset(raised)
+
+
+_LKF_BRIDGE_CALL_RE = re.compile(
+    r"^(?:return\s+)?Hal\.native_call_x64_sp\(\s*fear_img_va\(\s*(0x[0-9a-fA-F]+|\d+)u64\s*\),\s*a0,\s*a1,\s*a2,\s*a3,\s*mem\.sp\s*\)$"
+)
+
+
 def _shrink_lkf_dead_shadow(
     flex_native_dir: pathlib.Path,
     exact_lkf: dict[str, int],
     ra_keys: set[str],
     sargs_keys: set[str],
     s16_keys: set[str],
+    *,
+    protected_keys: frozenset[str] = frozenset(),
+    sp0_bridge_rvas: frozenset[int] = frozenset(),
 ) -> tuple[dict[str, int], int, int]:
     """Shrink dead MS-x64 shadow/retaddr space (`0x28 B`) off the bottom of `local_kf` buffers.
 
-    When every callee of `F` is either in `local_kf - ra_keys` or a pure `fear_dispatch` /
-    `fear_indirect_call` bridge (neither touches `[call_sp+0..+40)`), the bottom bound only
-    needs to cover `min_lo` (lowest `r_rsp`-relative access) and, if any callee may read
-    incoming stack args (`sargs`/`s16`/indirect), `max(0, -min_sp - 40)` so `[call_sp+40..)`
+    When every callee of `F` is either in `local_kf - ra_keys`, a pure `Hal.native_call_x64_sp`
+    bridge (runs on `payload.dll`'s own stack and never writes `[call_sp+0..+40)`), or a pure
+    `fear_dispatch` / `fear_indirect_call` bridge, the bottom bound only needs to cover `min_lo`
+    (lowest `r_rsp`-relative access) and, if any callee may read incoming stack args
+    (`sargs`/`s16`/non-`sp0` bridge/indirect), `max(0, -min_sp - 40)` so `[call_sp+40..)`
     always starts strictly inside `%__lkf`.
     Returns `(new_lkf, n_shrunk, bytes_saved)`.
     """
     if not exact_lkf:
         return exact_lkf, 0, 0
-    # Pass 1: collect non-`local_kf` functions in `mod_*.blood` that touch `mem.sp`/`r_rsp`
-    # (excluding pure `fear_dispatch`/`fear_indirect_call` bridge stubs).
+    # Pass 1: collect non-`local_kf` functions in `mod_*.blood` that touch `mem.sp`/`r_rsp`,
+    # separating pure 1-line `Hal.native_call_x64_sp(..., mem.sp)` bridges from real stack users.
     non_lkf_sp_touchers: set[str] = set()
+    non_sp0_bridges: set[str] = set()
+    sp0_bridges: set[str] = set()
     bodies: list[tuple[str, str]] = []
     for mp in sorted(flex_native_dir.glob("mod_*.blood")):
         txt = mp.read_text(encoding="utf-8", errors="ignore")
@@ -4547,21 +4870,38 @@ def _shrink_lkf_dead_shadow(
             if k in exact_lkf:
                 bodies.append((k, fn_body))
                 continue
-            for ln in fn_body.splitlines()[1:]:
-                st = ln.strip()
-                if st.startswith(("let r_rsp:", "let _ =", "//")):
+            raw_lines = fn_body.splitlines()[1:]
+            is_sp_touch = any(
+                not ln.strip().startswith(("let r_rsp:", "let _ =", "//")) and ("r_rsp" in ln or "mem.sp" in ln)
+                for ln in raw_lines
+            )
+            if not is_sp_touch:
+                continue
+            bl = [
+                ln.strip()
+                for ln in raw_lines
+                if ln.strip() and not ln.strip().startswith(("//", "let _ =", "}", "{"))
+            ]
+            if len(bl) == 1:
+                mb = _LKF_BRIDGE_CALL_RE.match(bl[0])
+                if mb is not None:
+                    brva = int(mb.group(1), 0)
+                    if brva in sp0_bridge_rvas:
+                        sp0_bridges.add(k)
+                    else:
+                        non_sp0_bridges.add(k)
                     continue
-                if "r_rsp" in st or "mem.sp" in st:
-                    non_lkf_sp_touchers.add(k)
-                    break
+            non_lkf_sp_touchers.add(k)
 
     unsafe_callees = non_lkf_sp_touchers | ra_keys
-    sarg_callees = sargs_keys | s16_keys
+    sarg_callees = sargs_keys | s16_keys | non_sp0_bridges
+    safe_nosarg_callees = set(exact_lkf.keys()) | sp0_bridges
     out = dict(exact_lkf)
     n_shrunk = 0
     bytes_saved = 0
+    all_protected = _LKF_PROTECTED_FLOORS | protected_keys
     for k, fn_body in bodies:
-        if k in _LKF_PROTECTED_FLOORS:
+        if k in all_protected:
             continue
         if "let __r: [u64;" in fn_body or "let __v: [u64;" in fn_body:
             continue
@@ -4573,7 +4913,7 @@ def _shrink_lkf_dead_shadow(
             continue
         has_ind = "fear_indirect_call(" in fn_body or "fear_dispatch(" in fn_body
         all_nosargs_lkf = (not has_ind) and all(
-            (c in exact_lkf and c not in sarg_callees) for c in callees
+            (c in safe_nosarg_callees and c not in sarg_callees) for c in callees
         )
         lines = fn_body.splitlines()
         rng: dict[str, tuple[int | None, int | None]] = {"r_rsp": (0, 0)}
@@ -6302,6 +6642,8 @@ _NB_FAST_FEAR_DEF_RE = re.compile(
 _NB_FAST_SKIP_INTERNAL_REDIRECT = frozenset({
     # `fear_out` already emits a 1-instruction `return 1` without touching `mem.sp`.
     "nb_fast_HalFlushCommonBuffer",
+    # `MmAccessFault` matches hardcoded `ExpInterlockedPopEntrySListFault` RIP inside native `0x6b7290..0x6b72c4`.
+    "nb_fast_ExpInterlockedPopEntrySList",
 })
 
 
@@ -8392,6 +8734,190 @@ _POST_LKF_TY_SZ = {
 }
 
 
+_ZERO_STORE_RE = re.compile(
+    r"^(\s*)store\s+(i8|i16|i32|i64|ptr)\s+(0|null),\s*ptr\s+(%[A-Za-z0-9_.$]+)(?:,\s*align\s+\d+)?\s*$"
+)
+_ZERO_STORE_GEP_RE = re.compile(
+    r"^\s*(%[A-Za-z0-9_.$]+)\s*=\s*getelementptr(?:\s+inbounds)?(?:\s+nuw)?(?:\s+nusw)?\s+i8,\s*ptr\s+(%[A-Za-z0-9_.$]+),\s*i(?:32|64)\s+(-?\d+)\s*$"
+)
+_ZERO_STORE_SZ = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "ptr": 8}
+
+
+def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
+    """Coalesce straight-line contiguous non-volatile zero-store runs (>=3 stores, >=24 B, <=128 B)
+    into tiny shared `private x86_64_sysvcc @__pn_zero_<N>(ptr)` leaf helpers.
+
+    Returns `(new_text, num_helpers, num_sites, num_stores_replaced)`.
+    """
+    if "store " not in text:
+        return text, 0, 0, 0
+
+    fn_spans: list[tuple[int, int, str, str]] = []
+    for m in _LKF_ANY_FN_DEF_RE.finditer(text):
+        hdr, body = m.group(1), m.group(3)
+        if (
+            "personality " in hdr
+            or "invoke " in body
+            or "landingpad " in body
+            or "catchpad " in body
+            or "cleanuppad " in body
+            or "llvm.eh." in body
+        ):
+            continue
+        fn_spans.append((m.start(), m.end(), hdr, body))
+
+    if not fn_spans:
+        return text, 0, 0, 0
+
+    # First pass: collect candidate sites grouped by total byte length.
+    # Each site: (fn_idx, start_ln, end_ln, lo_ptr, total_bytes, indent, n_stores, est_store_b)
+    all_sites: list[tuple[int, int, int, str, int, str, int, int]] = []
+    fn_lines_list: list[list[str]] = []
+
+    def _flush_subrun(fn_idx: int, sub: list[tuple[int, int, int, str, str]]) -> None:
+        if len(sub) < 3:
+            return
+        # sub entries: (line_idx, off, sz, ptr_reg, indent)
+        intervals = sorted((off, off + sz) for _, off, sz, _, _ in sub)
+        cur_lo, cur_hi = intervals[0]
+        for a, b in intervals[1:]:
+            if a > cur_hi:
+                return
+            if b > cur_hi:
+                cur_hi = b
+        total = cur_hi - cur_lo
+        if total < 24 or total > 128:
+            return
+        lo_ptr = ""
+        for _, off, _, preg, _ in sub:
+            if off == cur_lo:
+                lo_ptr = preg
+                break
+        if not lo_ptr:
+            return
+        # Conservative x86-64 byte size per zero store (movq $0, disp(%rX) ~ 7-8 B; movl ~ 6-7 B).
+        est_b = sum(7 if sz >= 4 else 5 for _, _, sz, _, _ in sub)
+        all_sites.append((fn_idx, sub[0][0], sub[-1][0], lo_ptr, total, sub[0][4], len(sub), est_b))
+
+    for fn_idx, (_, _, _, body) in enumerate(fn_spans):
+        lines = body.splitlines()
+        fn_lines_list.append(lines)
+        gep_map: dict[str, tuple[str, int]] = {}
+        for ln in lines:
+            if "getelementptr" not in ln:
+                continue
+            gm = _ZERO_STORE_GEP_RE.match(ln)
+            if gm is not None:
+                gep_map[gm.group(1)] = (gm.group(2), int(gm.group(3)))
+
+        def _resolve(reg: str) -> tuple[str, int]:
+            off = 0
+            cur = reg
+            for _ in range(16):
+                nxt = gep_map.get(cur)
+                if nxt is None:
+                    break
+                cur, d = nxt
+                off += d
+            return cur, off
+
+        cur_root = ""
+        cur_sub: list[tuple[int, int, int, str, str]] = []
+        for li, ln in enumerate(lines):
+            if "store " not in ln:
+                if cur_sub:
+                    _flush_subrun(fn_idx, cur_sub)
+                    cur_sub = []
+                    cur_root = ""
+                continue
+            sm = _ZERO_STORE_RE.match(ln)
+            if sm is None:
+                if cur_sub:
+                    _flush_subrun(fn_idx, cur_sub)
+                    cur_sub = []
+                    cur_root = ""
+                continue
+            indent, ty, _, preg = sm.groups()
+            sz = _ZERO_STORE_SZ[ty]
+            root, off = _resolve(preg)
+            if cur_sub and root != cur_root:
+                _flush_subrun(fn_idx, cur_sub)
+                cur_sub = []
+            cur_root = root
+            cur_sub.append((li, off, sz, preg, indent))
+        if cur_sub:
+            _flush_subrun(fn_idx, cur_sub)
+
+    if not all_sites:
+        return text, 0, 0, 0
+
+    by_total: dict[int, list[tuple[int, int, int, str, int, str, int, int]]] = {}
+    for site in all_sites:
+        by_total.setdefault(site[4], []).append(site)
+
+    emit_totals: set[int] = set()
+    for total, sites in by_total.items():
+        n_chunks = total // 8 + (1 if (total % 8) >= 4 else 0) + (1 if (total % 4) >= 2 else 0) + (total & 1)
+        helper_cost = 4 + 4 * n_chunks
+        net_save = sum(s[7] - 7 for s in sites) - helper_cost
+        if len(sites) >= 2 and net_save >= 8:
+            emit_totals.add(total)
+
+    if not emit_totals:
+        return text, 0, 0, 0
+
+    repl_by_fn: dict[int, list[tuple[int, int, str, int]]] = {}
+    n_sites = 0
+    n_stores = 0
+    for fn_idx, s_ln, e_ln, lo_ptr, total, indent, cnt, _ in all_sites:
+        if total not in emit_totals:
+            continue
+        repl_by_fn.setdefault(fn_idx, []).append((s_ln, e_ln, f"{indent}call x86_64_sysvcc void @__pn_zero_{total}(ptr {lo_ptr})", cnt))
+        n_sites += 1
+        n_stores += cnt
+
+    out_parts: list[str] = []
+    pos = 0
+    for fn_idx, (st, en, hdr, _) in enumerate(fn_spans):
+        out_parts.append(text[pos:st])
+        if fn_idx not in repl_by_fn:
+            out_parts.append(text[st:en])
+        else:
+            lines = fn_lines_list[fn_idx]
+            for s_ln, e_ln, call_ln, _ in sorted(repl_by_fn[fn_idx], reverse=True):
+                lines[s_ln : e_ln + 1] = [call_ln]
+            out_parts.append(hdr + "\n".join(lines) + "\n}")
+        pos = en
+    out_parts.append(text[pos:])
+
+    # Emit compact align-1 leaf helpers (zero declarations required).
+    helper_defs: list[str] = []
+    for total in sorted(emit_totals):
+        body_lns: list[str] = []
+        off = 0
+        while off + 8 <= total:
+            pexpr = "%p" if off == 0 else f"%p{off}"
+            if off != 0:
+                body_lns.append(f"  {pexpr} = getelementptr i8, ptr %p, i64 {off}")
+            body_lns.append(f"  store i64 0, ptr {pexpr}, align 1")
+            off += 8
+        for w, ty in ((4, "i32"), (2, "i16"), (1, "i8")):
+            if off + w <= total:
+                pexpr = "%p" if off == 0 else f"%p{off}"
+                if off != 0:
+                    body_lns.append(f"  {pexpr} = getelementptr i8, ptr %p, i64 {off}")
+                body_lns.append(f"  store {ty} 0, ptr {pexpr}, align 1")
+                off += w
+        body_lns.append("  ret void")
+        helper_defs.append(
+            f"\ndefine private x86_64_sysvcc void @__pn_zero_{total}(ptr %p) noinline nounwind optsize {{\n"
+            + "\n".join(body_lns)
+            + "\n}\n"
+        )
+    out_parts.append("".join(helper_defs))
+    return "".join(out_parts), len(emit_totals), n_sites, n_stores
+
+
 def _shrink_post_opt_lkf_allocas_ir(text: str) -> tuple[str, int, int]:
     """Shrink dead post-opt `%__lkf_*` allocas after `lkf_orig`/`dead_lkf_sp` elimination.
 
@@ -8971,6 +9497,62 @@ def _mark_gs_base_readonly_ir(text: str) -> tuple[str, int]:
     )
 
 
+_NORETURN_BUGCHECK_DECL_RE = re.compile(
+    r'^(declare [^\n]*@(?:'
+    r'flex_sp(?:0|8|14)m?_b_(?:4fd110|4fd130|2b92d0|5e5640|53fb30|75dd80)'
+    r'|"?blood\$fear_out_fear_out\.f_(?:KeBugCheck|KeBugCheckEx|HalBugCheckSystem|PoShutdownBugCheck|ExRaiseStatus|ExRaiseAccessViolation|ExRaiseDatatypeMisalignment|ExRaiseException|RtlRaiseStatus)\$[0-9a-f]+"?'
+    r'|nb_fast_ExRaiseDatatypeMisalignment'
+    r'|hal_flex_trap'
+    r')\([^)\n]*\))(?![^\n]*\bnoreturn\b)([^\n]*)$',
+    re.MULTILINE,
+)
+_NORETURN_BUGCHECK_DEF_RE = re.compile(
+    r'^(define [^\n]*@"?blood\$fear_out_fear_out\.(?:f_(?:KeBugCheck|KeBugCheckEx|HalBugCheckSystem|PoShutdownBugCheck|ExRaiseStatus|ExRaiseAccessViolation|ExRaiseDatatypeMisalignment|ExRaiseException|RtlRaiseStatus)|fear_trap)\$[0-9a-f]+"?\([^)\n]*\))([^{\n]*\{[ \t]*\n)(.*?)(^\})',
+    re.MULTILINE | re.DOTALL,
+)
+_NORETURN_BUGCHECK_RET_RE = re.compile(r'^([ \t]*)ret\s+[^\n]+$', re.MULTILINE)
+
+
+def _mark_bugcheck_noreturn_ir(text: str) -> tuple[str, int]:
+    """Mark officially DECLSPEC_NORETURN kernel bugcheck / raise functions and their caller-SP
+    thunks as LLVM `noreturn` (never `nounwind`, so SEH `invoke` unwind edges remain intact) so
+    `SimplifyCFG` deletes dead normal-fallthrough `call fear_trap` and unreachable blocks.
+    """
+    n = 0
+    if any(k in text for k in (
+        "_b_4fd110", "_b_4fd130", "_b_2b92d0", "_b_5e5640", "_b_53fb30", "_b_75dd80",
+        "f_KeBugCheck", "f_HalBugCheckSystem",
+        "f_PoShutdownBugCheck", "f_ExRaiseStatus", "f_ExRaiseAccessViolation",
+        "f_ExRaiseDatatypeMisalignment", "f_ExRaiseException",
+        "f_RtlRaiseStatus", "ExRaiseDatatypeMisalignment", "hal_flex_trap", "fear_trap$",
+    )):
+        text, nd = _NORETURN_BUGCHECK_DECL_RE.subn(r'\1\2 noreturn', text)
+        n += nd
+
+        def _rewrite_def(m: re.Match[str]) -> str:
+            nonlocal n
+            sig, tail, body, end_b = m.group(1), m.group(2), m.group(3), m.group(4)
+            # Replace returns only when the wrapper unconditionally invokes a native bugcheck/trap bridge
+            # (never alters control flow if the wrapper could somehow return without bugchecking).
+            if not re.search(
+                r'@(?:flex_(?:sp(?:0|8|14)m?_b_(?:4fd110|4fd130|2b92d0|5e5640|53fb30|75dd80)|native_call_x64_sp|sysv_call_x64_sp_mem)|hal_flex_trap)\b',
+                body,
+            ):
+                return m.group(0)
+            if "br " in body or "switch " in body:
+                return m.group(0)
+            new_body, nr = _NORETURN_BUGCHECK_RET_RE.subn(r'\1unreachable', body)
+            if nr == 0 and re.search(r'\bnoreturn\b', tail):
+                return m.group(0)
+            if not re.search(r'\bnoreturn\b', tail):
+                tail = re.sub(r'(\s*\{[ \t]*\n)$', r' noreturn\1', tail)
+            n += 1
+            return f"{sig}{tail}{new_body}{end_b}"
+
+        text = _NORETURN_BUGCHECK_DEF_RE.sub(_rewrite_def, text)
+    return text, n
+
+
 def _lower_seh_except1_ir(
     text: str,
     *,
@@ -9327,6 +9909,7 @@ def _lower_seh_except1_ir(
             decls.append("declare void @llvm.seh.try.end()")
     if used_pm_flt and "i32 @__pn_seh_flt_prevmode(" not in out:
         decls.append(
+            "$__pn_seh_flt_prevmode = comdat any\n"
             "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_prevmode(ptr %ep, ptr %frame) nounwind comdat {\n"
             "entry:\n"
             '  %th = call ptr asm sideeffect "movq %gs:0x188, $0", "=r"()\n'
@@ -10609,7 +11192,7 @@ def build_payload_dll(
     nt_size_of_image: int = 0,
     regcall_internal: bool = False,
     fast_dir: pathlib.Path | None = None,
-    skip_iroutliner: bool = False,
+    skip_iroutliner: bool = True,
     reuse_sup_obj: bool = False,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
@@ -10837,8 +11420,16 @@ def build_payload_dll(
                 s16_added = _ensure_sargs16_in_local_kf(flex_native_dir, exact_lkf, local_kf_s16)
                 if s16_added:
                     print(f"[flex-pe-link] sargs16_lkf_promoted={s16_added} (direct_enter bucket 0)")
+                exact_lkf, bsp_n, bsp_b, bsp_keys = _raise_lkf_body_sp_depth(flex_native_dir, exact_lkf)
+                if bsp_n:
+                    print(
+                        f"[flex-pe-link] body_sp_raised={bsp_n} fns (+{bsp_b:,} B): "
+                        + ", ".join(f"{k}={exact_lkf[k]}" for k in sorted(bsp_keys))
+                    )
                 exact_lkf, sh_n, sh_b = _shrink_lkf_dead_shadow(
-                    flex_native_dir, exact_lkf, local_kf_ra, local_kf_sargs, local_kf_s16
+                    flex_native_dir, exact_lkf, local_kf_ra, local_kf_sargs, local_kf_s16,
+                    protected_keys=bsp_keys,
+                    sp0_bridge_rvas=frozenset(sp0_rvas | sp0_mem_rvas),
                 )
                 if sh_n:
                     print(
@@ -11082,7 +11673,7 @@ def build_payload_dll(
                 "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2",
                 "-fno-vectorize", "-fno-slp-vectorize",
                 f"-O{flex_opt}",
-                *(["-mllvm", "-inlinehint-threshold=0"] if flex_opt == "z" else []),
+                *(["-mllvm", "-inlinehint-threshold=0", "-mllvm", "-inline-threshold=0"] if flex_opt == "z" else []),
                 "-mllvm", "-x86-pad-for-align=false",
                 "-mllvm", "-disable-tail-duplicate",
                 "-mllvm", "-tail-merge-size=2",
@@ -11209,6 +11800,7 @@ def build_payload_dll(
                 sh_key.update(inspect.getsource(_strip_private_frame_volatile_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_ensure_eh_asynch_flag_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_mark_gs_base_readonly_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_mark_bugcheck_noreturn_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_lower_seh_except1_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_redirect_internal_nb_fast_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_scrub_zero_p0_calls_ir).encode("utf-8"))
@@ -11352,6 +11944,7 @@ def build_payload_dll(
                         dm_txt, n_nv_fn, n_nv_ld, n_nv_st = _strip_private_frame_volatile_ir(dm_txt)
                         dm_txt, n_gs_ro = _mark_gs_base_readonly_ir(dm_txt)
                         dm_txt, n_nbf = _redirect_internal_nb_fast_ir(dm_txt, nb_fast_rmap)
+                        dm_txt, n_bc_nr = _mark_bugcheck_noreturn_ir(dm_txt)
                         dm_txt = _ensure_eh_asynch_flag_ir(dm_txt)
                         full_dm_ll.write_text(dm_txt, encoding="utf-8")
                         _dt_pre = time.perf_counter() - _t_pre
@@ -11361,7 +11954,7 @@ def build_payload_dll(
                             f"sargs_hoist={n_hs_fn:,} fns / {n_hs_ops:,} ops / -{n_hs_b:,} B "
                             f"lkf_promoted={n_lp_fn:,} fns / {n_lp_ops:,} ops "
                             f"vec_sse2={n_vw_ops:,} ops / {n_vw_hlp} hlp / {n_vw_w64} win64 "
-                            f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st gs_ro={n_gs_ro} nbf_rw={n_nbf} sysv_rw={n_sv:,}"
+                            f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st gs_ro={n_gs_ro} bc_nr={n_bc_nr} nbf_rw={n_nbf} sysv_rw={n_sv:,}"
                         )
                     _t_opt = time.perf_counter()
                     bbe.run([
@@ -11412,9 +12005,12 @@ def build_payload_dll(
                         n_rc_d = n_rc_c = 0
                         if regcall_internal:
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_rc_d or n_rc_c:
+                        ol_ir_txt, n_zc_h, n_zc_s, n_zc_st = _coalesce_zero_stores_ir(ol_ir_txt)
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_rc_d or n_rc_c or n_zc_s:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
+                            if n_zc_s:
+                                print(f"  zero-store coalesce pass: helpers={n_zc_h} sites={n_zc_s:,} stores={n_zc_st:,}")
                             if n_ol_sv:
                                 print(f"  outlined->sysvcc pass: rewrote {n_ol_sv:,} defs/calls")
                             if de_renames:
@@ -11850,10 +12446,16 @@ def _rewrite_ol_rsp_ins(norm: str) -> str | None:
         return None
     disp_s = m.group(1)
     disp = int(disp_s, 0) if disp_s else 0
-    if disp < 0 or disp > 0x7FFFFF00:
+    is_lea = parts[0] in ("lea", "leaq")
+    if (disp < -0x8000 if is_lea else disp < 0) or disp > 0x7FFFFF00:
         return None
     new_disp = disp + 8
-    disp_out = f"0x{new_disp:x}" if (disp_s and disp_s.startswith("0x")) else str(new_disp)
+    if new_disp == 0:
+        disp_out = ""
+    elif new_disp < 0:
+        disp_out = f"-0x{-new_disp:x}" if (disp_s and "0x" in disp_s) else str(new_disp)
+    else:
+        disp_out = f"0x{new_disp:x}" if (disp_s and "0x" in disp_s) else str(new_disp)
     return f"{parts[0]}\t{ops[:m.start()]}{disp_out}(%rsp){ops[m.end():]}"
 
 
@@ -12126,10 +12728,14 @@ def _suffix_fold_helpers(
     for bi in range(n_em):
         if not visited[bi]:
             order.append(bi)
-    for bi in order:
-        for lbls, ins_s in emitted[bi]:
+    for oi_idx, bi in enumerate(order):
+        nxt_head_lbls = set(emitted[order[oi_idx + 1]][0][0]) if oi_idx + 1 < len(order) else set()
+        blk_em = emitted[bi]
+        for ii_idx, (lbls, ins_s) in enumerate(blk_em):
             for lb in lbls:
                 out_lines.append(f"{lb}:")
+            if ii_idx == len(blk_em) - 1 and ins_s.startswith("jmp\t") and ins_s[4:] in nxt_head_lbls:
+                continue
             out_lines.append(f"\t{ins_s}")
     return out_lines, full_fold, part_fold
 
@@ -12658,7 +13264,8 @@ def _outline_seh_safe_asm(
             cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         mn = norm.split(None, 1)[0]
         if mn == "lock":
-            prev_lock = True
+            if len(norm.split(None, 1)) == 1:
+                prev_lock = True
             cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         cm = _OL_CALL_SYM_RE.match(norm)
         if cm is not None:
@@ -12822,7 +13429,8 @@ def _outline_seh_safe_asm(
             _flush()
             continue
         if mn == "lock":
-            prev_lock = True
+            if len(norm.split(None, 1)) == 1:
+                prev_lock = True
             _flush()
             continue
         if (
@@ -12953,11 +13561,9 @@ def _outline_seh_safe_asm(
         for hid, pat in enumerate(helpers)
         if any("%rsp" in ins for ins in pat)
     }
-    safe_t_helpers: set[str] = {
-        f"__pn_ol_t_{tid}"
-        for tid, (tgt, pat) in enumerate(t_helpers)
-        if tgt.startswith("flex_nm_") and not any("%rsp" in ins for ins in pat)
-    }
+    # Never place `flex_nm_*` or `__pn_ol_t_*` in a non-final `callq` slot: the extra 8 B
+    # return address leaves `%rsp % 16 == 0` at callee entry, breaking downstream Win64
+    # `movaps` (e.g. `KiSwapContext` `0x6b646f` `#GP(0)`). Final `jmp LAST` stays exact.
     p2_runs: list[tuple[list[int], list[str], list[bool]]] = []
     p2_li: list[int] = []
     p2_tgts: list[str] = []
@@ -12978,13 +13584,13 @@ def _outline_seh_safe_asm(
             tgt = ln.split("\t")[-1]
             mid_ok = (
                 tgt.startswith(("__pn_gs_", "__pn_cr8_", "__pn_tcr8_"))
-                or (((not tgt.startswith("__pn_ol_t_")) or (tgt in safe_t_helpers)) and (tgt not in rsp_helpers))
+                or ((not tgt.startswith("__pn_ol_t_")) and (tgt not in rsp_helpers))
             )
         else:
             cm2 = _OL_CALL_SYM_RE.match(ln.strip())
             if cm2 is not None and not cm2.group(1).startswith(_OL_FORBID_CALL_PFX):
                 tgt = cm2.group(1)
-                mid_ok = tgt.startswith("flex_nm_")
+                mid_ok = False
         if tgt:
             p2_li.append(idx)
             p2_tgts.append(tgt)
@@ -13234,11 +13840,10 @@ def _outline_seh_safe_asm(
             active_lbls.clear()
     p4_safe_mid: set[str] = set()
     def _p4_is_safe_sym(sym: str) -> bool:
-        if sym in p4_safe_mid or sym.startswith("flex_nm_"):
-            return True
-        if sym.startswith("nb_fast_") and sym not in _NB_FAST_UNSAFE_MID and "BugCheck" not in sym:
-            return True
-        return False
+        # Only pure leaf helpers proven in `p4_body` (zero `%rsp`, zero external calls) are safe
+        # in a non-final `callq` slot; `flex_nm_*` and `nb_fast_*` may call native Win64 code
+        # (e.g. `KiCheckForKernelApcDelivery -> KiSwapContext`) requiring `%rsp % 16 == 8`.
+        return sym in p4_safe_mid
 
     for _ in range(16):
         added_p4 = False
@@ -13248,6 +13853,9 @@ def _outline_seh_safe_asm(
             ok = True
             for bi_ln in blines:
                 if "%rsp" in bi_ln or "%esp" in bi_ln or "%sp" in bi_ln:
+                    ok = False
+                    break
+                if bi_ln.startswith(("movaps", "movdqa")):
                     ok = False
                     break
                 if bi_ln.startswith(("callq\t", "jmp\t")):
@@ -14732,7 +15340,8 @@ def main() -> int:
     parser.add_argument("--flex-opt", default=None, help="Clang -O level for Blood IR shards (default: 1, or z with --size-opt)")
     parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z --strip-fn-names)")
     parser.add_argument("--fast-dev", action="store_true", help="Fast iteration preset (--outline-super-shards 8 --skip-iroutliner --reuse-sup-obj --workers 8)")
-    parser.add_argument("--skip-iroutliner", action="store_true", help="Skip LLVM iroutliner x5 pass for faster dev builds")
+    parser.add_argument("--skip-iroutliner", action="store_true", help="Skip LLVM iroutliner x5 pass (default on: LLVM 19.1.6 iroutliner has a swapped-icmp miscompile)")
+    parser.add_argument("--enable-iroutliner", action="store_true", help="Opt in to LLVM iroutliner x5 pass (UNSAFE on LLVM 19.1.6)")
     parser.add_argument("--reuse-sup-obj", action="store_true", help="Reuse cached sup_1/full.obj across nb_fast body/additive changes when shards match")
     parser.add_argument("--outline-super-shards", type=int, default=0, help="Merge Blood IR into N balanced super-shards with opt mergefunc + x86 machine outliner (keeps Win64 uwtable)")
     parser.add_argument("--regcall-internal", action="store_true", help="Experimental (default off; v44_regcall saved -280 KB raw but regressed +40 KB post-outliner and hit 0xA): convert internal/direct-enter x86_64_sysvcc Blood defs and .bthnk direct_enter dispatchers to x86_regcallcc")
@@ -14903,7 +15512,7 @@ def main() -> int:
             nt_size_of_image=nt_size_of_image,
             fast_dir=args.fast_dir.resolve() if args.fast_dir is not None else None,
             regcall_internal=args.regcall_internal,
-            skip_iroutliner=args.skip_iroutliner,
+            skip_iroutliner=(not args.enable_iroutliner),
             reuse_sup_obj=args.reuse_sup_obj,
         )
 
