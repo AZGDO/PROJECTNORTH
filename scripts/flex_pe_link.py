@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v78_ea_gated_lkf_dead_shadow_lockbt_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v39_seh1"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v26_b21fix_nblkf_ea_strip_nbfai_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v27_tm_iro10_pushpop_b21fix_nblkf_ea_strip_nbfai_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -9950,6 +9950,9 @@ def build_payload_dll(
                 f"-O{flex_opt}",
                 *(["-mllvm", "-inlinehint-threshold=0"] if flex_opt == "z" else []),
                 "-mllvm", "-x86-pad-for-align=false",
+                "-mllvm", "-disable-tail-duplicate",
+                "-mllvm", "-tail-merge-size=2",
+                "-mllvm", "-tail-merge-threshold=1000",
                 "-ffunction-sections", "-fdata-sections",
                 "-funwind-tables",
                 "-Wno-override-module", "-c",
@@ -10038,6 +10041,8 @@ def build_payload_dll(
                     "function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),"
                     "mergefunc,globaldce,function(adce),mergefunc,globaldce,"
                     "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
+                    "mergefunc,globaldce,"
+                    "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
                     "mergefunc,globaldce"
                 )
                 nb_fast_rmap = _load_nb_fast_redirect_map(fast_dir)
@@ -10080,6 +10085,7 @@ def build_payload_dll(
                 sh_key.update(inspect.getsource(_rewrite_seh_handler_asm).encode("utf-8"))
                 sh_key.update(inspect.getsource(_rewrite_img_va_to_rip_rel).encode("utf-8"))
                 sh_key.update(inspect.getsource(_outline_seh_safe_asm).encode("utf-8"))
+                sh_key.update(inspect.getsource(_peephole_push_pop_imm8_asm).encode("utf-8"))
                 sh_key.update(b"\0API\0")
                 for _asym in api_syms:
                     sh_key.update(_asym.encode("utf-8") + b"\n")
@@ -10177,6 +10183,7 @@ def build_payload_dll(
                         f"-internalize-public-api-file={api_file}",
                         "-inlinehint-threshold=0",
                         "-inline-threshold=0",
+                        "-enable-linkonceodr-ir-outlining",
                         "-mergefunc-use-aliases",
                         f"-passes={sup_opt_passes}",
                         str(opt_in), "-o", str(full_opt_bc),
@@ -10217,10 +10224,12 @@ def build_payload_dll(
                         _rewrite_seh_handler_asm(full_s.read_text(encoding="utf-8")),
                         clang_exe=clang_exe,
                     )
+                    ol_txt, pp_hits, pp_saved = _peephole_push_pop_imm8_asm(ol_txt)
                     full_ol_s.write_text(ol_txt, encoding="utf-8")
                     bbe.run([*sup_cflags, str(full_ol_s), "-o", str(full_obj)])
                     print(
-                        f"  .seh-safe body outliner: {ol_helpers} leaf helpers, est_saved={ol_saved:,} B"
+                        f"  .seh-safe body outliner: {ol_helpers} leaf helpers, est_saved={ol_saved:,} B; "
+                        f"push/pop imm8: {pp_hits:,} sites, est_saved={pp_saved:,} B"
                     )
                     if not no_ir_cache:
                         sup_cache_root.mkdir(parents=True, exist_ok=True)
@@ -10774,6 +10783,123 @@ def _suffix_fold_helpers(
                 out_lines.append(f"{lb}:")
             out_lines.append(f"\t{ins_s}")
     return out_lines, full_fold, part_fold
+
+
+_PP_REG32_TO_64 = {
+    "eax": "rax", "ebx": "rbx", "ecx": "rcx", "edx": "rdx",
+    "esi": "rsi", "edi": "rdi", "ebp": "rbp",
+    "r8d": "r8", "r9d": "r9", "r10d": "r10", "r11d": "r11",
+    "r12d": "r12", "r13d": "r13", "r14d": "r14", "r15d": "r15",
+}
+_PP_MOVL_RE = re.compile(
+    r"^(\s*)movl\s+\$(0x[0-9a-fA-F]+|\d+),\s+%(eax|ebx|ecx|edx|esi|edi|ebp|r(?:8|9|1[0-5])d)(\s*(?:#.*)?)$"
+)
+_PP_MOVQ_RE = re.compile(
+    r"^(\s*)movq\s+\$(-?(?:0x[0-9a-fA-F]+|\d+)),\s+%(rax|rbx|rcx|rdx|rsi|rdi|rbp|r(?:8|9|1[0-5]))(\s*(?:#.*)?)$"
+)
+
+
+def _peephole_push_pop_imm8_asm(asm_text: str) -> tuple[str, int, int]:
+    """Shrink `movl $1..127, %reg32` (5/6->3/4 B) and `movq $-128..127 (!=0), %reg64`
+    (7->3/4 B) into `pushq $imm; popq %reg64` (EFLAGS-preserving, `-mno-red-zone` safe).
+    Skips `#APP..#NO_APP`, `.seh_handler` procs, `.seh_handlerdata`, prologues, and epilogues.
+    """
+    lines = asm_text.splitlines()
+    skip_seh: set[int] = set()
+    sp_start: int | None = None
+    sp_has_handler = False
+    for li, ln in enumerate(lines):
+        st = ln.strip()
+        if st.startswith(".seh_proc"):
+            sp_start = li
+            sp_has_handler = False
+        elif sp_start is not None:
+            if st.startswith(".seh_handler"):
+                sp_has_handler = True
+            elif st.startswith(".seh_endproc"):
+                if sp_has_handler:
+                    skip_seh.update(range(sp_start, li + 1))
+                sp_start = None
+                sp_has_handler = False
+
+    out: list[str] = []
+    in_app = False
+    in_fn = False
+    in_body = False
+    in_epi = False
+    in_hdata = False
+    hits = 0
+    saved = 0
+    for idx, ln in enumerate(lines):
+        st = ln.strip()
+        if st.startswith("#APP"):
+            in_app = True
+            out.append(ln)
+            continue
+        if st.startswith("#NO_APP"):
+            in_app = False
+            out.append(ln)
+            continue
+        if st.startswith(".seh_proc"):
+            in_fn = True
+            in_body = False
+            in_epi = False
+            out.append(ln)
+            continue
+        if st.startswith(".seh_endproc"):
+            in_fn = False
+            in_body = False
+            in_epi = False
+            in_hdata = False
+            out.append(ln)
+            continue
+        if st.startswith(".seh_endprologue"):
+            in_body = True
+            out.append(ln)
+            continue
+        if st.startswith(".seh_startepilogue"):
+            in_epi = True
+            out.append(ln)
+            continue
+        if st.startswith(".seh_endepilogue"):
+            in_epi = False
+            out.append(ln)
+            continue
+        if st.startswith(".seh_handlerdata"):
+            in_hdata = True
+            out.append(ln)
+            continue
+        if in_hdata and st.startswith(".text"):
+            in_hdata = False
+            out.append(ln)
+            continue
+        if in_app or in_hdata or idx in skip_seh or (in_fn and (not in_body or in_epi)):
+            out.append(ln)
+            continue
+        ml = _PP_MOVL_RE.match(ln)
+        if ml is not None:
+            val = int(ml.group(2), 0)
+            if 1 <= val <= 127:
+                r64 = _PP_REG32_TO_64[ml.group(3)]
+                out.append(f"{ml.group(1)}pushq\t${val}{ml.group(4)}")
+                out.append(f"{ml.group(1)}popq\t%{r64}")
+                hits += 1
+                saved += 2
+                continue
+        mq = _PP_MOVQ_RE.match(ln)
+        if mq is not None:
+            val = int(mq.group(2), 0)
+            if -128 <= val <= 127 and val != 0:
+                r64 = mq.group(3)
+                out.append(f"{mq.group(1)}pushq\t${val}{mq.group(4)}")
+                out.append(f"{mq.group(1)}popq\t%{r64}")
+                hits += 1
+                saved += 3 if r64.startswith("r") and r64[1:].isdigit() else 4
+                continue
+        out.append(ln)
+    if hits == 0:
+        return asm_text, 0, 0
+    return "\n".join(out) + "\n", hits, saved
 
 
 def _outline_seh_safe_asm(

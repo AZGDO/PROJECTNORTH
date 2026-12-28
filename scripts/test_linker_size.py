@@ -3573,6 +3573,45 @@ entry_alloca:
         self.assertEqual(out_asm.count(".LBB0_3@IMGREL"), 1)
         self.assertIn("flex_c_specific_handler_tramp", out_asm)
 
+    def test_peephole_push_pop_imm8(self) -> None:
+        asm = (
+            ".seh_proc f1\n"
+            "\tmovl\t$1, %eax\n"           # prologue -> skip
+            "\t.seh_endprologue\n"
+            "\tmovl\t$1, %eax\n"           # rewrite (5->3)
+            "\tmovl\t$42, %r9d\n"          # rewrite (6->4)
+            "\tmovl\t$128, %eax\n"         # out of imm8 -> skip
+            "\tmovl\t$0, %eax\n"           # zero -> skip
+            "\tmovq\t$-1, %rcx\n"          # rewrite (7->3)
+            "\tmovq\t$-128, %r12\n"        # rewrite (7->4)
+            "\tmovq\t$1, %rsp\n"           # rsp -> skip
+            "#APP\n"
+            "\tmovl\t$5, %ebx\n"           # inline asm -> skip
+            "#NO_APP\n"
+            "\t.seh_startepilogue\n"
+            "\tmovl\t$7, %edx\n"           # epilogue -> skip
+            "\t.seh_endepilogue\n"
+            "\tretq\n"
+            "\t.seh_endproc\n"
+            ".seh_proc f_seh\n"
+            "\t.seh_handler flex_c_specific_handler_tramp, @unwind, @except\n"
+            "\t.seh_endprologue\n"
+            "\tmovl\t$3, %esi\n"           # seh handler fn -> skip
+            "\t.seh_endproc\n"
+        )
+        out, hits, saved = fpl._peephole_push_pop_imm8_asm(asm)
+        self.assertEqual((hits, saved), (4, 11))
+        self.assertIn("pushq\t$1\n\tpopq\t%rax", out)
+        self.assertIn("pushq\t$42\n\tpopq\t%r9", out)
+        self.assertIn("pushq\t$-1\n\tpopq\t%rcx", out)
+        self.assertIn("pushq\t$-128\n\tpopq\t%r12", out)
+        self.assertIn("\tmovl\t$128, %eax", out)
+        self.assertIn("\tmovl\t$0, %eax", out)
+        self.assertIn("\tmovq\t$1, %rsp", out)
+        self.assertIn("\tmovl\t$5, %ebx", out)
+        self.assertIn("\tmovl\t$7, %edx", out)
+        self.assertIn("\tmovl\t$3, %esi", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
