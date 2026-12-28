@@ -3543,7 +3543,7 @@ entry_alloca:
             f'  %e{i} = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$1"(i64 1)\n'
             f'  %v{i} = load volatile i64, ptr %p, align 8\n'
             f'  %l{i} = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$2"(i64 1)'
-            for i in range(13)
+            for i in range(5)
         )
         many_ir = f'define i64 @many_fn(ptr %p) #0 {{\nentry:\n{many_body}\n  ret i64 %v0\n}}\n'
         safe = fpl._find_eh_asynch_safe_fns(clean_ir + esc_ir + atom_ir + many_ir)
@@ -4134,6 +4134,70 @@ entry_alloca:
         self.assertNotIn("%dup = load", ow_out)
         self.assertIn("add i64 %n2, %c", ow_out)
         self.assertIn("store i64 1, ptr %gep16", ow_out)
+
+
+    def test_pass4_canonicalizes_sf_aliases_and_blocks_rsp_mid(self) -> None:
+        # Pass 4 handles non-RSP helpers calling safe `nb_fast_*` (missed by Pass 2),
+        # while blocking `%rsp`, `_NB_FAST_ARGC_GT4`, and `Hal.retaddr()` callers in mid slots.
+        asm = "\n".join([
+            "\t.text",
+            "fn_a:",
+            "\tmovl\t$10, %r8d",
+            "\tmovq\t%r12, %rcx",
+            "\tmovq\t%r13, %rdx",
+            "\tcallq\tnb_fast_sub_14022b530",
+            "\tcallq\texternal_sink",
+            "\tmovl\t$10, %r8d",
+            "\tmovq\t%r12, %rcx",
+            "\tmovq\t%r13, %rdx",
+            "\tcallq\tnb_fast_sub_14022b530",
+            "\tcallq\texternal_sink",
+            "\tmovl\t$10, %r8d",
+            "\tmovq\t%r12, %rcx",
+            "\tmovq\t%r13, %rdx",
+            "\tcallq\tnb_fast_sub_14022b530",
+            "\tcallq\texternal_sink",
+            "\tmovq\t0x10(%rsp), %rcx",
+            "\tmovq\t0x18(%rsp), %rdx",
+            "\tcallq\tnb_fast_sub_14022b530",
+            "\tcallq\texternal_sink2",
+            "\tmovq\t0x10(%rsp), %rcx",
+            "\tmovq\t0x18(%rsp), %rdx",
+            "\tcallq\tnb_fast_sub_14022b530",
+            "\tcallq\texternal_sink2",
+            "\tmovq\t0x10(%rsp), %rcx",
+            "\tmovq\t0x18(%rsp), %rdx",
+            "\tcallq\tnb_fast_sub_14022b530",
+            "\tcallq\texternal_sink2",
+            "\tcallq\tnb_fast_sub_14029e2b0",
+            "\tcallq\texternal_sink3",
+            "\tcallq\tnb_fast_sub_14029e2b0",
+            "\tcallq\texternal_sink3",
+            "\tcallq\tnb_fast_sub_14029e2b0",
+            "\tcallq\texternal_sink3",
+            "\tretq",
+        ]) + "\n"
+        out, _n, _saved = fpl._outline_seh_safe_asm(asm)
+        self.assertIn("__pn_cc_0:", out)
+        self.assertIn("\tjmp\texternal_sink", out)
+        self.assertEqual(out.count("\tcallq\t__pn_cc_0"), 3)
+        self.assertNotIn("jmp\texternal_sink2", out)
+        self.assertNotIn("jmp\texternal_sink3", out)
+        # Keep `_NB_FAST_UNSAFE_MID` synced with actual `blood/north_ntos_fast/*.blood`.
+        blood_dir = pathlib.Path(__file__).resolve().parent.parent / "blood" / "north_ntos_fast"
+        if blood_dir.is_dir():
+            import re as _re
+            found_bad: set[str] = set()
+            for bp in sorted(blood_dir.glob("*.blood")):
+                if not bp.is_file():
+                    continue
+                btxt = bp.read_text(encoding="utf-8")
+                for bm in _re.finditer(r'@export\("(nb_fast_[^"]+)"\)\s*(?:@[^\n]+\n)*pub fn [A-Za-z0-9_]+\(([^)]*)\).*?\n\}', btxt, _re.S):
+                    bnm, bargs = bm.group(1), bm.group(2)
+                    argc = len([a for a in bargs.split(",") if a.strip()])
+                    if argc > 4 or "retaddr" in bm.group(0):
+                        found_bad.add(bnm)
+            self.assertEqual(found_bad - fpl._NB_FAST_UNSAFE_MID, set())
 
 
 if __name__ == "__main__":

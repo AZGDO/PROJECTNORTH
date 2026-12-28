@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v79_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v80_ehcap4_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v40_ehcap12_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v41_p4cc_ehcap4_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -124,6 +124,19 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_140241ddc",
     "nb_fast_sub_14022d490",
 })
+
+# `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
+_NB_FAST_RETADDR = frozenset({
+    "nb_fast_ExReleaseSpinLockExclusiveFromDpcLevel",
+    "nb_fast_IofCallDriver",
+    "nb_fast_KeReleaseSpinLock",
+    "nb_fast_sub_140243770",
+    "nb_fast_sub_14029e2b0",
+    "nb_fast_sub_140300ed0",
+    "nb_fast_sub_14031fff0",
+})
+
+_NB_FAST_UNSAFE_MID = _NB_FAST_ARGC_GT4 | _NB_FAST_RETADDR
 
 WIN11_26100_CTXE_JNE_RVA = 0xBF01C2
 WIN11_26100_CTXE_JNE_BYTES = bytes.fromhex("0f858a5e0200")
@@ -8765,11 +8778,11 @@ def _has_seh_enter(text: str) -> bool:
     return "fear_seh_enter$" in text or "fear_seh_enter_pm$" in text
 
 
-def _is_eh_asynch_safe_fn(body: str, *, max_spans: int = 12) -> bool:
+def _is_eh_asynch_safe_fn(body: str, *, max_spans: int = 4) -> bool:
     """Return True iff every `fear_seh_enter[_pm]..leave` span in `body` is balanced,
     contains no atomic/cmpxchg/xadd/lock ops, has no branches crossing span boundaries,
     and the function has at most `max_spans` SEH scopes (above that LLVM WinEHPrepare
-    expands `$ehgcr_*` funclets dramatically, e.g. 64.8 KB for 79-scope NtQueryInformationToken).
+    expands `$ehgcr_*` recovery funclets dramatically; `flex_seh_{ld,st}*` avoids them).
     """
     if not _has_seh_enter(body):
         return False
@@ -13094,8 +13107,114 @@ def _outline_seh_safe_asm(
         min_jmp_save=1,
         insn_sizes=exact_sizes if exact_sizes else None,
     )
+    # Pass 4 (zero-.pdata, non-RSP canonicalized `callq A; callq B` -> `callq __pn_cc_k`):
+    # Runs after `_suffix_fold_helpers` so alias labels resolving to the same `__pn_sf_*`
+    # entry share a single pattern key, and transitively verifies `canon(A)` never touches
+    # `%rsp`/`%esp`/`%sp` or calls/jumps to any non-safe target.
+    p4_canon: dict[str, str] = {}
+    p4_body: dict[str, list[str]] = {}
+    pending_lbls: list[str] = []
+    active_lbls: list[str] = []
+    for fln in folded_lines:
+        fst = fln.strip()
+        if not fst:
+            continue
+        if fst.endswith(":"):
+            pending_lbls.append(fst[:-1])
+            continue
+        if pending_lbls:
+            c0 = pending_lbls[0]
+            for lb in pending_lbls:
+                p4_canon[lb] = c0
+                p4_body[lb] = []
+            active_lbls.extend(pending_lbls)
+            pending_lbls.clear()
+        for lb in active_lbls:
+            p4_body[lb].append(fst)
+        if fst == "retq" or fst.startswith("jmp\t"):
+            active_lbls.clear()
+    p4_safe_mid: set[str] = set()
+    def _p4_is_safe_sym(sym: str) -> bool:
+        if sym in p4_safe_mid or sym.startswith("flex_nm_"):
+            return True
+        if sym.startswith("nb_fast_") and sym not in _NB_FAST_UNSAFE_MID and "BugCheck" not in sym:
+            return True
+        return False
+
+    for _ in range(16):
+        added_p4 = False
+        for lb, blines in p4_body.items():
+            if lb in p4_safe_mid or not blines:
+                continue
+            ok = True
+            for bi_ln in blines:
+                if "%rsp" in bi_ln or "%esp" in bi_ln or "%sp" in bi_ln:
+                    ok = False
+                    break
+                if bi_ln.startswith(("callq\t", "jmp\t")):
+                    jt = bi_ln.split("\t", 1)[1]
+                    jt_c = p4_canon.get(jt, jt)
+                    if not _p4_is_safe_sym(jt_c):
+                        ok = False
+                        break
+            if ok:
+                p4_safe_mid.add(lb)
+                added_p4 = True
+        if not added_p4:
+            break
+
+    p4_bad_pfx = _OL_FORBID_CALL_PFX + ("__pn_cc_", "__pn_epi_")
+    p4_occs: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    prev_p4: tuple[int, str] | None = None
+    for idx, ln in enumerate(out_lines):
+        if ln == "":
+            continue
+        if idx in skip_seh_lines:
+            prev_p4 = None
+            continue
+        cm4 = _OL_CALL_SYM_RE.match(ln.strip())
+        if cm4 is None:
+            prev_p4 = None
+            continue
+        sym4 = cm4.group(1)
+        if sym4.startswith(p4_bad_pfx):
+            prev_p4 = None
+            continue
+        csym4 = p4_canon.get(sym4, sym4)
+        if prev_p4 is not None:
+            p_idx, p_csym = prev_p4
+            if _p4_is_safe_sym(p_csym):
+                p4_occs.setdefault((p_csym, csym4), []).append((p_idx, idx))
+        prev_p4 = (idx, csym4)
+
+    p4_used: set[int] = set()
+    p4_helpers: list[tuple[str, str]] = []
+    for (ca, cb), pairs_list in sorted(p4_occs.items(), key=lambda kv: -len(kv[1])):
+        acc4: list[tuple[int, int]] = []
+        for i0, i1 in pairs_list:
+            if i0 not in p4_used and i1 not in p4_used:
+                p4_used.add(i0)
+                p4_used.add(i1)
+                acc4.append((i0, i1))
+        save4 = len(acc4) * 5 - 10
+        if len(acc4) >= 3 and save4 >= 5:
+            cid = len(p4_helpers)
+            p4_helpers.append((ca, cb))
+            est_saved += save4
+            for i0, i1 in acc4:
+                out_lines[i0] = f"\tcallq\t__pn_cc_{cid}"
+                out_lines[i1] = ""
+        else:
+            for i0, i1 in acc4:
+                p4_used.discard(i0)
+                p4_used.discard(i1)
+
     out_lines.append("\t.text")
     out_lines.extend(folded_lines)
+    for cid, (ca, cb) in enumerate(p4_helpers):
+        out_lines.append(f"__pn_cc_{cid}:")
+        out_lines.append(f"\tcallq\t{ca}")
+        out_lines.append(f"\tjmp\t{cb}")
     if epi_helpers:
         epi_xdata: list[str] = ['\t.section .xdata,"dr"']
         epi_pdata: list[str] = ['\t.section .pdata,"dr"']
@@ -13136,9 +13255,9 @@ def _outline_seh_safe_asm(
     _ = (n_ff, n_pf)
     print(
         f"  outliner breakdown: lkf={len(lkf_helpers)} gs={len(gs_helpers)} cr8={len(cr8_helpers)} tcr8={len(tcr8_helpers)} "
-        f"ol={len(helpers)} t={len(t_helpers)} p2={len(p2_helpers)} epi={len(epi_helpers)}"
+        f"ol={len(helpers)} t={len(t_helpers)} p2={len(p2_helpers)} cc4={len(p4_helpers)} epi={len(epi_helpers)}"
     )
-    return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(gs_helpers) + len(cr8_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved
+    return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(gs_helpers) + len(cr8_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(p4_helpers) + len(epi_helpers), est_saved
 
 
 def _encode_de_mode(rax_mode: int, bkt: int, has_xmm: bool, mem_kind: int = 0) -> int:
