@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-28: `0x7f(8)` stack-frame reduction
+// (see analysis/specs/NT-RTL-MM-FAST-0001.md; zero DVRT constants):
+//   - bsearch_s (0x500010 — -128 B stack frame, preserves CFG check 0x6B77A0)
+//   - sub_1402d1e40 (0x2d1e40 — appears as 0x2d1e92 in both A and D 0x7f(8) stacks)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B28_CFG_CHECK_ICALL: u64 = 0x006B_77A0u64
+pub const NT_RVA_B28_INVALID_PARAM: u64 = 0x004A_10C0u64
+pub const NT_RVA_B28_NODE_COUNT: u64 = 0x00FC_5000u64
+pub const NT_RVA_B28_NODE_ORDER_TBL: u64 = 0x00E2_DC10u64
+pub const NT_RVA_B28_FAIL_COUNTER: u64 = 0x00EF_AB5Cu64
+pub const NT_RVA_B28_ALLOC_HELPER: u64 = 0x002D_1F00u64
+
+@overflow(wrap)
+pub fn bsearch_mid_idx_b28(num: u64) -> u64 {
+    let half = num >> 1u64
+    if (num & 1u64) != 0u64 {
+        half
+    } else {
+        half - 1u64
+    }
+}
+
+@overflow(wrap)
+pub fn numa_base_node_b28(node_flags: u32) -> u32 {
+    node_flags & 0x7FFF_FFFFu32
+}
+
+@overflow(wrap)
+pub fn numa_is_multi_b28(node_flags: u32) -> bool {
+    (node_flags & 0x8000_0000u32) != 0u32
+}
+
+@export("nb_fast_bsearch_s")
+@overflow(wrap)
+pub fn nb_fast_bsearch_s(key: u64, base_ptr: u64, num: u64, width: u64, compare: u64, context: u64) -> u64 needs { Hal } {
+    let nt_base = Hal.image_base()
+    if (base_ptr == 0u64 && num != 0u64) || width == 0u64 || compare == 0u64 {
+        let _ = Hal.call_va5(nt_base + NT_RVA_B28_INVALID_PARAM, 0u64, 0u64, 0u64, 0u64, 0u64)
+        return 0u64
+    }
+    let _ = Hal.call_va1(nt_base + NT_RVA_B28_CFG_CHECK_ICALL, compare)
+    let lo = base_ptr
+    let hi = base_ptr + (num - 1u64) * width
+    let rem = num
+    while lo <= hi {
+        let half = rem >> 1u64
+        if half == 0u64 {
+            if rem == 0u64 {
+                return 0u64
+            }
+            let cmp_last = Hal.call_va3(compare, context, key, lo).to_i32()
+            return if cmp_last == 0i32 { lo } else { 0u64 }
+        }
+        let mid_idx = bsearch_mid_idx_b28(rem)
+        let mid = lo + mid_idx * width
+        let cmp = Hal.call_va3(compare, context, key, mid).to_i32()
+        if cmp == 0i32 {
+            return mid
+        } else if cmp < 0i32 {
+            hi = mid - width
+            rem = mid_idx
+        } else {
+            lo = mid + width
+            rem = half
+        }
+    }
+    0u64
+}
+
+@export("nb_fast_sub_1402d1e40")
+@overflow(wrap)
+pub fn nb_fast_sub_1402d1e40(arg1: u64, arg2: u64, arg3: u32, node_flags: u32) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let remaining: u32 = if numa_is_multi_b28(node_flags) {
+        Hal.raw_load_u16(base + NT_RVA_B28_NODE_COUNT).to_u32()
+    } else {
+        1u32
+    }
+    let base_node = numa_base_node_b28(node_flags)
+    let cur_node = base_node
+    let idx: u32 = 0u32
+    while true {
+        let res = Hal.call_va4(base + NT_RVA_B28_ALLOC_HELPER, arg1, arg2, arg3.to_u64(), cur_node.to_u64())
+        if res != 0u64 {
+            return res
+        }
+        remaining = remaining - 1u32
+        if remaining == 0u32 {
+            let fc = Hal.raw_load_u32(base + NT_RVA_B28_FAIL_COUNTER)
+            Hal.raw_store_u32(base + NT_RVA_B28_FAIL_COUNTER, fc + 1u32)
+            return 0u64
+        }
+        let count = Hal.raw_load_u16(base + NT_RVA_B28_NODE_COUNT).to_u32()
+        idx = idx + 1u32
+        if idx == count {
+            let fc = Hal.raw_load_u32(base + NT_RVA_B28_FAIL_COUNTER)
+            Hal.raw_store_u32(base + NT_RVA_B28_FAIL_COUNTER, fc + 1u32)
+            return 0u64
+        }
+        let tbl = Hal.raw_load_u64(base + NT_RVA_B28_NODE_ORDER_TBL)
+        let slot = count * base_node + idx
+        let next_node = Hal.raw_load_u32(tbl + slot.to_u64() * 4u64)
+        if next_node == 0xFFFF_FFFFu32 {
+            let fc = Hal.raw_load_u32(base + NT_RVA_B28_FAIL_COUNTER)
+            Hal.raw_store_u32(base + NT_RVA_B28_FAIL_COUNTER, fc + 1u32)
+            return 0u64
+        }
+        cur_node = next_node
+    }
+    0u64
+}

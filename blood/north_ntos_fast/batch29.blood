@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-29: `ExAcquireResourceSharedLite` (0x21b3c0)
+// (see analysis/specs/NT-EX-RES-FAST-0001.md; 7 chained .pdata chunks, 1143 B,
+//  zero DVRT constants, zero RIP-relative globals, hit as 0x21b3f6 in test_D 0x7f(8) stack).
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B29_EX_ACQ_RES_SHARED_LEGACY: u64 = 0x0021_B840u64
+pub const NT_RVA_B29_EX_ALLOC_POOL2: u64 = 0x00B8_00F0u64
+pub const NT_RVA_B29_EX_FREE_POOL_WITH_TAG: u64 = 0x00B8_0870u64
+pub const NT_RVA_B29_FAST_RES_ACQ_SLOW: u64 = 0x0021_AA60u64
+pub const NT_RVA_B29_EX_IS_FAST_HELD_EXCL: u64 = 0x0021_CC50u64
+pub const NT_RVA_B29_FAST_RES_LINK_AB: u64 = 0x0021_CE30u64
+pub const NT_RVA_B29_THREAD_LOCK_LIST_INS: u64 = 0x0041_80A0u64
+pub const NT_RVA_B29_PRCB_DEFERRED_WORK: u64 = 0x0027_9DD0u64
+pub const POOL_FLAG_NON_PAGED_B29: u64 = 0x40u64
+pub const POOL_TAG_FROE_B29: u64 = 0x454F_5246u64 // 'FROE' LE
+pub const PRCB_PENDING_BIT21_B29: u32 = 0x0020_0000u32
+
+@overflow(wrap)
+pub fn fast_res_max_irql_b29(wait: u8) -> u8 {
+    if wait == 0u8 { 2u8 } else { 1u8 }
+}
+
+@overflow(wrap)
+pub fn fast_res_shared_next_b29(cur: u64) -> u64 {
+    (cur & 3u64) | ((cur + 4u64) & 0xFFFF_FFFF_FFFF_FFFCu64)
+}
+
+@overflow(wrap)
+pub fn fast_res_mode_arg_b29(wait: u8) -> u64 {
+    if wait != 0u8 { 0x0Au64 } else { 0x02u64 }
+}
+
+@overflow(wrap)
+fn fast_res_bugcheck_1c6_b29(base: u64, p1: u64, p2: u64, p3: u64) needs { Hal } {
+    let _ = Hal.call_va5(base + NT_RVA_B22_KE_BUGCHECK_EX, 0x1C6u64, p1, p2, p3, 0u64)
+}
+
+@export("nb_fast_ExAcquireResourceSharedLite")
+@overflow(wrap)
+pub fn nb_fast_ExAcquireResourceSharedLite(resource: u64, wait: u8) -> u8 needs { Hal } {
+    let base = Hal.image_base()
+    let flag = Hal.raw_load_u16(resource + 0x1Au64)
+    if (flag & 0x41u16) == 0x01u16 {
+        fast_res_bugcheck_1c6_b29(base, 0x0Fu64, resource, 0u64)
+        return 0u8
+    }
+    if (flag & 0x01u16) == 0u16 {
+        return Hal.call_va2(base + NT_RVA_B29_EX_ACQ_RES_SHARED_LEGACY, resource, wait.to_u64()).to_u8()
+    }
+
+    let max_irql = fast_res_max_irql_b29(wait)
+    let irql = Hal.read_cr8().to_u8()
+    let thread = Hal.gs_load_u64(KTHREAD_GS_OFFSET_B20)
+    if irql > max_irql {
+        fast_res_bugcheck_1c6_b29(base, 0x00u64, irql.to_u64(), max_irql.to_u64())
+        return 0u8
+    }
+    if irql >= 2u8 && (Hal.gs_load_u32(0x3A3Cu64) & 0x10001u32) != 0u32 {
+        fast_res_bugcheck_1c6_b29(base, 0x05u64, 0u64, 0u64)
+        return 0u8
+    }
+    // Note: QUIRK-EX-RES-0001 — pre-alloc check omits `flag & 0x08` exemption.
+    if (Hal.raw_load_u8(thread + 0xC0u64) & 0x02u8) != 0u8 {
+        fast_res_bugcheck_1c6_b29(base, 0x06u64, 0u64, 0u64)
+        return 0u8
+    }
+    if irql < 1u8
+        && (Hal.raw_load_u32(thread + 0x74u64) & 0x400u32) == 0u32
+        && Hal.raw_load_u32(thread + 0x1E4u64) == 0u32
+    {
+        fast_res_bugcheck_1c6_b29(base, 0x07u64, 0u64, 0u64)
+        return 0u8
+    }
+
+    let owner: u64 = 0u64
+    while owner == 0u64 {
+        owner = Hal.call_va3(
+            base + NT_RVA_B29_EX_ALLOC_POOL2,
+            POOL_FLAG_NON_PAGED_B29,
+            0x28u64,
+            POOL_TAG_FROE_B29,
+        )
+    }
+    Hal.raw_store_u64(owner, 0u64)
+    Hal.raw_store_u64(owner + 0x08u64, 0u64)
+    Hal.raw_store_u64(owner + 0x10u64, thread)
+    Hal.raw_store_u64(owner + 0x18u64, 0u64)
+    Hal.raw_store_u64(owner + 0x20u64, 0u64)
+    Hal.raw_store_u8(owner + 0x25u64, 0x01u8)
+
+    let flag2 = Hal.raw_load_u16(resource + 0x1Au64)
+    if (flag2 & 0x01u16) == 0u16 {
+        fast_res_bugcheck_1c6_b29(base, 0x03u64, resource, 0u64)
+        return 0u8
+    }
+    let irql2 = Hal.read_cr8().to_u8()
+    let thread2 = Hal.gs_load_u64(KTHREAD_GS_OFFSET_B20)
+    if irql2 > max_irql {
+        fast_res_bugcheck_1c6_b29(base, 0x00u64, irql2.to_u64(), max_irql.to_u64())
+        return 0u8
+    }
+    if irql2 >= 2u8 && (Hal.gs_load_u32(0x3A3Cu64) & 0x10001u32) != 0u32 {
+        fast_res_bugcheck_1c6_b29(base, 0x05u64, 0u64, 0u64)
+        return 0u8
+    }
+    if (flag2 & 0x08u16) == 0u16 && (Hal.raw_load_u8(thread2 + 0xC0u64) & 0x02u8) != 0u8 {
+        fast_res_bugcheck_1c6_b29(base, 0x06u64, 0u64, 0u64)
+        return 0u8
+    }
+    if irql2 < 1u8
+        && (Hal.raw_load_u32(thread2 + 0x74u64) & 0x400u32) == 0u32
+        && Hal.raw_load_u32(thread2 + 0x1E4u64) == 0u32
+    {
+        fast_res_bugcheck_1c6_b29(base, 0x07u64, 0u64, 0u64)
+        return 0u8
+    }
+    if (Hal.raw_load_u64(owner + 0x10u64) & 0xFFFF_FFFF_FFFF_FFFEu64) != thread2 {
+        fast_res_bugcheck_1c6_b29(base, 0x09u64, owner, 0u64)
+        return 0u8
+    }
+    if (Hal.raw_load_u8(owner + 0x25u64) & 0x02u8) == 0u8 {
+        let bound_res = Hal.raw_load_u64(owner + 0x18u64)
+        if bound_res != 0u64 && bound_res != resource {
+            fast_res_bugcheck_1c6_b29(base, 0x02u64, owner, 0u64)
+            return 0u8
+        }
+    }
+
+    let ab = nb_fast_sub_140219a30(resource, 0u64)
+    let mode_arg = fast_res_mode_arg_b29(wait)
+    let acquired: u8 = 0u8
+    while true {
+        let cur = Hal.raw_load_u64(resource)
+        if (cur & 0x03u64) != 0u64 {
+            acquired = Hal.call_va5(
+                base + NT_RVA_B29_FAST_RES_ACQ_SLOW,
+                resource,
+                owner,
+                ab,
+                thread2,
+                mode_arg,
+            ).to_u8()
+            break
+        }
+        let next = fast_res_shared_next_b29(cur)
+        let prev = Hal.atomic_cmpxchg_u64(resource, cur, next)
+        if prev == cur {
+            if owner != resource + 0x40u64 {
+                Hal.raw_store_u64(owner + 0x18u64, resource)
+            }
+            Hal.raw_store_u32(owner + 0x20u64, 1u32)
+            Hal.raw_store_u64(owner + 0x10u64, thread2)
+            let _ = Hal.call_va3(base + NT_RVA_B29_FAST_RES_LINK_AB, owner, ab, 1u64)
+            Hal.cli()
+            let _ = Hal.call_va4(base + NT_RVA_B29_THREAD_LOCK_LIST_INS, thread2, resource, 0u64, owner)
+            let kprcb = Hal.gs_load_u64(KPRCB_GS_OFF_B22)
+            let pending_ptr = Hal.raw_load_u64(kprcb + 0x8EB8u64)
+            if pending_ptr != 0u64 {
+                let pold = Hal.raw_load_u32(pending_ptr)
+                while true {
+                    let pnew = pold & (PRCB_PENDING_BIT21_B29 ^ 0xFFFF_FFFFu32)
+                    let pprev = Hal.atomic_cmpxchg_u32(pending_ptr, pold, pnew)
+                    if pprev == pold {
+                        if (pold & PRCB_PENDING_BIT21_B29) != 0u32 {
+                            let _ = Hal.call_va1(base + NT_RVA_B29_PRCB_DEFERRED_WORK, kprcb)
+                        }
+                        break
+                    }
+                    pold = pprev
+                }
+            }
+            Hal.sti()
+            acquired = 1u8
+            break
+        }
+    }
+
+    if acquired == 0u8 || Hal.call_va1(base + NT_RVA_B29_EX_IS_FAST_HELD_EXCL, resource).to_u8() != 0u8 {
+        let _ = Hal.call_va2(base + NT_RVA_B29_EX_FREE_POOL_WITH_TAG, owner, 0u64)
+    }
+    acquired
+}

@@ -261,3 +261,63 @@ test "batch25 pte helpers" {
     assert mm_pte_next_pfn(0x8A0F_FFFF_FFFF_F063u64) == 0x8A00_0000_0000_0063u64
     assert mm_pte_apply_prot_bits(0x8000_0000_0000_0E00u64, 0x123u64) == 0x8000_0000_0012_3E21u64
 }
+
+test "batch26 accounting bucket and ref bias helpers" {
+    assert acct_bucket_index_b26(0u64, 0u64, 0u64) == 0u64
+    assert acct_bucket_index_b26(1u64, 3u64, 1u64) == 27u64
+    assert acct_bucket_index_b26(1u64, 7u64, 0u64) == 23u64
+    assert ref_bias_overflow_b26(-0x10000i64)
+    assert ref_bias_overflow_b26(-0x20000i64)
+    assert !ref_bias_overflow_b26(0i64)
+    assert !ref_bias_overflow_b26(-0x0FFFFi64)
+}
+
+test "batch27 cookie index, fast ref refill, and shared lock helpers" {
+    assert ob_type_cookie_index_b27(0x1234_5600u64, 0x07u8, 0xA0u8) == (0x56u64 ^ 0x07u64 ^ 0xA0u64)
+    assert fast_ref_can_refill_b27(0xFFFF_8000_0000_1230u64, 0xFFFF_8000_0000_1230u64)
+    assert !fast_ref_can_refill_b27(0xFFFF_8000_0000_1231u64, 0xFFFF_8000_0000_1230u64)
+    assert !fast_ref_can_refill_b27(0xFFFF_8000_0000_1240u64, 0xFFFF_8000_0000_1230u64)
+    assert shared_lock_next_b27(0u32) == 1u32
+    assert shared_lock_next_b27(0x8000_0005u32) == 6u32
+}
+
+test "batch28 bsearch_s mid index and numa node flags" {
+    assert bsearch_mid_idx_b28(2u64) == 0u64
+    assert bsearch_mid_idx_b28(3u64) == 1u64
+    assert bsearch_mid_idx_b28(4u64) == 1u64
+    assert bsearch_mid_idx_b28(5u64) == 2u64
+    assert !numa_is_multi_b28(0u32)
+    assert !numa_is_multi_b28(3u32)
+    assert numa_is_multi_b28(0x8000_0002u32)
+    assert numa_base_node_b28(0x8000_0002u32) == 2u32
+}
+
+test "batch29 fast resource shared acquire helpers" {
+    assert fast_res_max_irql_b29(0u8) == 2u8
+    assert fast_res_max_irql_b29(1u8) == 1u8
+    assert fast_res_mode_arg_b29(0u8) == 0x02u64
+    assert fast_res_mode_arg_b29(1u8) == 0x0Au64
+    assert fast_res_shared_next_b29(0u64) == 4u64
+    assert fast_res_shared_next_b29(8u64) == 12u64
+    assert fast_res_shared_next_b29(0x10u64) == 0x14u64
+}
+
+test "batch30 node detach flags helpers" {
+    assert !node_is_flagged_done_b30(0x03u32)
+    assert node_is_flagged_done_b30(0x04u32)
+    assert node_clear_bit4_b30(0x0Fu32) == 0x0Bu32
+    assert node_ret_status_b30(0x00u8) == 1u8
+    assert node_ret_status_b30(0x01u8) == 0u8
+    assert node_ret_status_b30(0x02u8) == 1u8
+}
+
+test "batch31 unicode substring upcase helpers" {
+    assert nls_ascii_upcase_b31(0x0061u16) == 0x0041u16
+    assert nls_ascii_upcase_b31(0x007Au16) == 0x005Au16
+    assert nls_ascii_upcase_b31(0x0041u16) == 0x0041u16
+    assert nls_ascii_upcase_b31(0x0030u16) == 0x0030u16
+    assert !nls_needs_trie_b31(0x007Au16)
+    assert !nls_needs_trie_b31(0x00BFu16)
+    assert nls_needs_trie_b31(0x00C0u16)
+    assert nls_needs_trie_b31(0x00E0u16)
+}

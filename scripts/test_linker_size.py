@@ -3700,6 +3700,118 @@ entry_alloca:
         self.assertIn("\tcallq\tflex_nm_a\n\tjmp\t__pn_lkf_0", out2)
         self.assertEqual(out2.count("\tcallq\t__pn_ol2_0"), 3)
 
+    def test_outline_gs_mid_ok_and_no_unwound_cc_pair(self) -> None:
+        # Pass 2 chains `__pn_gs_0; nb_fast_foo` (zero extra stack depth, 10 B helper)
+        # while stripping #APP/#NO_APP wrappers immediately around the folded gs read.
+        gs_blk = (
+            "\tmovl\t$0x188, %eax\n"
+            "\t#APP\n"
+            "\tmovq\t%gs:(%rax), %rax\n"
+            "\t#NO_APP\n"
+            "\tcallq\tnb_fast_foo\n"
+        )
+        asm = (
+            "f_gs:\n\t.seh_proc f_gs\n\t.seh_endprologue\n"
+            + (gs_blk + "\tnop\n") * 4
+            + "\tretq\n\t.seh_endproc\n"
+        )
+        out, _, _ = fpl._outline_seh_safe_asm(asm)
+        self.assertIn("__pn_gs_0:", out)
+        self.assertIn("__pn_ol2_0:", out)
+        self.assertIn("\tcallq\t__pn_gs_0\n\tjmp\tnb_fast_foo", out)
+        self.assertEqual(out.count("\tcallq\t__pn_ol2_0"), 4)
+        self.assertNotIn("#APP", out)
+        self.assertNotIn("#NO_APP", out)
+
+        # Ensure win64cc `nb_fast_*` call pairs are never wrapped in shadowless `__pn_cc_*` stubs.
+        cc_blk = "\tcallq\tnb_fast_le4\n\tcallq\tnb_fast_bar\n"
+        asm2 = (
+            "f_cc:\n\t.seh_proc f_cc\n\t.seh_endprologue\n"
+            + (cc_blk + "\tnop\n") * 5
+            + "\tretq\n\t.seh_endproc\n"
+        )
+        out2, _, _ = fpl._outline_seh_safe_asm(asm2)
+        self.assertNotIn("__pn_cc_", out2)
+        self.assertEqual(out2.count("\tcallq\tnb_fast_le4"), 5)
+
+    def test_v60_size_passes_sehnop_cr8_rip1_epix_ppmem_dfs(self) -> None:
+        # 1. Redundant SEH `.Ltmp + nop` stripped before non-epilogue insn, kept between `.Ltmp`s and before epilogue.
+        seh_asm = (
+            "f_s:\n\t.seh_proc f_s\n\t.seh_handler flex_c_specific_handler_tramp, @unwind, @except\n"
+            "\t.seh_endprologue\n"
+            ".Ltmp0:\n\tnop\n\tmovq\t(%rdi), %rax\n"
+            ".Ltmp1:\n\tnop\n.Ltmp2:\n"
+            ".Ltmp3:\n\tnop\n\taddq\t$40, %rsp\n\tretq\n\t.seh_endproc\n"
+        )
+        seh_out, n_sn = fpl._strip_seh_redundant_nops_asm(seh_asm)
+        self.assertEqual(n_sn, 1)
+        self.assertEqual(seh_out.count("\tnop\n"), 2)
+
+        # 2. Pass 0c `__pn_cr8_*`, Pass 2 `n==1 (%rip)`, and Pass 3 `__pn_epi_*` (Pass 3b epix disabled).
+        blk_cr8 = (
+            "\tmovl\t$2, %eax\n\t#APP\n\tmovq\t%rax, %cr8\n\t#NO_APP\n"
+            "\tcmpl\t$0, __nt_rva_0+16543072(%rip)\n"
+        )
+        blk_rip = "\ttestl\t$64, __nt_rva_0+16542456(%rip)\n"
+        blk_epi = (
+            "\tmovq\t%r14, (%rbx)\n\taddq\t$40, %rsp\n"
+            "\tpopq\t%rbx\n\tpopq\t%r12\n\tpopq\t%r13\n\tpopq\t%r14\n\tpopq\t%r15\n\tretq\n"
+        )
+        asm = (
+            "f_v60:\n\t.seh_proc f_v60\n\t.seh_endprologue\n"
+            + (blk_cr8 + "\tnop\n") * 3
+            + (blk_rip + "\tnop\n") * 6
+            + (blk_epi + "\tnop\n") * 17
+            + "\t.seh_endproc\n"
+        )
+        clang_p = shutil.which("clang")
+        out, _, _ = fpl._outline_seh_safe_asm(
+            asm,
+            clang_exe=pathlib.Path(clang_p) if clang_p else None,
+        )
+        self.assertIn("__pn_cr8_0:", out)
+        self.assertEqual(out.count("\tcallq\t__pn_cr8_0"), 3)
+        self.assertIn("__pn_ol_0:", out)
+        self.assertEqual(out.count("\tcallq\t__pn_ol_0"), 6)
+        self.assertIn("__pn_epi_0:", out)
+        self.assertIn(".Lpn_epi_xd_0:", out)
+        self.assertNotIn("__pn_epix_0:", out)
+        self.assertEqual(out.count("\tjmp\t__pn_epi_0"), 17)
+
+        # 3. `movq $-128..127, mem` -> `pushq $imm8; popq mem` (skips %rsp, %rip, and SEH).
+        pp_asm = (
+            "f_pp:\n\t.seh_proc f_pp\n\t.seh_endprologue\n"
+            "\tmovq\t$0, 24(%rdx)\n"
+            "\tmovq\t$-1, 40(%rbp)\n"
+            "\tmovq\t$5, 16(%rsp)\n"
+            "\tmovq\t$5, __nt_rva_0+8(%rip)\n"
+            "\tretq\n\t.seh_endproc\n"
+        )
+        pp_out, pp_hits, pp_saved = fpl._peephole_push_pop_imm8_asm(pp_asm)
+        self.assertEqual(pp_hits, 2)
+        self.assertEqual(pp_saved, 6)
+        self.assertIn("\tpushq\t$0\n\tpopq\t24(%rdx)", pp_out)
+        self.assertIn("\tpushq\t$-1\n\tpopq\t40(%rbp)", pp_out)
+        self.assertIn("\tmovq\t$5, 16(%rsp)", pp_out)
+        self.assertIn("\tmovq\t$5, __nt_rva_0+8(%rip)", pp_out)
+
+        # 4. Parent-centered DFS ordering keeps suffix children adjacent to `__pn_sf_*`.
+        hlps = [
+            ("__pn_ol_a", ("movq\t%rax, %rcx", "movq\t%rdx, %r8", "movq\t%rsi, %rdi", "retq")),
+            ("__pn_ol_b", ("movq\t%rbx, %rcx", "movq\t%rdx, %r8", "movq\t%rsi, %rdi", "retq")),
+            ("__pn_ol_c", ("movq\t%rbp, %rcx", "movq\t%rdx, %r8", "movq\t%rsi, %rdi", "retq")),
+        ]
+        sf_lines, n_ff, n_pf = fpl._suffix_fold_helpers(hlps, min_jmp_save=1)
+        self.assertEqual(n_ff, 0)
+        self.assertEqual(n_pf, 2)
+        sf_txt = "\n".join(sf_lines)
+        self.assertIn("__pn_sf_0:", sf_txt)
+        # In parent-centered DFS, `__pn_ol_a` sits between its two children `__pn_ol_b` and `__pn_ol_c`.
+        i_a = sf_lines.index("__pn_ol_a:")
+        i_b = sf_lines.index("__pn_ol_b:")
+        i_c = sf_lines.index("__pn_ol_c:")
+        self.assertTrue((i_b < i_a < i_c) or (i_c < i_a < i_b))
+
     def test_nb_fast_alwaysinline_attr_placement_and_internal_win64_sysv(self) -> None:
         ir = (
             f'target triple = "{fpl.TARGET_TRIPLE}"\n'
@@ -3804,6 +3916,144 @@ entry_alloca:
         self.assertIn("__pn_gs_0:", out)
         self.assertEqual(out.count("\tcallq\t__pn_gs_0"), 4)
         self.assertIn("movl\t$392, %eax\n\tmovq\t%gs:(%rax), %rax\n\tretq", out)
+
+    def test_v61_arg0_lkf_sp0_bthnk_elision(self) -> None:
+        # 1. `_scrub_sp0_caller_sp_ir` + `_scrub_zero_p0_calls_ir`
+        sp0_ir = (
+            'define weak hidden x86_64_sysvcc i64 @flex_wr_sp0(ptr %arg_0, i64 %arg_1) {\n'
+            'entry:\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %r = tail call x86_64_sysvcc i64 @flex_sysv_call_x64_sp0(i64 1, i64 %arg_1, i64 0, i64 0, i64 0, i64 %sp)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_caller_sp0(ptr %arg_0, i64 %arg_1) {\n'
+            'entry:\n'
+            '  %r = call x86_64_sysvcc i64 @flex_wr_sp0(ptr %arg_0, i64 %arg_1)\n'
+            '  ret i64 %r\n'
+            '}\n'
+        )
+        t1, n_c, n_ld = fpl._scrub_sp0_caller_sp_ir(sp0_ir)
+        self.assertEqual((n_c, n_ld), (1, 1))
+        self.assertIn("i64 undef)", t1)
+        t2, _, n_zp = fpl._scrub_zero_p0_calls_ir(t1)
+        self.assertEqual(n_zp, 1)
+        self.assertIn("@flex_wr_sp0(ptr undef,", t2)
+
+        # 2. `_elide_lkf_enter_reload_ir`
+        ent_ir = (
+            'define dso_local x86_64_sysvcc i64 @flex_ent(ptr %arg_0) {\n'
+            'entry:\n'
+            '  %__lkf_1 = alloca [96 x i8], align 16\n'
+            '  %__lkf_r_1 = call { i64, ptr } asm sideeffect "call flex_lkf_enter", "={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr nonnull %arg_0, ptr nonnull %__lkf_1, i64 64)\n'
+            '  %__lkf_orig_1 = extractvalue { i64, ptr } %__lkf_r_1, 0\n'
+            '  %r_4 = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %__lkf_orig_1, ptr %arg_0, align 8, !tbaa !1\n'
+            '  ret i64 %r_4\n'
+            '}\n'
+        )
+        ent_out, n_er = fpl._elide_lkf_enter_reload_ir(ent_ir)
+        self.assertEqual(n_er, 1)
+        self.assertIn("extractvalue { i64, ptr } %__lkf_r_1, 1", ent_out)
+        self.assertIn("%r_4 = ptrtoint ptr %__lkf_sp_1 to i64", ent_out)
+        self.assertNotIn("load i64, ptr %arg_0", ent_out)
+
+        # 3. `_elide_unobserved_lkf_orig_ir` (GFP backward liveness: drops .bthnk-only & dead-after-call,
+        #    keeps caller-read targets, keeps entry load when used by flex_sarg_ld64 while dropping exit store!)
+        uorig_ir = (
+            'define dso_local x86_64_sysvcc i64 @flex_bthnk_only(ptr %arg_0) {\n'
+            'entry:\n'
+            '  %__lkf_1 = alloca [80 x i8], align 16\n'
+            '  %__lkf_orig_1 = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %__lkf_base_1 = ptrtoint ptr %__lkf_1 to i64\n'
+            '  %__lkf_nsp_1 = add i64 %__lkf_base_1, 56\n'
+            '  store i64 %__lkf_nsp_1, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %__lkf_orig_1, ptr %arg_0, align 8, !tbaa !1\n'
+            '  ret i64 7\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_called(ptr %arg_0) {\n'
+            'entry:\n'
+            '  %__lkf_2 = alloca [80 x i8], align 16\n'
+            '  %__lkf_orig_2 = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %__lkf_base_2 = ptrtoint ptr %__lkf_2 to i64\n'
+            '  %__lkf_nsp_2 = add i64 %__lkf_base_2, 56\n'
+            '  store i64 %__lkf_nsp_2, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %__lkf_orig_2, ptr %arg_0, align 8, !tbaa !1\n'
+            '  ret i64 8\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_kept(ptr %arg_0) {\n'
+            'entry:\n'
+            '  %__lkf_3 = alloca [80 x i8], align 16\n'
+            '  %__lkf_orig_3 = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %__lkf_base_3 = ptrtoint ptr %__lkf_3 to i64\n'
+            '  %__lkf_nsp_3 = add i64 %__lkf_base_3, 56\n'
+            '  store i64 %__lkf_nsp_3, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %__lkf_orig_3, ptr %arg_0, align 8, !tbaa !1\n'
+            '  ret i64 9\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_sarg_dead_st(ptr %arg_0) {\n'
+            'entry:\n'
+            '  %__lkf_4 = alloca [80 x i8], align 16\n'
+            '  %__lkf_orig_4 = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %a = call x86_64_sysvcc i64 @flex_sarg_ld64(i64 %__lkf_orig_4, i64 40)\n'
+            '  %__lkf_base_4 = ptrtoint ptr %__lkf_4 to i64\n'
+            '  %__lkf_nsp_4 = add i64 %__lkf_base_4, 56\n'
+            '  store i64 %__lkf_nsp_4, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %__lkf_orig_4, ptr %arg_0, align 8, !tbaa !1\n'
+            '  ret i64 %a\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_user(ptr %arg_0) {\n'
+            'entry:\n'
+            '  %r1 = call x86_64_sysvcc i64 @flex_called(ptr %arg_0)\n'
+            '  ret i64 %r1\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_reader(ptr %arg_0) {\n'
+            'entry:\n'
+            '  %r2 = call x86_64_sysvcc i64 @flex_kept(ptr %arg_0)\n'
+            '  %after = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %t = add i64 %r2, %after\n'
+            '  ret i64 %t\n'
+            '}\n'
+        )
+        uo_out, n_uf, n_uo = fpl._elide_unobserved_lkf_orig_ir(uorig_ir)
+        self.assertEqual((n_uf, n_uo), (3, 5))
+        self.assertNotIn("%__lkf_orig_1", uo_out)
+        self.assertNotIn("%__lkf_orig_2", uo_out)
+        self.assertIn("%__lkf_orig_3", uo_out)
+        self.assertIn("store i64 %__lkf_orig_3, ptr %arg_0", uo_out)
+        self.assertIn("%__lkf_orig_4 = load i64, ptr %arg_0", uo_out)
+        self.assertNotIn("store i64 %__lkf_orig_4, ptr %arg_0", uo_out)
+        self.assertIn("nb_fast_bsearch_s", fpl._NB_FAST_ARGC_GT4)
+
+        # 4. Upgraded `_eliminate_dead_lkf_sp_pairs` (overwrite chain + gep+16 + dedup + red-load + fear_trap + renamed lkf_ir)
+        ow_ir = (
+            'define dso_local x86_64_sysvcc i64 @flex_ow(ptr %arg_0, i64 %n1, i64 %n2) {\n'
+            'entry:\n'
+            '  %orig = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %n1, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %gep16 = getelementptr inbounds i8, ptr %arg_0, i64 16\n'
+            '  store i64 1, ptr %gep16, align 8, !tbaa !1\n'
+            '  call x86_64_sysvcc void @flex_nm_leaf(ptr undef)\n'
+            '  store i64 %n2, ptr %arg_0, align 8, !tbaa !1\n'
+            '  store i64 %n2, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %dup = load i64, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %c = call x86_64_sysvcc i64 @flex_called(ptr %arg_0)\n'
+            '  store i64 %orig, ptr %arg_0, align 8, !tbaa !1\n'
+            '  %sum = add i64 %dup, %c\n'
+            '  store i64 %n1, ptr %arg_0, align 8, !tbaa !1\n'
+            '  call x86_64_sysvcc void @"blood$fear_out_fear_out.fear_trap$48e6edcae8b12072c8fe4af572930461"()\n'
+            '  ret i64 %sum\n'
+            '}\n'
+        )
+        lkf_any = fpl._find_lkf_preserves_arg0_any(uorig_ir)
+        self.assertIn("flex_called", lkf_any)
+        ow_out, n_ow = fpl._eliminate_dead_lkf_sp_pairs(ow_ir, lkf_any, allow_empty=True)
+        self.assertEqual(n_ow, 6)
+        self.assertNotIn("store i64 %n1, ptr %arg_0", ow_out)
+        self.assertNotIn("store i64 %n2, ptr %arg_0", ow_out)
+        self.assertNotIn("store i64 %orig, ptr %arg_0", ow_out)
+        self.assertNotIn("%dup = load", ow_out)
+        self.assertIn("add i64 %n2, %c", ow_out)
+        self.assertIn("store i64 1, ptr %gep16", ow_out)
 
 
 if __name__ == "__main__":

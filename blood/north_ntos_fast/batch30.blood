@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-30: `v61` `0x7f(8)` stack-frame reduction
+// (see analysis/specs/NT-MM-VS-FAST-0001.md; zero DVRT constants):
+//   - sub_14069a730 (0x69a730 — single chunk 180 B, zero globals/sync)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B30_NODE_DETACH: u64 = 0x0044_10D0u64
+pub const NT_RVA_B30_NODE_CLEANUP: u64 = 0x003A_4C50u64
+pub const NT_RVA_B30_CHILD_UNLINK: u64 = 0x002C_5810u64
+pub const NT_RVA_B30_EX_FREE_POOL_WITH_TAG: u64 = 0x00B8_0870u64
+
+@overflow(wrap)
+pub fn node_is_flagged_done_b30(flags: u32) -> bool {
+    (flags & 0x04u32) != 0u32
+}
+
+@overflow(wrap)
+pub fn node_clear_bit4_b30(flags: u32) -> u32 {
+    flags & 0xFFFF_FFFBu32
+}
+
+@overflow(wrap)
+pub fn node_ret_status_b30(flags_lo: u8) -> u8 {
+    if (flags_lo & 0x01u8) == 0u8 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_sub_14069a730")
+@overflow(wrap)
+pub fn nb_fast_sub_14069a730(parent_ctx: u64, node: u64) -> u8 needs { Hal } {
+    let base = Hal.image_base()
+    let _ = Hal.call_va4(base + NT_RVA_B30_NODE_DETACH, parent_ctx, node, 0u64, 1u64)
+    let flags = Hal.raw_load_u32(node + 0x38u64)
+    if node_is_flagged_done_b30(flags) {
+        if (flags & 0x01u32) == 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B30_NODE_CLEANUP, node, 0u64)
+        } else {
+            Hal.raw_store_u32(node + 0x38u64, node_clear_bit4_b30(flags))
+            let _ = Hal.call_va2(base + NT_RVA_B30_NODE_CLEANUP, node, 1u64)
+        }
+        return 1u8
+    }
+    let head = node + 0x60u64
+    while true {
+        let link = Hal.raw_load_u64(head)
+        if link == head {
+            break
+        }
+        let entry = link - 0x10u64
+        let _ = Hal.call_va3(base + NT_RVA_B30_CHILD_UNLINK, node, entry, 0u64)
+        let eflags = Hal.raw_load_u32(entry + 0x20u64)
+        if (eflags & 0x04u32) != 0u32 {
+            let cnt = Hal.raw_load_u32(node + 0x40u64)
+            Hal.raw_store_u32(node + 0x40u64, cnt - 1u32)
+            Hal.raw_store_u32(entry + 0x20u64, node_clear_bit4_b30(eflags))
+            eflags = Hal.raw_load_u32(entry + 0x20u64)
+        }
+        if (eflags & 0x01u32) == 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B30_EX_FREE_POOL_WITH_TAG, entry, 0u64)
+        }
+    }
+    node_ret_status_b30(Hal.raw_load_u8(node + 0x38u64))
+}

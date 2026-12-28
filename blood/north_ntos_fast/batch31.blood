@@ -1,0 +1,98 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-31: `v62` `smp=2` `0x7f(8)` fault-site fix
+// (see analysis/specs/NT-RTL-SM-FAST-0001.md; zero DVRT constants):
+//   - RtlFindUnicodeSubstring (0x957b00 — exact bc[4] on v62 smp=2 b02 & b04, 381 B)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B31_SILO_GLOBALS: u64 = 0x002C_0D70u64
+pub const NT_RVA_B31_MEMCMP: u64 = 0x006C_3910u64
+
+@overflow(wrap)
+pub fn nls_ascii_upcase_b31(c: u16) -> u16 {
+    if c >= 0x0061u16 && c <= 0x007Au16 {
+        c - 0x0020u16
+    } else {
+        c
+    }
+}
+
+@overflow(wrap)
+pub fn nls_needs_trie_b31(c: u16) -> bool {
+    c >= 0x00C0u16
+}
+
+@overflow(wrap)
+fn nls_upcase_u16_b31(c: u16, upcase_tbl: u64) -> u16 needs { Hal } {
+    if c >= 0x0061u16 && c <= 0x007Au16 {
+        return c - 0x0020u16
+    }
+    if upcase_tbl != 0u64 && nls_needs_trie_b31(c) {
+        let cu = c.to_u64()
+        let t1 = Hal.raw_load_u16(upcase_tbl + ((cu >> 8u64) << 1u64)).to_u64()
+        let t2 = Hal.raw_load_u16(upcase_tbl + ((t1 + ((cu >> 4u64) & 0xFu64)) << 1u64)).to_u64()
+        let delta = Hal.raw_load_u16(upcase_tbl + ((t2 + (cu & 0xFu64)) << 1u64))
+        return c + delta
+    }
+    c
+}
+
+@export("nb_fast_RtlFindUnicodeSubstring")
+@overflow(wrap)
+pub fn nb_fast_RtlFindUnicodeSubstring(string: u64, substring: u64, case_insensitive: u8) -> u64 needs { Hal } {
+    let base = Hal.image_base()
+    let silo_globals = Hal.call_va0(base + NT_RVA_B31_SILO_GLOBALS)
+    let upcase_tbl = Hal.raw_load_u64(silo_globals + 0x4B0u64)
+    let sub_len = Hal.raw_load_u16(substring).to_u64()
+    let str_len = Hal.raw_load_u16(string).to_u64()
+    if str_len < sub_len {
+        return 0u64
+    }
+    let cur = Hal.raw_load_u64(string + 8u64)
+    let sub_buf = Hal.raw_load_u64(substring + 8u64)
+    if sub_len == 0u64 {
+        return cur
+    }
+    let last = cur + (str_len - sub_len)
+    if case_insensitive == 0u8 {
+        while cur <= last {
+            let cmp = Hal.call_va3(base + NT_RVA_B31_MEMCMP, cur, sub_buf, sub_len) & 0xFFFF_FFFFu64
+            if cmp == 0u64 {
+                return cur
+            }
+            if last - cur < 2u64 {
+                break
+            }
+            cur = cur + 2u64
+        }
+        return 0u64
+    }
+    let sub_end = sub_buf + sub_len
+    while cur <= last {
+        let p = sub_buf
+        let q = cur
+        let matched = true
+        while p < sub_end {
+            let c1 = Hal.raw_load_u16(q)
+            let c2 = Hal.raw_load_u16(p)
+            if c1 != c2 {
+                let u1 = nls_upcase_u16_b31(c1, upcase_tbl)
+                let u2 = nls_upcase_u16_b31(c2, upcase_tbl)
+                if u1 != u2 {
+                    matched = false
+                    break
+                }
+            }
+            p = p + 2u64
+            q = q + 2u64
+        }
+        if matched {
+            return cur
+        }
+        if last - cur < 2u64 {
+            break
+        }
+        cur = cur + 2u64
+    }
+    0u64
+}

@@ -445,6 +445,19 @@ pub fn main() {
     let _ = nb_fast_sub_14024c9a0(0u64)
     let _ = nb_fast_sub_14024ebe0(0u64, 0u64, 0u32)
     let _ = nb_fast_sub_14031fff0(0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_1404ef020()
+    let _ = nb_fast_sub_140a712cc(0u64, 0u64)
+    let _ = nb_fast_sub_1409fa0e0(0u64)
+    nb_fast_sub_140222740(0u64, 0u64)
+    nb_fast_sub_1402408f0(0u64, 0u32, 0u64)
+    let _ = nb_fast_sub_140293910(0u64)
+    nb_fast_sub_14027aaa0(0u64, 0u32)
+    let _ = nb_fast_sub_1404370b4(0u64)
+    let _ = nb_fast_bsearch_s(0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_1402d1e40(0u64, 0u64, 0u32, 0u32)
+    let _ = nb_fast_ExAcquireResourceSharedLite(0u64, 0u8)
+    let _ = nb_fast_sub_14069a730(0u64, 0u64)
+    let _ = nb_fast_RtlFindUnicodeSubstring(0u64, 0u64, 0u8)
     }
     }
 }

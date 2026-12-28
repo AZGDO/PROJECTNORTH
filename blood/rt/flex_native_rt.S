@@ -904,6 +904,97 @@ flex_native_call_x64_sp18_mem:
  * (-112 B vs `sp28`, forwarding `[sp+0x28..0x90]` = 14 stack args, 2 slots past CI.dll's
  * `[sp+0x80]`), and only sorted `g_flex_sp28_rvas` to full 28-arg `sp28`/`sp_mem28`.
  */
+/* Shared ULEB128 delta+anchor lookup for sorted `g_flex_sp28_*` table.
+ * Entry: %eax = RVA. Returns %eax = 1 if present, 0 if absent.
+ * Clobbers ONLY %rax, %r10, %r11 (preserves %rcx,%rdx,%r8,%r9,%rdi,%rsi,%rbx,%rbp,%r12..%r15).
+ */
+.global flex_sp28_contains
+.def flex_sp28_contains; .scl 2; .type 32; .endef
+flex_sp28_contains:
+    pushq   %rbx
+    pushq   %rsi
+    pushq   %rdi
+    pushq   %rcx
+    pushq   %rdx
+    movl    g_flex_sp28_anchor_count(%rip), %ebx
+    testl   %ebx, %ebx
+    je      .Lsp28_miss
+    leaq    g_flex_sp28_anchor_rvas(%rip), %r10
+    cmpl    (%r10), %eax
+    jb      .Lsp28_miss
+    /* Upper-bound binary search: find largest lo in [0, count-1] with anchor[lo] <= eax. */
+    xorl    %r11d, %r11d
+    decl    %ebx
+.Lsp28_bs:
+    cmpl    %ebx, %r11d
+    jae     .Lsp28_bs_done
+    leal    1(%r11, %rbx), %esi
+    shrl    $1, %esi
+    cmpl    (%r10, %rsi, 4), %eax
+    jb      .Lsp28_hi
+    je      .Lsp28_hit
+    movl    %esi, %r11d
+    jmp     .Lsp28_bs
+.Lsp28_hi:
+    leal    -1(%rsi), %ebx
+    jmp     .Lsp28_bs
+.Lsp28_bs_done:
+    movl    (%r10, %r11, 4), %edi       /* cur RVA = anchor[lo] */
+    cmpl    %edi, %eax
+    je      .Lsp28_hit
+    /* Scan up to (stride-1) ULEB128 deltas starting at g_flex_sp28_deltas + anchor_offs[lo]. */
+    leaq    g_flex_sp28_anchor_offs(%rip), %r10
+    movzwl  (%r10, %r11, 2), %esi
+    movl    %r11d, %ecx
+    shll    $6, %ecx
+    movl    g_flex_sp28_count(%rip), %ebx
+    subl    %ecx, %ebx
+    cmpl    $64, %ebx
+    jbe     1f
+    movl    $64, %ebx
+1:
+    decl    %ebx                        /* deltas count in this block */
+    jle     .Lsp28_miss
+    leaq    g_flex_sp28_deltas(%rip), %r10
+    addq    %rsi, %r10
+.Lsp28_dec:
+    xorl    %esi, %esi                  /* delta */
+    xorl    %ecx, %ecx                  /* shift */
+.Lsp28_uleb:
+    movzbl  (%r10), %r11d
+    incq    %r10
+    movl    %r11d, %edx
+    andl    $0x7f, %edx
+    shll    %cl, %edx
+    orl     %edx, %esi
+    testb   $0x80, %r11b
+    je      .Lsp28_uleb_done
+    addl    $7, %ecx
+    jmp     .Lsp28_uleb
+.Lsp28_uleb_done:
+    addl    %esi, %edi
+    cmpl    %edi, %eax
+    je      .Lsp28_hit
+    jb      .Lsp28_miss
+    decl    %ebx
+    jne     .Lsp28_dec
+.Lsp28_miss:
+    xorl    %eax, %eax
+    popq    %rdx
+    popq    %rcx
+    popq    %rdi
+    popq    %rsi
+    popq    %rbx
+    ret
+.Lsp28_hit:
+    movl    $1, %eax
+    popq    %rdx
+    popq    %rcx
+    popq    %rdi
+    popq    %rsi
+    popq    %rbx
+    ret
+
 .global flex_native_call_x64_sp
 .def flex_native_call_x64_sp; .scl 2; .type 32; .endef
 flex_native_call_x64_sp:
@@ -913,31 +1004,9 @@ flex_native_call_x64_sp:
     subq    g_flex_image_base(%rip), %rax
     cmpq    $0x1450000, %rax
     jae     flex_native_call_x64_sp18
-    pushq   %rbx
-    pushq   %rsi
-    leaq    g_flex_sp28_rvas(%rip), %r10
-    xorl    %r11d, %r11d
-    movl    g_flex_sp28_count(%rip), %ebx
-1:
-    cmpl    %ebx, %r11d
-    jae     2f
-    leal    (%r11, %rbx), %esi
-    shrl    $1, %esi
-    cmpl    (%r10, %rsi, 4), %eax
-    je      3f
-    jb      4f
-    leal    1(%rsi), %r11d
-    jmp     1b
-4:
-    movl    %esi, %ebx
-    jmp     1b
-3:
-    popq    %rsi
-    popq    %rbx
-    jmp     flex_native_call_x64_sp28
-2:
-    popq    %rsi
-    popq    %rbx
+    callq   flex_sp28_contains
+    testl   %eax, %eax
+    jne     flex_native_call_x64_sp28
     jmp     flex_native_call_x64_sp8
 9:
     xorl    %eax, %eax
@@ -952,31 +1021,9 @@ flex_native_call_x64_sp_mem:
     subq    g_flex_image_base(%rip), %rax
     cmpq    $0x1450000, %rax
     jae     flex_native_call_x64_sp18_mem
-    pushq   %rbx
-    pushq   %rsi
-    leaq    g_flex_sp28_rvas(%rip), %r10
-    xorl    %r11d, %r11d
-    movl    g_flex_sp28_count(%rip), %ebx
-1:
-    cmpl    %ebx, %r11d
-    jae     2f
-    leal    (%r11, %rbx), %esi
-    shrl    $1, %esi
-    cmpl    (%r10, %rsi, 4), %eax
-    je      3f
-    jb      4f
-    leal    1(%rsi), %r11d
-    jmp     1b
-4:
-    movl    %esi, %ebx
-    jmp     1b
-3:
-    popq    %rsi
-    popq    %rbx
-    jmp     flex_native_call_x64_sp_mem28
-2:
-    popq    %rsi
-    popq    %rbx
+    callq   flex_sp28_contains
+    testl   %eax, %eax
+    jne     flex_native_call_x64_sp_mem28
     jmp     flex_native_call_x64_sp8_mem
 9:
     xorl    %eax, %eax
@@ -1321,31 +1368,9 @@ flex_sysv_call_x64_sp:
     subq    g_flex_image_base(%rip), %rax
     cmpq    $0x1450000, %rax
     jae     flex_sysv_call_x64_sp18
-    pushq   %rbx
-    pushq   %rsi
-    leaq    g_flex_sp28_rvas(%rip), %r10
-    xorl    %r11d, %r11d
-    movl    g_flex_sp28_count(%rip), %ebx
-1:
-    cmpl    %ebx, %r11d
-    jae     2f
-    leal    (%r11, %rbx), %esi
-    shrl    $1, %esi
-    cmpl    (%r10, %rsi, 4), %eax
-    je      3f
-    jb      4f
-    leal    1(%rsi), %r11d
-    jmp     1b
-4:
-    movl    %esi, %ebx
-    jmp     1b
-3:
-    popq    %rsi
-    popq    %rbx
-    jmp     flex_sysv_call_x64_sp28
-2:
-    popq    %rsi
-    popq    %rbx
+    callq   flex_sp28_contains
+    testl   %eax, %eax
+    jne     flex_sysv_call_x64_sp28
     jmp     flex_sysv_call_x64_sp8
 9:
     xorl    %eax, %eax
@@ -1360,31 +1385,9 @@ flex_sysv_call_x64_sp_mem:
     subq    g_flex_image_base(%rip), %rax
     cmpq    $0x1450000, %rax
     jae     flex_sysv_call_x64_sp18_mem
-    pushq   %rbx
-    pushq   %rsi
-    leaq    g_flex_sp28_rvas(%rip), %r10
-    xorl    %r11d, %r11d
-    movl    g_flex_sp28_count(%rip), %ebx
-1:
-    cmpl    %ebx, %r11d
-    jae     2f
-    leal    (%r11, %rbx), %esi
-    shrl    $1, %esi
-    cmpl    (%r10, %rsi, 4), %eax
-    je      3f
-    jb      4f
-    leal    1(%rsi), %r11d
-    jmp     1b
-4:
-    movl    %esi, %ebx
-    jmp     1b
-3:
-    popq    %rsi
-    popq    %rbx
-    jmp     flex_sysv_call_x64_sp_mem28
-2:
-    popq    %rsi
-    popq    %rbx
+    callq   flex_sp28_contains
+    testl   %eax, %eax
+    jne     flex_sysv_call_x64_sp_mem28
     jmp     flex_sysv_call_x64_sp8_mem
 9:
     xorl    %eax, %eax
