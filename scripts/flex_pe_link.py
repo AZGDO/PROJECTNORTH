@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v85_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v86_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -698,7 +698,7 @@ _FEAR_INLINE_DECL_RE = re.compile(
     re.MULTILINE,
 )
 _FEAR_INLINE_DEF_RE = re.compile(
-    r"^define\s+(hidden|available_externally)\s+fastcc\s+(?:noundef\s+)?(i1|i8|i64|void)\s+"
+    r"^define\s+(hidden|internal|available_externally)\s+fastcc\s+(?:noundef\s+)?(i1|i8|i64|void)\s+"
     r"@(blood\$fear_out_fear_out\.(" + _FEAR_INLINE_NAMES + r")\$[0-9a-f]+)"
     r"\([^\n]*\{\n.*?\n\}",
     re.MULTILINE | re.DOTALL,
@@ -1851,7 +1851,7 @@ def _inline_native_hal_ops(
 
     def _sub_fear_def(m: re.Match[str]) -> str:
         orig_lnk, ret_ty, sym, kind = m.group(1), m.group(2), m.group(3), m.group(4)
-        out_lnk = "linkonce_odr" if orig_lnk == "hidden" else "available_externally"
+        out_lnk = "linkonce_odr" if orig_lnk == "hidden" else ("internal" if orig_lnk == "internal" else "available_externally")
         return _apply_fear_body(kind, ret_ty, sym, m.group(0), out_lnk)
 
     out = _NATIVE_INLINE_DECL_RE.sub(_sub, text)
@@ -2512,9 +2512,10 @@ def parse_rva_set(path: pathlib.Path | None) -> set[int]:
     return rvas
 
 
-# Native RVAs whose exact instruction addresses are matched by kernel fault handlers
-# (e.g., `MmAccessFault` checks `ExpInterlockedPopEntrySListFault` RIPs inside `0x6b7290..0x6b72c4`).
-MUST_STAY_NATIVE_RVAS = frozenset({0x6B7290})
+# Native RVAs whose exact instruction addresses or raw hardware entry frames cannot be wrapped:
+# - `0x6B7290`: `MmAccessFault` matches `ExpInterlockedPopEntrySListFault` RIPs inside `0x6b7290..0x6b72c4`.
+# - `0x6AF7C0`: `KxStartSystemThread` reads raw `KSTART_FRAME` at `[rsp/rsp+8/rsp+16]` before calling `__guard_dispatch_icall`.
+MUST_STAY_NATIVE_RVAS = frozenset({0x6B7290, 0x6AF7C0})
 
 
 def select_manifest_entries(
