@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v77_lkf_dead_shadow_lockbt_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v78_ea_gated_lkf_dead_shadow_lockbt_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v39_seh1"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v23_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v24_ea_strip_nbfai_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -6210,7 +6210,12 @@ def _redirect_internal_nb_fast_ir(
             lines.append("  ret i64 %rx")
         used_decls[nsym] = (rty, atys)
         n_rw += 1
-        return hdr + "\n".join(lines) + "\n" + end_b
+        out_hdr = hdr
+        if out_hdr.startswith("define weak hidden "):
+            out_hdr = "define hidden " + out_hdr[len("define weak hidden "):]
+        if len(atys) <= 2 and "alwaysinline" not in out_hdr:
+            out_hdr = re.sub(r"(\s*\{\s*\n)$", r" alwaysinline\1", out_hdr, count=1)
+        return out_hdr + "\n".join(lines) + "\n" + end_b
 
     out = _NB_FAST_FEAR_DEF_RE.sub(_repl, text)
     if not used_decls:
@@ -7703,7 +7708,78 @@ _SEH_PHI_LBL_RE = re.compile(r'(,\s*%("[^"]+"|[\w.$-]+))(\s*\])')
 _SEH_ATTR_DEF_RE = re.compile(r'^attributes #(\d+) = \{([^}]*)\}', re.MULTILINE)
 
 
-def _protect_seh_mem_ops_ir(text: str) -> tuple[str, int]:
+_SEH_FN_RE = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
+_SEH_FN_NAME_RE = re.compile(r'@("[^"]+"|[\w.$]+)\(')
+_SEH_BR_LBL_RE = re.compile(r'\blabel\s+%("[^"]+"|[\w.$-]+)')
+
+
+def _is_eh_asynch_safe_fn(body: str) -> bool:
+    """Return True iff every `fear_seh_enter..leave` span in `body` is balanced,
+    contains no atomic/cmpxchg/xadd/lock ops, and has no branches crossing span boundaries.
+    """
+    if "fear_seh_enter$" not in body:
+        return False
+    lines = body.splitlines()
+    in_s = False
+    s_beg = -1
+    spans: list[tuple[int, int]] = []
+    for i, ln in enumerate(lines):
+        if "fear_seh_enter$" in ln:
+            if in_s:
+                return False
+            in_s = True
+            s_beg = i
+        elif "fear_seh_leave$" in ln:
+            if not in_s:
+                return False
+            spans.append((s_beg, i))
+            in_s = False
+            s_beg = -1
+        elif in_s:
+            if (
+                "atomicrmw " in ln
+                or "cmpxchg " in ln
+                or "fear_xadd" in ln
+                or "fear_xchg" in ln
+                or "fear_cmpxchg" in ln
+                or "fear_lock_" in ln
+            ):
+                return False
+    if in_s or not spans:
+        return False
+    for bi, li in spans:
+        inner_lines = lines[bi + 1 : li]
+        inner_lbls: set[str] = set()
+        for ln in inner_lines:
+            lm = _SEH_LABEL_RE.match(ln)
+            if lm is not None:
+                inner_lbls.add(lm.group(1).strip('"'))
+        inner_txt = "\n".join(inner_lines)
+        if inner_lbls:
+            outer_txt = "\n".join(lines[:bi] + lines[li + 1 :])
+            for tg in _SEH_BR_LBL_RE.findall(outer_txt):
+                if tg.strip('"') in inner_lbls:
+                    return False
+        for tg in _SEH_BR_LBL_RE.findall(inner_txt):
+            if tg.strip('"') not in inner_lbls:
+                return False
+    return True
+
+
+def _find_eh_asynch_safe_fns(text: str) -> frozenset[str]:
+    if "fear_seh_enter$" not in text:
+        return frozenset()
+    safe: set[str] = set()
+    for m in _SEH_FN_RE.finditer(text):
+        hdr, body = m.group(1), m.group(2)
+        if _is_eh_asynch_safe_fn(body):
+            nm = _SEH_FN_NAME_RE.search(hdr)
+            if nm is not None:
+                safe.add(nm.group(1).strip('"'))
+    return frozenset(safe)
+
+
+def _protect_seh_mem_ops_ir(text: str, *, skip_fns: frozenset[str] = frozenset()) -> tuple[str, int]:
     """Pre-inline rewrite: replace `fear_load_u*`/`fear_store_u*` inside `fear_seh_enter..leave`
     with direct calls to external 2-insn Win64 leaf helpers `@flex_seh_ld*`/`@flex_seh_st*`.
     """
@@ -7718,6 +7794,10 @@ def _protect_seh_mem_ops_ir(text: str) -> tuple[str, int]:
         body = m.group(2)
         if "fear_seh_enter$" not in body:
             return m.group(0)
+        if skip_fns:
+            nm = _SEH_FN_NAME_RE.search(m.group(1))
+            if nm is not None and nm.group(1).strip('"') in skip_fns:
+                return m.group(0)
         lines = body.splitlines()
         out_l: list[str] = []
         in_seh = False
@@ -7795,11 +7875,18 @@ def _mark_gs_base_readonly_ir(text: str) -> tuple[str, int]:
     )
 
 
-def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, int]:
+def _lower_seh_except1_ir(
+    text: str,
+    *,
+    eh_asynch: bool = False,
+    eh_asynch_fns: frozenset[str] | None = None,
+) -> tuple[str, int]:
     """Lower `fear_seh_{enter,leave,hit,code}` regions into real LLVM Win64 SEH `invoke`/
     `catchswitch`/`catchpad`/`llvm.eh.exceptioncode`/`catchret` using `personality ptr @__C_specific_handler`.
     When `eh_asynch=True`, bracket each span with `@llvm.seh.try.{begin,end}` and leave memory ops
     as direct `volatile` loads/stores (requires module flag `!{i32 2, !"eh-asynch", i32 1}`).
+    If `eh_asynch_fns` is supplied, only those function names use `eh_asynch`; the rest stay on
+    explicit `flex_seh_{ld,st}*` invokes.
     """
     if "fear_seh_enter$" not in text:
         return text, 0
@@ -7824,6 +7911,7 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
         return nid
 
     n_scopes = 0
+    n_ea_scopes = 0
     fn_re = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
 
     def _is_faulting_call(sym_raw: str) -> bool:
@@ -7834,10 +7922,14 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
         return True
 
     def _proc_fn(m: re.Match[str]) -> str:
-        nonlocal n_scopes
+        nonlocal n_scopes, n_ea_scopes
         hdr, body, end_b = m.group(1), m.group(2), m.group(3)
         if "fear_seh_enter$" not in body:
             return m.group(0)
+        fn_ea = eh_asynch
+        if fn_ea and eh_asynch_fns is not None:
+            nm_m = _SEH_FN_NAME_RE.search(hdr)
+            fn_ea = nm_m is not None and nm_m.group(1).strip('"') in eh_asynch_fns
         # Update function header: strip nounwind via cloned attr group, add uwtable + personality.
         if "personality ptr @__C_specific_handler" not in hdr:
             hdr_s = hdr.rstrip("\n")
@@ -7870,7 +7962,7 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
                 s_calls = []
                 s_mem = False
             elif in_s:
-                if eh_asynch and ("load volatile " in ln or "store volatile " in ln or "atomicrmw " in ln or "cmpxchg " in ln):
+                if fn_ea and ("load volatile " in ln or "store volatile " in ln or "atomicrmw " in ln or "cmpxchg " in ln):
                     s_mem = True
                 if "call " in ln:
                     cm = _SEH_ANY_CALL_RE.match(ln)
@@ -7890,10 +7982,12 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
         for sid, (bi, li, cidxs, has_mem) in enumerate(spans):
             scope_enter_idx[bi] = sid
             scope_leave_idx[li] = sid
-            is_active = len(cidxs) > 0 or (eh_asynch and has_mem)
+            is_active = len(cidxs) > 0 or (fn_ea and has_mem)
             scope_has_calls[sid] = is_active
             if is_active:
                 n_scopes += 1
+                if fn_ea:
+                    n_ea_scopes += 1
                 active_sids.append(sid)
                 post_text = "\n".join(lines[li + 1 :])
                 for ci in cidxs:
@@ -7909,7 +8003,7 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
                             extra_inits.append(f"  store {ty} {zlit}, ptr {an}, align 8")
                             spill_calls[ci] = (lhs, ty, an)
                     call_seq += 1
-                if eh_asynch and has_mem:
+                if fn_ea and has_mem:
                     for mi in range(bi + 1, li):
                         ml = re.match(r"^\s*(%[\w.$-]+)\s*=\s*load volatile\s+(i\d+|ptr),", lines[mi])
                         if ml is not None:
@@ -7978,7 +8072,7 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
                     out_l.append(f"{ind}store volatile i32 {sid}, ptr %__seh_site, align 4")
                 if cm and cm.group(2):
                     out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
-                if eh_asynch and scope_has_calls[sid]:
+                if fn_ea and scope_has_calls[sid]:
                     tb_lbl = f"seh_tb_{sid}"
                     disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
                     out_l.append(
@@ -7996,7 +8090,7 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
                 if cm and cm.group(2):
                     out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
                 if scope_has_calls[sid]:
-                    if eh_asynch:
+                    if fn_ea:
                         disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
                         out_l.append(
                             f"{ind}invoke void @llvm.seh.try.end()\n"
@@ -8121,14 +8215,14 @@ def _lower_seh_except1_ir(text: str, *, eh_asynch: bool = False) -> tuple[str, i
         decls.append("declare i32 @__C_specific_handler(...)")
     if "declare i32 @llvm.eh.exceptioncode(" not in out:
         decls.append("declare i32 @llvm.eh.exceptioncode(token)")
-    if eh_asynch and n_scopes > 0:
+    if n_ea_scopes > 0:
         if "declare void @llvm.seh.try.begin(" not in out:
             decls.append("declare void @llvm.seh.try.begin()")
         if "declare void @llvm.seh.try.end(" not in out:
             decls.append("declare void @llvm.seh.try.end()")
     if decls or extra_attrs:
         out = out + "\n" + "\n".join(decls + extra_attrs) + "\n"
-    if eh_asynch and n_scopes > 0:
+    if n_ea_scopes > 0:
         out = _ensure_eh_asynch_flag_ir(out)
     return out, n_scopes
 
@@ -8211,13 +8305,89 @@ _SEH_LEAF_ASM_INS: dict[tuple[str, str], str] = {
 }
 
 
+_SEH_LBL_DEF_RE = re.compile(r'^(\.L[A-Za-z0-9_.$]+):(?:\s*(?:#|//).*)?$')
+_SEH_IMGREL_LONG_RE = re.compile(r'^\s*\.long\s+(\.L[A-Za-z0-9_.$]+)@IMGREL(?:\+\d+)?(?:\s*(?:#|//).*)?$')
+
+
+def _strip_seh_self_handler_rows(lines: list[str]) -> list[str]:
+    """Drop redundant LLVM 19 `eh-asynch` `.seh_handlerdata` 4-long rows where `LabelStart`
+    and `ExceptionHandler` resolve to the exact same instruction position (keeping >= 1 row).
+    """
+    label_pos: dict[str, int] = {}
+    pending_lbls: list[str] = []
+    insn_idx = 0
+    in_hdata = False
+    for ln in lines:
+        st = ln.strip()
+        if not st or st.startswith(("#", "//")):
+            continue
+        if st.startswith(".seh_handlerdata"):
+            in_hdata = True
+            pending_lbls.clear()
+            continue
+        if in_hdata:
+            if st.startswith((".text", ".seh_endproc")):
+                in_hdata = False
+            continue
+        lm = _SEH_LBL_DEF_RE.match(st)
+        if lm is not None:
+            pending_lbls.append(lm.group(1))
+            continue
+        if st.startswith("."):
+            continue
+        for pl in pending_lbls:
+            label_pos[pl] = insn_idx
+        pending_lbls.clear()
+        insn_idx += 1
+
+    out: list[str] = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        st = lines[i].strip()
+        if st.startswith(".Llsda_begin"):
+            out.append(lines[i])
+            i += 1
+            rows: list[list[str]] = []
+            while i < n and not lines[i].strip().startswith(".Llsda_end"):
+                if i + 3 < n and all(lines[i + k].strip().startswith(".long") for k in range(4)):
+                    rows.append(lines[i : i + 4])
+                    i += 4
+                else:
+                    rows.append([lines[i]])
+                    i += 1
+            kept: list[list[str]] = []
+            for r in rows:
+                if len(r) == 4:
+                    ms = _SEH_IMGREL_LONG_RE.match(r[0])
+                    mh = _SEH_IMGREL_LONG_RE.match(r[3])
+                    if (
+                        ms is not None
+                        and mh is not None
+                        and ms.group(1) in label_pos
+                        and label_pos[ms.group(1)] == label_pos.get(mh.group(1))
+                    ):
+                        continue
+                kept.append(r)
+            if not any(len(r) == 4 for r in kept) and any(len(r) == 4 for r in rows):
+                kept = rows
+            for r in kept:
+                out.extend(r)
+            continue
+        out.append(lines[i])
+        i += 1
+    return out
+
+
 def _rewrite_seh_handler_asm(asm_text: str) -> str:
-    """Redirect LLVM's `@__C_specific_handler` to our KASLR-safe tramp and inline leaf
-    `callq flex_seh_{ld,st}*` directly inside the enclosing `.xdata` SCOPE_TABLE range.
+    """Redirect LLVM's `@__C_specific_handler` to our KASLR-safe tramp, inline leaf
+    `callq flex_seh_{ld,st}*` directly inside the enclosing `.xdata` SCOPE_TABLE range,
+    and strip redundant `eh-asynch` `LabelStart == ExceptionHandler` `.seh_handlerdata` rows.
     """
     has_handler = ".seh_handler __C_specific_handler," in asm_text
     has_leaf = "flex_seh_" in asm_text
-    if not has_handler and not has_leaf:
+    has_lsda = ".Llsda_begin" in asm_text
+    if not has_handler and not has_leaf and not has_lsda:
         return asm_text
     out = asm_text
     if has_handler:
@@ -8233,6 +8403,8 @@ def _rewrite_seh_handler_asm(asm_text: str) -> str:
                 out_lines.append(f"{m.group(1)}{ins}{m.group(4)}")
                 continue
         out_lines.append(ln)
+    if has_lsda:
+        out_lines = _strip_seh_self_handler_rows(out_lines)
     return "\n".join(out_lines) + "\n"
 
 
@@ -8830,9 +9002,9 @@ def _process_native_ll(
         stripped, _ = _rewrite_mem_bridges(stripped, mem_bridge_rvas, sp8_mem_rvas, sp0_mem_rvas, sp14_mem_rvas)
     if dvrt_imm_rvas and is_v15_mem and mem_sz == 64:
         stripped, _ = _rewrite_dvrt_invariant_loads(stripped, dvrt_imm_rvas)
-    use_eh_asynch = False
-    if not use_eh_asynch:
-        stripped, _ = _protect_seh_mem_ops_ir(stripped)
+    use_eh_asynch = True
+    ea_safe_fns = _find_eh_asynch_safe_fns(stripped) if use_eh_asynch else frozenset()
+    stripped, _ = _protect_seh_mem_ops_ir(stripped, skip_fns=ea_safe_fns)
     if inline_ops:
         stripped, _ = _inline_native_hal_ops(
             stripped,
@@ -8884,7 +9056,7 @@ def _process_native_ll(
     if local_kf and (sp_bridge_syms or dispatch_rax_syms or "fear_indirect_call$" in stripped or "fear_dispatch$" in stripped):
         stripped, caller_sp_thunks = _rewrite_caller_sp_bridges(stripped, sp_bridge_syms or {}, dispatch_rax_syms)
     stripped, _ = _mark_invariant_image_base(stripped)
-    stripped, _ = _lower_seh_except1_ir(stripped, eh_asynch=use_eh_asynch)
+    stripped, _ = _lower_seh_except1_ir(stripped, eh_asynch=use_eh_asynch, eh_asynch_fns=ea_safe_fns)
     stripped, _, _ = _annotate_disjoint_tbaa(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)

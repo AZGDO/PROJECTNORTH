@@ -3499,7 +3499,79 @@ entry_alloca:
         self.assertIn("call win64cc i32 @nb_fast_memcmp(i64 %arg_1, i64 %arg_2, i64 %arg_3)", out2)
         self.assertIn("sext i32 %r to i64", out2)
         self.assertIn("call win64cc void @nb_fast_ExfReleaseRundownProtection(i64 %arg_1)", out2)
+        self.assertIn("define hidden x86_64_sysvcc", out2)
+        self.assertIn("alwaysinline", out2)
         self.assertIn("ret i64 77", out2)  # missing %arg_1 left untouched
+
+    def test_eh_asynch_gating_and_self_handler_strip(self) -> None:
+        clean_ir = (
+            'define i64 @clean_fn(ptr %p) #0 {\n'
+            'entry:\n'
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$1"(i64 1)\n'
+            '  %v = load volatile i64, ptr %p, align 8\n'
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$2"(i64 1)\n'
+            '  ret i64 %v\n'
+            '}\n'
+        )
+        esc_ir = (
+            'define i64 @esc_fn(i1 %c, ptr %p) #0 {\n'
+            'entry:\n'
+            '  br i1 %c, label %bb_a, label %bb_b\n'
+            'bb_a:\n'
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$1"(i64 1)\n'
+            '  %v = load volatile i64, ptr %p, align 8\n'
+            '  br label %bb_c\n'
+            'bb_b:\n'
+            '  br label %bb_out\n'
+            'bb_c:\n'
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$2"(i64 1)\n'
+            '  ret i64 %v\n'
+            'bb_out:\n'
+            '  ret i64 0\n'
+            '}\n'
+        )
+        atom_ir = (
+            'define i64 @atom_fn(ptr %p) #0 {\n'
+            'entry:\n'
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$1"(i64 1)\n'
+            '  %v = atomicrmw add ptr %p, i64 1 seq_cst, align 8\n'
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$2"(i64 1)\n'
+            '  ret i64 %v\n'
+            '}\n'
+        )
+        safe = fpl._find_eh_asynch_safe_fns(clean_ir + esc_ir + atom_ir)
+        self.assertEqual(safe, frozenset({"clean_fn"}))
+
+        asm = (
+            ".seh_proc t_fn\n"
+            "\t.seh_handler __C_specific_handler, @unwind, @except\n"
+            ".Ltmp2:\n"
+            "\tmovq\t(%rcx), %rax\n"
+            ".Ltmp3:\n"
+            ".LBB0_3:\n"
+            ".Ltmp4:\n"
+            "\tmovl\t%eax, %eax\n"
+            ".Ltmp5:\n"
+            "\tjmp\t.LBB0_4\n"
+            "\t.seh_handlerdata\n"
+            ".Llsda_begin0:\n"
+            "\t.long\t.Ltmp2@IMGREL\n"
+            "\t.long\t.Ltmp3@IMGREL+1\n"
+            "\t.long\t1\n"
+            "\t.long\t.LBB0_3@IMGREL\n"
+            "\t.long\t.Ltmp4@IMGREL\n"
+            "\t.long\t.Ltmp5@IMGREL+1\n"
+            "\t.long\t1\n"
+            "\t.long\t.LBB0_3@IMGREL\n"
+            ".Llsda_end0:\n"
+            "\t.text\n"
+            "\t.seh_endproc\n"
+        )
+        out_asm = fpl._rewrite_seh_handler_asm(asm)
+        self.assertIn(".Ltmp2@IMGREL", out_asm)
+        self.assertNotIn(".Ltmp4@IMGREL", out_asm)
+        self.assertEqual(out_asm.count(".LBB0_3@IMGREL"), 1)
+        self.assertIn("flex_c_specific_handler_tramp", out_asm)
 
 
 if __name__ == "__main__":
