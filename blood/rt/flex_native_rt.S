@@ -1217,6 +1217,88 @@ flex_lkf_enter_s16:
     movq    24(%r10), %rdx
     ret
 
+/* Same contract as `flex_lkf_enter_s16`, copying incoming stack args a4..a23 (+40..+192). */
+.global flex_lkf_enter_ra_s24
+.def flex_lkf_enter_ra_s24; .scl 2; .type 32; .endef
+flex_lkf_enter_ra_s24:
+    movq    (%rdi), %rax
+    addq    %r11, %r10
+    movq    %r10, (%rdi)
+    testq   %rax, %rax
+    je      1f
+    movq    0(%rax), %r9;  movq %r9, 0(%r10)
+    jmp     .Llkf_s24_after_ra
+1:
+    ret
+
+.global flex_lkf_enter_s24
+.def flex_lkf_enter_s24; .scl 2; .type 32; .endef
+flex_lkf_enter_s24:
+    movq    (%rdi), %rax
+    addq    %r11, %r10
+    movq    %r10, (%rdi)
+    testq   %rax, %rax
+    je      1f
+.Llkf_s24_after_ra:
+    movl    %eax, %r9d
+    andl    $0xfff, %r9d
+    cmpl    $0xf38, %r9d
+    jae     2f
+3:
+    movq    40(%rax), %r9;  movq %r9, 40(%r10)
+    movq    48(%rax), %r9;  movq %r9, 48(%r10)
+    movq    56(%rax), %r9;  movq %r9, 56(%r10)
+    movq    64(%rax), %r9;  movq %r9, 64(%r10)
+    movq    72(%rax), %r9;  movq %r9, 72(%r10)
+    movq    80(%rax), %r9;  movq %r9, 80(%r10)
+    movq    88(%rax), %r9;  movq %r9, 88(%r10)
+    movq    96(%rax), %r9;  movq %r9, 96(%r10)
+    movq    104(%rax), %r9; movq %r9, 104(%r10)
+    movq    112(%rax), %r9; movq %r9, 112(%r10)
+    movq    120(%rax), %r9; movq %r9, 120(%r10)
+    movq    128(%rax), %r9; movq %r9, 128(%r10)
+    movq    136(%rax), %r9; movq %r9, 136(%r10)
+    movq    144(%rax), %r9; movq %r9, 144(%r10)
+    movq    152(%rax), %r9; movq %r9, 152(%r10)
+    movq    160(%rax), %r9; movq %r9, 160(%r10)
+    movq    168(%rax), %r9; movq %r9, 168(%r10)
+    movq    176(%rax), %r9; movq %r9, 176(%r10)
+    movq    184(%rax), %r9; movq %r9, 184(%r10)
+    movq    192(%rax), %r9; movq %r9, 192(%r10)
+1:
+    ret
+2:
+    movq    %gs:0x188, %r9
+    testq   %r9, %r9
+    je      3b
+    cmpq    0x30(%r9), %rax
+    jb      3b
+    movq    0x38(%r9), %r9
+    cmpq    %r9, %rax
+    jae     3b
+    movq    %r11, 8(%r10)
+    movq    %rcx, 16(%r10)
+    movq    %rdx, 24(%r10)
+    movq    %r9, %rcx
+    leaq    40(%rax), %r11
+    leaq    40(%r10), %rdx
+4:
+    xorl    %r9d, %r9d
+    cmpq    %rcx, %r11
+    jae     5f
+    movq    (%r11), %r9
+5:
+    movq    %r9, (%rdx)
+    addq    $8, %r11
+    addq    $8, %rdx
+    leaq    200(%r10), %r9
+    cmpq    %r9, %rdx
+    jb      4b
+    movq    8(%r10), %r11
+    movq    16(%r10), %rcx
+    movq    24(%r10), %rdx
+    ret
+
 /* Zero-frame hardware atomic bit-test-and-{set,reset,complement} leaves.
  * MS-x64 entry: ecx=op (0=bts, 1=btr, 2=btc), rdx=addr, r8=signed bit offset.
  * Avoids C's floor-div + lock cmpxchg retry loop and LLVM 19 iroutliner's

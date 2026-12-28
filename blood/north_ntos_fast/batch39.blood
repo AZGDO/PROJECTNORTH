@@ -335,6 +335,10 @@ pub fn nb_fast_sub_140245020(
         let end_pte = pb + end_pte_off
         let pg_cnt = ((end_pte_off - start_pte_off).to_i64() >> 3i64).to_u64() + 1u64
         let mm_prot = Hal.call_va1(base + NT_RVA_B39_XLAT_PROT, protect.to_u64()).to_u32()
+        if mm_prot > 0x18u32 || ((0x0100_0052u32 >> mm_prot) & 1u32) == 0u32 {
+            let _ = Hal.call_va5(base + NT_RVA_B39_BUGCHECK_EX, 0x1Au64, 0x5300u64, 0u64, size, protect.to_u64())
+            return STATUS_NO_MEMORY_B39
+        }
         let is_alt = (tier_flags & 0x100u32) != 0u32
         let pool_kind: u32 = if is_alt { 5u32 } else { 4u32 }
         let part_ptr = base + (if is_alt { NT_RVA_B39_ALT_BACK_PART } else { NT_RVA_B39_DEF_BACK_PART })
@@ -355,7 +359,7 @@ pub fn nb_fast_sub_140245020(
             let p_tbl = Hal.raw_load_u64(base + NT_RVA_B39_PART_TBL)
             let p_idx = Hal.raw_load_u16(part_ptr + 0xAEu64).to_u64()
             let p_obj = Hal.raw_load_u64(p_tbl + p_idx * 8u64)
-            let ok = Hal.call_va3(base + NT_RVA_B39_CHARGE_COMMIT, p_obj, size_inout, 1u64).to_u32()
+            let ok = Hal.call_va3(base + NT_RVA_B39_CHARGE_COMMIT, p_obj, pg_cnt, 1u64).to_u32()
             status = if ok != 0u32 { 0u32 } else { STATUS_INSUFFICIENT_RESOURCES_B38 }
         } else if (ctx_flags & 0x04u16) != 0u16 {
             status = Hal.call_va1(base + NT_RVA_B39_COMMIT_LARGE, ctx_p).to_u32()
@@ -371,31 +375,45 @@ pub fn nb_fast_sub_140245020(
                 let va_b: [u64; 1] = [va]
                 let sz_b: [u64; 1] = [size]
                 let _ = Hal.call_va3(base + NT_RVA_B39_FREE_VA, Hal.buf_ptr(mut va_b), Hal.buf_ptr(mut sz_b), 0x8000u64)
-            } else {
-                va = 0u64
-                size = (size + 0x0FFFu64) & 0xFFFF_FFFF_FFFF_F000u64
             }
+            va = 0u64
         }
+        // Win11 26100.9457 `0x245258..0x245265`: always round `size` up to 4 KiB on commit path.
+        size = (size + 0x0FFFu64) & 0xFFFF_FFFF_FFFF_F000u64
     }
 
     if (alloc_flags & 0x2000u32) != 0u32 && status < 0x8000_0000u32 {
-        let aligned_va = (va + align - 1u64) & (0u64 - align)
-        if aligned_va > va {
-            let lead = aligned_va - va
-            let tva: [u64; 1] = [va]
-            let tsz: [u64; 1] = [lead]
-            let _ = Hal.call_va3(base + NT_RVA_B39_FREE_VA, Hal.buf_ptr(mut tva), Hal.buf_ptr(mut tsz), 0x8000u64)
-            va = aligned_va
-            size = size - lead
+        let orig_va = va
+        let orig_end = va + size
+        let aligned_va = (orig_va + align - 1u64) & (0u64 - align)
+        let cursor = orig_va
+        if aligned_va > orig_va {
+            let lead_tva = (orig_va + 0x001F_FFFFu64) & 0xFFFF_FFFF_FFE0_0000u64
+            let lead_tsz = aligned_va - lead_tva
+            cursor = aligned_va
+            if lead_tsz == 0u64 {
+                status = 0u32
+            } else {
+                let tva: [u64; 1] = [lead_tva]
+                let tsz: [u64; 1] = [lead_tsz]
+                status = Hal.call_va3(base + NT_RVA_B39_FREE_VA, Hal.buf_ptr(mut tva), Hal.buf_ptr(mut tsz), 0x8000u64).to_u32()
+            }
         }
         let target_sz = (orig_req_size + 0x001F_FFFFu64) & 0xFFFF_FFFF_FFE0_0000u64
-        if size > target_sz {
-            let trail = size - target_sz
-            let tva: [u64; 1] = [va + target_sz]
-            let tsz: [u64; 1] = [trail]
-            let _ = Hal.call_va3(base + NT_RVA_B39_FREE_VA, Hal.buf_ptr(mut tva), Hal.buf_ptr(mut tsz), 0x8000u64)
-            size = target_sz
+        let keep_end = aligned_va + target_sz
+        if orig_end > keep_end {
+            let trail_tva = (keep_end + 0x001F_FFFFu64) & 0xFFFF_FFFF_FFE0_0000u64
+            let trail_tsz = orig_end - trail_tva
+            if trail_tsz == 0u64 {
+                status = 0u32
+            } else {
+                let tva: [u64; 1] = [trail_tva]
+                let tsz: [u64; 1] = [trail_tsz]
+                status = Hal.call_va3(base + NT_RVA_B39_FREE_VA, Hal.buf_ptr(mut tva), Hal.buf_ptr(mut tsz), 0x8000u64).to_u32()
+            }
         }
+        va = cursor
+        size = target_sz
     }
 
     if (alloc_flags & 0x1000u32) != 0u32 && status < 0x8000_0000u32
@@ -405,7 +423,7 @@ pub fn nb_fast_sub_140245020(
             status = STATUS_INVALID_ADDRESS_B39
         } else if (va + size) < va {
             status = STATUS_INTEGER_OVERFLOW_B39
-        } else if (node_index + 1u32) == 0u32 || (node_index + 1u32) > cur_max {
+        } else if node_index > cur_max {
             status = STATUS_INVALID_PARAM_3_B39
         } else {
             let bmp = Hal.raw_load_u64(base + NT_RVA_B39_SHADOW_BMP)
@@ -413,15 +431,20 @@ pub fn nb_fast_sub_140245020(
             let e_ptr = shadow_end_ptr_b39(bmp, va, size)
             status = Hal.call_va3(base + NT_RVA_B39_SHADOW_COMMIT, s_ptr, e_ptr, 0x8000u64).to_u32()
         }
-        if status >= 0x8000_0000u32 && va != 0u64 {
-            let rva_b: [u64; 1] = [va]
-            let rsz_b: [u64; 1] = [size]
-            let rel_fl: u64 = if (alloc_flags & 0x2000u32) != 0u32 { 0x8000u64 } else { 0x4000u64 }
-            let _ = Hal.call_va3(base + NT_RVA_B39_RELEASE_VA, Hal.buf_ptr(mut rva_b), Hal.buf_ptr(mut rsz_b), rel_fl)
+        if status >= 0x8000_0000u32 {
+            if va != 0u64 {
+                let rva_b: [u64; 1] = [va]
+                let rsz_b: [u64; 1] = [size]
+                let rel_fl: u64 = if (alloc_flags & 0x2000u32) != 0u32 { 0x8000u64 } else { 0x4000u64 }
+                let _ = Hal.call_va3(base + NT_RVA_B39_RELEASE_VA, Hal.buf_ptr(mut rva_b), Hal.buf_ptr(mut rsz_b), rel_fl)
+            }
+            return status
         }
     }
 
-    Hal.raw_store_u64(base_inout, va)
-    Hal.raw_store_u64(size_inout, size)
+    if status < 0x8000_0000u32 {
+        Hal.raw_store_u64(base_inout, va)
+        Hal.raw_store_u64(size_inout, size)
+    }
     status
 }

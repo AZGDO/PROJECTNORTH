@@ -302,12 +302,24 @@ class TestLinkerSize(unittest.TestCase):
             bmeta_sec = next(s for s in c_pe["secs"] if s.name == ".bmeta")
             self.assertEqual(bmeta_sec.vsize, fpl.BMETA_COMPACT_SIZE)
             bthnk_sec = next(s for s in c_pe["secs"] if s.name == ".bthnk")
-            self.assertEqual(bthnk_sec.vsize, 103 + 108 + 120 + 2 * 10)
+            common_sz = (
+                fpl.BTHNK_COMPACT_COMMON_NO_RAX_SIZE
+                + fpl.BTHNK_COMPACT_COMMON_PRAX_SIZE
+                + fpl.BTHNK_COMPACT_COMMON_PASS_RAX_SIZE
+            )
+            self.assertEqual(bthnk_sec.vsize, common_sz + 2 * fpl.BTHNK_COMPACT_STUB_SIZE)
             # First compact stub must decode to flex_nb_a RVA.
-            stub0_off = bthnk_sec.rptr + 103 + 108 + 120
+            stub0_off = bthnk_sec.rptr + common_sz
             self.assertEqual(c_raw[stub0_off], 0x68)
             delta32 = struct.unpack_from("<i", c_raw, stub0_off + 1)[0]
             self.assertEqual(bthnk_sec.va + delta32, c_info["btext_rva"])
+            # Compact no_rax/prax and inline thunks must forward 9th arg a8 -> [rsp+0x40].
+            c0 = fpl._emit_compact_common_trampoline(0x1000, 0x1000, preserve_rax=0)
+            c1 = fpl._emit_compact_common_trampoline(0x1000, 0x1000, preserve_rax=1)
+            self.assertIn(b"\x4C\x8B\x9C\x24\xD0\x00\x00\x00\x4C\x89\x5C\x24\x40", c0)
+            self.assertIn(b"\x4C\x8B\x9C\x24\xE0\x00\x00\x00\x4C\x89\x5C\x24\x40", c1)
+            self.assertIn(b"\x4C\x8B\x9C\x24\xD0\x00\x00\x00\x4C\x89\x5C\x24\x40", fpl._emit_ltcg_thunk(0x1000, 0x2000, preserve_rax=False))
+            self.assertIn(b"\x4C\x8B\x9C\x24\xD0\x00\x00\x00\x4C\x89\x5C\x24\x40", fpl._emit_ltcg_thunk(0x1000, 0x2000, preserve_rax=True))
 
     def test_nrdt_safe_trailing_zero_trim(self) -> None:
         if not REAL_NTOSKRNL.is_file():
@@ -3547,7 +3559,8 @@ entry_alloca:
         )
         many_ir = f'define i64 @many_fn(ptr %p) #0 {{\nentry:\n{many_body}\n  ret i64 %v0\n}}\n'
         safe = fpl._find_eh_asynch_safe_fns(clean_ir + esc_ir + atom_ir + many_ir)
-        self.assertEqual(safe, frozenset({"clean_fn"}))
+        self.assertEqual(safe, frozenset({"clean_fn", "many_fn"}))
+        self.assertFalse(fpl._is_eh_asynch_safe_fn(many_ir, max_spans=4))
 
         asm = (
             ".seh_proc t_fn\n"

@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v80_ehcap4_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v81_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v41_p4cc_ehcap4_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v42_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -99,10 +99,10 @@ BMETA_COMPACT_PRAX_OFF = 132
 BMETA_COMPACT_PASS_RAX_OFF = 156
 BMETA_COMPACT_SIZE = 180
 
-BTHNK_INLINE_NO_RAX_SIZE = 86
-BTHNK_INLINE_PRAX_SIZE = 88
-BTHNK_COMPACT_COMMON_NO_RAX_SIZE = 103
-BTHNK_COMPACT_COMMON_PRAX_SIZE = 108
+BTHNK_INLINE_NO_RAX_SIZE = 99
+BTHNK_INLINE_PRAX_SIZE = 101
+BTHNK_COMPACT_COMMON_NO_RAX_SIZE = 119
+BTHNK_COMPACT_COMMON_PRAX_SIZE = 121
 BTHNK_COMPACT_COMMON_PASS_RAX_SIZE = 120
 BTHNK_COMPACT_COMMON_A4_NO_RAX_SIZE = 51
 BTHNK_COMPACT_COMMON_A4_PRAX_SIZE = 53
@@ -141,19 +141,9 @@ _NB_FAST_UNSAFE_MID = _NB_FAST_ARGC_GT4 | _NB_FAST_RETADDR
 WIN11_26100_CTXE_JNE_RVA = 0xBF01C2
 WIN11_26100_CTXE_JNE_BYTES = bytes.fromhex("0f858a5e0200")
 
-# Shared MS-x64 shadow-space argument forwarding sequence (a4..a7 -> [rsp+0x20..0x38])
-# when entry_rsp == rsp + 0x78 (inline, compact no_rax) or rsp + 0x88 (compact prax).
-_COPY_STACK_ARGS_A4_A7 = (
-    b"\x4C\x8B\x9C\x24\xA0\x00\x00\x00"  # mov r11, [rsp + 0xa0] (a4)
-    b"\x4C\x89\x5C\x24\x20"              # mov [rsp + 0x20], r11
-    b"\x4C\x8B\x9C\x24\xA8\x00\x00\x00"  # mov r11, [rsp + 0xa8] (a5)
-    b"\x4C\x89\x5C\x24\x28"              # mov [rsp + 0x28], r11
-    b"\x4C\x8B\x9C\x24\xB0\x00\x00\x00"  # mov r11, [rsp + 0xb0] (a6)
-    b"\x4C\x89\x5C\x24\x30"              # mov [rsp + 0x30], r11
-    b"\x4C\x8B\x9C\x24\xB8\x00\x00\x00"  # mov r11, [rsp + 0xb8] (a7)
-    b"\x4C\x89\x5C\x24\x38"              # mov [rsp + 0x38], r11
-)
-_COPY_STACK_ARGS_A4_A7_PRAX88 = (
+# Shared MS-x64 shadow-space argument forwarding sequence (a4..a8 -> [rsp+0x20..0x40])
+# when entry_rsp == rsp + 0x88 (inline, compact no_rax) or rsp + 0x98 (compact prax).
+_COPY_STACK_ARGS_A4_A8 = (
     b"\x4C\x8B\x9C\x24\xB0\x00\x00\x00"  # mov r11, [rsp + 0xb0] (a4)
     b"\x4C\x89\x5C\x24\x20"              # mov [rsp + 0x20], r11
     b"\x4C\x8B\x9C\x24\xB8\x00\x00\x00"  # mov r11, [rsp + 0xb8] (a5)
@@ -162,6 +152,20 @@ _COPY_STACK_ARGS_A4_A7_PRAX88 = (
     b"\x4C\x89\x5C\x24\x30"              # mov [rsp + 0x30], r11
     b"\x4C\x8B\x9C\x24\xC8\x00\x00\x00"  # mov r11, [rsp + 0xc8] (a7)
     b"\x4C\x89\x5C\x24\x38"              # mov [rsp + 0x38], r11
+    b"\x4C\x8B\x9C\x24\xD0\x00\x00\x00"  # mov r11, [rsp + 0xd0] (a8)
+    b"\x4C\x89\x5C\x24\x40"              # mov [rsp + 0x40], r11
+)
+_COPY_STACK_ARGS_A4_A8_PRAX98 = (
+    b"\x4C\x8B\x9C\x24\xC0\x00\x00\x00"  # mov r11, [rsp + 0xc0] (a4)
+    b"\x4C\x89\x5C\x24\x20"              # mov [rsp + 0x20], r11
+    b"\x4C\x8B\x9C\x24\xC8\x00\x00\x00"  # mov r11, [rsp + 0xc8] (a5)
+    b"\x4C\x89\x5C\x24\x28"              # mov [rsp + 0x28], r11
+    b"\x4C\x8B\x9C\x24\xD0\x00\x00\x00"  # mov r11, [rsp + 0xd0] (a6)
+    b"\x4C\x89\x5C\x24\x30"              # mov [rsp + 0x30], r11
+    b"\x4C\x8B\x9C\x24\xD8\x00\x00\x00"  # mov r11, [rsp + 0xd8] (a7)
+    b"\x4C\x89\x5C\x24\x38"              # mov [rsp + 0x38], r11
+    b"\x4C\x8B\x9C\x24\xE0\x00\x00\x00"  # mov r11, [rsp + 0xe0] (a8)
+    b"\x4C\x89\x5C\x24\x40"              # mov [rsp + 0x40], r11
 )
 _COPY_STACK_ARGS_A4_A7_PASSRAX98 = (
     b"\x4C\x8B\x9C\x24\xC0\x00\x00\x00"  # mov r11, [rsp + 0xc0] (a4)
@@ -3735,6 +3739,7 @@ _WRAPPER_TARGET_RE = re.compile(r"\n    (f_[A-Za-z0-9_]+)\(mut mem,")
 _LOCAL_KF_RE = re.compile(r"^// LOCAL_KFRAME (f_[A-Za-z0-9_]+) (\d+)$", re.MULTILINE)
 _READS_RA_RE = re.compile(r"^// READS_RETADDR (f_[A-Za-z0-9_]+)$", re.MULTILINE)
 _SARGS16_RE = re.compile(r"^// SARGS16 (f_[A-Za-z0-9_]+)$", re.MULTILINE)
+_SARGS24_RE = re.compile(r"^// SARGS24 (f_[A-Za-z0-9_]+)$", re.MULTILINE)
 
 
 def _scan_local_kframe_targets(flex_native_dir: pathlib.Path) -> dict[str, int]:
@@ -3764,13 +3769,27 @@ def _scan_reads_retaddr_keys(flex_native_dir: pathlib.Path) -> set[str]:
 
 
 def _scan_sargs16_keys(flex_native_dir: pathlib.Path) -> set[str]:
-    """Return `f_<name>` keys carrying `// SARGS16` markers in wrappers."""
+    """Return `f_<name>` keys carrying `// SARGS16` or `// SARGS24` markers in wrappers."""
     out: set[str] = set()
     for wp in sorted(flex_native_dir.glob("fear_native_wrappers*.blood")):
         txt = wp.read_text(encoding="utf-8", errors="ignore")
-        if "// SARGS16 " not in txt:
+        if "// SARGS16 " in txt:
+            for m in _SARGS16_RE.finditer(txt):
+                out.add(m.group(1))
+        if "// SARGS24 " in txt:
+            for m in _SARGS24_RE.finditer(txt):
+                out.add(m.group(1))
+    return out
+
+
+def _scan_sargs24_keys(flex_native_dir: pathlib.Path) -> set[str]:
+    """Return `f_<name>` keys carrying `// SARGS24` markers in wrappers."""
+    out: set[str] = set()
+    for wp in sorted(flex_native_dir.glob("fear_native_wrappers*.blood")):
+        txt = wp.read_text(encoding="utf-8", errors="ignore")
+        if "// SARGS24 " not in txt:
             continue
-        for m in _SARGS16_RE.finditer(txt):
+        for m in _SARGS24_RE.finditer(txt):
             out.add(m.group(1))
     return out
 
@@ -4239,6 +4258,7 @@ def _inject_local_kframe(
     home_slack: dict[str, int] | None = None,
     reads_retaddr_keys: set[str] | None = None,
     sargs16_keys: set[str] | None = None,
+    sargs24_keys: set[str] | None = None,
 ) -> tuple[str, int]:
     """Allocate a stack-local `kframe` inside `f_<name>` on entry for large-frame/SCC functions.
 
@@ -4262,6 +4282,8 @@ def _inject_local_kframe(
     ra_46: set[str] = {k[:46] for k in ra_set if len(k) >= 46}
     s16_set: set[str] = sargs16_keys or set()
     s16_46: set[str] = {k[:46] for k in s16_set if len(k) >= 46}
+    s24_set: set[str] = sargs24_keys or set()
+    s24_46: set[str] = {k[:46] for k in s24_set if len(k) >= 46}
     slack_46: dict[str, int] = {}
     if home_slack is not None:
         for k, v in home_slack.items():
@@ -4282,7 +4304,8 @@ def _inject_local_kframe(
             kb = local_kf_46.get(sn)
         if not kb:
             return body
-        need_s16 = sn in s16_set or (len(sn) == 46 and sn in s16_46)
+        need_s24 = sn in s24_set or (len(sn) == 46 and sn in s24_46)
+        need_s16 = need_s24 or sn in s16_set or (len(sn) == 46 and sn in s16_46)
         need_sargs = (
             need_s16
             or sargs_keys is None
@@ -4290,10 +4313,13 @@ def _inject_local_kframe(
             or (len(sn) == 46 and sn in sargs_46)
         )
         need_ra = sn in ra_set or (len(sn) == 46 and sn in ra_46)
-        # Ensure 16-byte multiple + exact top slack (144 B when copying a4..a15 at +40..+136,
+        # Ensure 16-byte multiple + exact top slack (208 B for a4..a23 at +40..+192,
+        # 144 B when copying a4..a15 at +40..+136,
         # 80 B when copying a4..a7 at +40..+72, 16/32/48 B otherwise from `r_rsp` home usage).
         kb_al = ((kb + 15) // 16) * 16
-        if need_s16:
+        if need_s24:
+            top_slack = 208
+        elif need_s16:
             top_slack = 144
         elif need_sargs:
             if home_slack is not None:
@@ -4327,7 +4353,9 @@ def _inject_local_kframe(
         cnt += 1
         alloca_ln = f"  %__lkf_{idx} = alloca [{alloc_sz} x i8], align 16\n"
         if need_sargs or need_ra:
-            if need_s16:
+            if need_s24:
+                helper = "flex_lkf_enter_ra_s24" if need_ra else "flex_lkf_enter_s24"
+            elif need_s16:
                 helper = "flex_lkf_enter_ra_s16" if need_ra else "flex_lkf_enter_s16"
             elif need_sargs and top_slack == 64:
                 helper = "flex_lkf_enter_ra_s2" if need_ra else "flex_lkf_enter_s2"
@@ -8778,11 +8806,12 @@ def _has_seh_enter(text: str) -> bool:
     return "fear_seh_enter$" in text or "fear_seh_enter_pm$" in text
 
 
-def _is_eh_asynch_safe_fn(body: str, *, max_spans: int = 4) -> bool:
+def _is_eh_asynch_safe_fn(body: str, *, max_spans: int = 10000) -> bool:
     """Return True iff every `fear_seh_enter[_pm]..leave` span in `body` is balanced,
-    contains no atomic/cmpxchg/xadd/lock ops, has no branches crossing span boundaries,
-    and the function has at most `max_spans` SEH scopes (above that LLVM WinEHPrepare
-    expands `$ehgcr_*` recovery funclets dramatically; `flex_seh_{ld,st}*` avoids them).
+    contains no atomic/cmpxchg/xadd/lock ops, and has no branches crossing span boundaries.
+    Keep `eh_asynch` enabled for multi-scope functions: falling back to `flex_seh_{ld,st}*`
+    invokes exploded `$ehgcr_18383_1` (`flex_nx_0_9329b0`) by +555 KB and `.rdata` by +77 KB
+    in v68 compared with v66 (`eh_asynch` on all safe spans).
     """
     if not _has_seh_enter(body):
         return False
@@ -9296,9 +9325,9 @@ def _lower_seh_except1_ir(
             decls.append("declare void @llvm.seh.try.begin()")
         if "declare void @llvm.seh.try.end(" not in out:
             decls.append("declare void @llvm.seh.try.end()")
-    if used_pm_flt and "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_prevmode(" not in out:
+    if used_pm_flt and "i32 @__pn_seh_flt_prevmode(" not in out:
         decls.append(
-            "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_prevmode(ptr %ep, ptr %frame) nounwind {\n"
+            "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_prevmode(ptr %ep, ptr %frame) nounwind comdat {\n"
             "entry:\n"
             '  %th = call ptr asm sideeffect "movq %gs:0x188, $0", "=r"()\n'
             "  %pmp = getelementptr i8, ptr %th, i64 562\n"
@@ -9855,6 +9884,8 @@ def _rewrite_caller_sp_bridges(
         if (
             "flex_lkf_enter_s16" in body
             or "flex_lkf_enter_ra_s16" in body
+            or "flex_lkf_enter_s24" in body
+            or "flex_lkf_enter_ra_s24" in body
             or "flex_lkf_enter_s2" in body
             or "flex_lkf_enter_ra_s2" in body
             or '"call flex_lkf_enter"' in body
@@ -10037,6 +10068,7 @@ def _process_native_ll(
     local_kf_slack: dict[str, int] | None = None,
     local_kf_ra: set[str] | None = None,
     local_kf_s16: set[str] | None = None,
+    local_kf_s24: set[str] | None = None,
     no_xmm_rvas: set[int] | None = None,
     mem_bridge_rvas: frozenset[int] = frozenset(),
     sp8_mem_rvas: frozenset[int] = frozenset(),
@@ -10139,7 +10171,7 @@ def _process_native_ll(
         if use_lazy_xmm:
             stripped, _ = _inject_local_xmm_buf(stripped, xmm_livein_writers)
         if local_kf:
-            stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack, local_kf_ra, local_kf_s16)
+            stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack, local_kf_ra, local_kf_s16, local_kf_s24)
     caller_sp_thunks: list[str] = []
     if local_kf and (sp_bridge_syms or dispatch_rax_syms or "fear_indirect_call$" in stripped or "fear_dispatch$" in stripped):
         stripped, caller_sp_thunks = _rewrite_caller_sp_bridges(stripped, sp_bridge_syms or {}, dispatch_rax_syms)
@@ -10577,6 +10609,8 @@ def build_payload_dll(
     nt_size_of_image: int = 0,
     regcall_internal: bool = False,
     fast_dir: pathlib.Path | None = None,
+    skip_iroutliner: bool = False,
+    reuse_sup_obj: bool = False,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -10782,10 +10816,11 @@ def build_payload_dll(
         local_kf_sargs = _scan_local_kframe_sargs(flex_native_dir)
         local_kf_ra = _scan_reads_retaddr_keys(flex_native_dir)
         local_kf_s16 = _scan_sargs16_keys(flex_native_dir)
+        local_kf_s24 = _scan_sargs24_keys(flex_native_dir)
         if local_kf_ra:
             print(f"[flex-pe-link] reads_retaddr_keys={len(local_kf_ra)} (flex_lkf_enter_ra enabled)")
         if local_kf_s16:
-            print(f"[flex-pe-link] sargs16_keys={len(local_kf_s16)} (flex_lkf_enter_s16 enabled)")
+            print(f"[flex-pe-link] sargs16_keys={len(local_kf_s16)} sargs24_keys={len(local_kf_s24)} (flex_lkf_enter_s16/s24 enabled)")
         dvrt_imm_rvas: frozenset[int] = frozenset()
         if base_ntoskrnl is not None and base_ntoskrnl.is_file():
             _nt_raw = base_ntoskrnl.read_bytes()
@@ -10829,7 +10864,7 @@ def build_payload_dll(
         xmm_livein_writers = _scan_xmm_livein_writers(flex_native_dir)
         print(f"[flex-pe-link] xmm_livein_writers={len(xmm_livein_writers)} (rest use scalar mem2reg slots)")
         lkf_digest = (
-            "lkf:" + hashlib.sha256(json.dumps([sorted(local_kf.items()), sorted(local_kf_sargs), sorted(local_kf_slack.items()), sorted(local_kf_ra), sorted(local_kf_s16)]).encode("utf-8")).hexdigest()[:12]
+            "lkf:" + hashlib.sha256(json.dumps([sorted(local_kf.items()), sorted(local_kf_sargs), sorted(local_kf_slack.items()), sorted(local_kf_ra), sorted(local_kf_s16), sorted(local_kf_s24)]).encode("utf-8")).hexdigest()[:12]
             if local_kf
             else "off"
         )
@@ -10940,6 +10975,7 @@ def build_payload_dll(
                     "local_kf_slack": local_kf_slack,
                     "local_kf_ra": local_kf_ra,
                     "local_kf_s16": local_kf_s16,
+                    "local_kf_s24": local_kf_s24,
                     "no_xmm_rvas": no_xmm_rvas,
                     "mem_bridge_rvas": mem_bridge_rvas,
                     "sp8_mem_rvas": sp8_mem_rvas,
@@ -11134,16 +11170,21 @@ def build_payload_dll(
                 full_ol_s = sup_dir / "full_ol.s"
                 full_obj = sup_dir / "full.obj"
                 llvm_dis_exe = shutil.which("llvm-dis") or "/opt/homebrew/opt/llvm/bin/llvm-dis"
+                _iro_str = "" if skip_iroutliner else "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
                 sup_opt_passes = (
                     f"internalize,globaldce,default<O{flex_opt}>,"
                     "function(consthoist,gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),"
                     "mergefunc,globaldce,function(adce),mergefunc,globaldce,"
-                    "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
+                    f"{_iro_str}"
                     "mergefunc,globaldce"
                 )
                 nb_fast_rmap = _load_nb_fast_redirect_map(fast_dir)
                 nb_fast_dig = hashlib.sha256(json.dumps(sorted(nb_fast_rmap.items())).encode("utf-8")).hexdigest()[:12] if nb_fast_rmap else "off"
                 sh_key = hashlib.sha256()
+                sh_base = hashlib.sha256()
+                sh_base.update(
+                    f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|rr={int(rip_rel_nt)}:{nt_size_of_image}|rc={int(regcall_internal)}|".encode("utf-8")
+                )
                 sh_key.update(
                     f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|rr={int(rip_rel_nt)}:{nt_size_of_image}|rc={int(regcall_internal)}|nbf={nb_fast_dig}|".encode("utf-8")
                 )
@@ -11195,11 +11236,37 @@ def build_payload_dll(
                     if _dig is None:
                         _dig = hashlib.sha256(_lp.read_bytes()).digest()
                     sh_key.update(_lp.name.encode("utf-8") + b":" + _dig + b"\n")
+                    sh_base.update(_lp.name.encode("utf-8") + b":" + _dig + b"\n")
                 sup_key = sh_key.hexdigest()
+                sup_base_key = sh_base.hexdigest()
                 sup_cache_root = cache_dir / "sup_obj_cache"
                 sup_cache_dir = sup_cache_root / sup_key
+                sup_reuse_ptr = sup_cache_root / "_reuse" / f"{sup_base_key}.json"
                 sup_meta_path = sup_cache_dir / "meta.json"
                 sup_cached_obj = sup_cache_dir / "full.obj"
+                if (
+                    reuse_sup_obj
+                    and not (sup_cached_obj.is_file() and sup_meta_path.is_file())
+                    and sup_reuse_ptr.is_file()
+                ):
+                    try:
+                        _rptr = json.loads(sup_reuse_ptr.read_text(encoding="utf-8"))
+                        _rdir = sup_cache_root / str(_rptr.get("sup_key", ""))
+                        _robj = _rdir / "full.obj"
+                        _rmeta = _rdir / "meta.json"
+                        if _robj.is_file() and _rmeta.is_file():
+                            _old_syms = set(_rptr.get("nb_fast_syms") or [])
+                            _new_syms = set(nb_fast_rmap.keys())
+                            if _old_syms.issubset(_new_syms):
+                                sup_cache_dir = _rdir
+                                sup_cached_obj = _robj
+                                sup_meta_path = _rmeta
+                                print(
+                                    f"  sup_1 --reuse-sup-obj matched {sup_base_key[:12]} -> "
+                                    f"{_rdir.name[:12]} (nbf_old={len(_old_syms)}, nbf_new={len(_new_syms)})"
+                                )
+                    except (OSError, ValueError):
+                        pass
                 if (
                     not no_ir_cache
                     and os.environ.get("PN_KEEP_IR") != "1"
@@ -11260,16 +11327,22 @@ def build_payload_dll(
                                         _nb_syms.add(_sm.group(1).strip('"'))
                         if _nb_syms:
                             lkf_preserves_arg0 = lkf_preserves_arg0 | _nb_syms
+                    _t_s1 = time.perf_counter()
                     with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
                         s1_res = list(pool.map(_opt_stage1, list(enumerate(bins))))
                     s1_bcs = [p for p, _ in s1_res]
                     n_lkf_sp = sum(c for _, c in s1_res)
+                    _dt_s1 = time.perf_counter() - _t_s1
                     print(f"  dead lkf mem->sp pass: callees={len(lkf_preserves_arg0):,} deleted_stores={n_lkf_sp:,}")
+                    _t_lk = time.perf_counter()
                     bbe.run([llvm_link_exe, *[str(p) for p in s1_bcs], "-o", str(full_bc)])
+                    _dt_lk = time.perf_counter() - _t_lk
                     opt_in = full_bc
                     n_da = 0
                     n_ds = 0
+                    _dt_pre = 0.0
                     if pathlib.Path(llvm_dis_exe).is_file():
+                        _t_pre = time.perf_counter()
                         bbe.run([llvm_dis_exe, str(full_bc), "-o", str(full_ll)])
                         dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
                         dm_txt, n_hs_fn, n_hs_ops, n_hs_b = _hoist_sargs_from_lkf_ir(dm_txt)
@@ -11281,6 +11354,7 @@ def build_payload_dll(
                         dm_txt, n_nbf = _redirect_internal_nb_fast_ir(dm_txt, nb_fast_rmap)
                         dm_txt = _ensure_eh_asynch_flag_ir(dm_txt)
                         full_dm_ll.write_text(dm_txt, encoding="utf-8")
+                        _dt_pre = time.perf_counter() - _t_pre
                         opt_in = full_dm_ll
                         print(
                             f"  dead-mem/arg pass: scrubbed_args={n_da:,} dead_mem_stores={n_ds:,} "
@@ -11289,6 +11363,7 @@ def build_payload_dll(
                             f"vec_sse2={n_vw_ops:,} ops / {n_vw_hlp} hlp / {n_vw_w64} win64 "
                             f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st gs_ro={n_gs_ro} nbf_rw={n_nbf} sysv_rw={n_sv:,}"
                         )
+                    _t_opt = time.perf_counter()
                     bbe.run([
                         opt_exe,
                         f"-internalize-public-api-file={api_file}",
@@ -11300,8 +11375,11 @@ def build_payload_dll(
                         f"-passes={sup_opt_passes}",
                         str(opt_in), "-o", str(full_opt_bc),
                     ])
+                    _dt_opt = time.perf_counter() - _t_opt
                     opt_cg_in = full_opt_bc
+                    _dt_post = 0.0
                     if pathlib.Path(llvm_dis_exe).is_file():
+                        _t_post = time.perf_counter()
                         full_opt_ll = sup_dir / "full_opt.ll"
                         bbe.run([llvm_dis_exe, str(full_opt_bc), "-o", str(full_opt_ll)])
                         ol_ir_txt, n_ol_sv = _convert_internal_fastcc_to_sysv(
@@ -11357,10 +11435,14 @@ def build_payload_dll(
                                 print(f"  post-opt lkf alloca shrink: fns={n_lkfs_fn:,} saved={n_lkfs_b:,} B")
                             if n_rc_d or n_rc_c:
                                 print(f"  regcall pass: defs={n_rc_d:,} calls={n_rc_c:,}")
+                        _dt_post = time.perf_counter() - _t_post
                     else:
                         n_de_nm = n_de_ns = n_de_nr = 0
                     sup_asm_flags = [f for f in sup_cflags if f != "-c"]
+                    _t_cg = time.perf_counter()
                     bbe.run([*sup_asm_flags, "-S", str(opt_cg_in), "-o", str(full_s)])
+                    _dt_cg = time.perf_counter() - _t_cg
+                    _t_aol = time.perf_counter()
                     ol_txt_in, seh_nops_stripped = _strip_seh_redundant_nops_asm(
                         _rewrite_seh_handler_asm(full_s.read_text(encoding="utf-8"))
                     )
@@ -11370,7 +11452,15 @@ def build_payload_dll(
                     )
                     ol_txt, pp_hits, pp_saved = _peephole_push_pop_imm8_asm(ol_txt)
                     full_ol_s.write_text(ol_txt, encoding="utf-8")
+                    _dt_aol = time.perf_counter() - _t_aol
+                    _t_aobj = time.perf_counter()
                     bbe.run([*sup_cflags, str(full_ol_s), "-o", str(full_obj)])
+                    _dt_aobj = time.perf_counter() - _t_aobj
+                    print(
+                        f"  [sup_1 timings] stage1={_dt_s1:.1f}s link={_dt_lk:.1f}s pre_py={_dt_pre:.1f}s "
+                        f"opt={_dt_opt:.1f}s post_py={_dt_post:.1f}s cg_S={_dt_cg:.1f}s "
+                        f"asm_ol={_dt_aol:.1f}s asm_obj={_dt_aobj:.1f}s"
+                    )
                     print(
                         f"  .seh-safe body outliner: {ol_helpers} leaf helpers, est_saved={ol_saved:,} B; "
                         f"seh_nops_stripped={seh_nops_stripped:,}; push/pop imm8: {pp_hits:,} sites, est_saved={pp_saved:,} B"
@@ -11401,6 +11491,15 @@ def build_payload_dll(
                             encoding="utf-8",
                         )
                         bbe._publish_dir_atomic(sup_tmp, sup_cache_dir, "meta.json")
+                        sup_reuse_ptr.parent.mkdir(parents=True, exist_ok=True)
+                        sup_reuse_ptr.write_text(
+                            json.dumps({
+                                "sup_key": sup_key,
+                                "nb_fast_dig": nb_fast_dig,
+                                "nb_fast_syms": sorted(nb_fast_rmap.keys()),
+                            }),
+                            encoding="utf-8",
+                        )
                     if os.environ.get("PN_KEEP_IR") != "1":
                         for p in s1_bcs:
                             p.unlink(missing_ok=True)
@@ -11658,13 +11757,13 @@ def _map_payload_sec_name(name: str, used: set[str]) -> str:
 
 
 def _emit_ltcg_thunk(thunk_rva: int, target_rva: int, *, preserve_rax: bool = False) -> bytes:
-    """Emit an 86-byte (88-byte with preserve_rax=True) inline MS-x64 -> /LTCG-safe thunk."""
+    """Emit a 99-byte (101-byte with preserve_rax=True) inline MS-x64 -> /LTCG-safe thunk forwarding a4..a8."""
     if preserve_rax:
-        head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x40" + _COPY_STACK_ARGS_A4_A7
-        tail_regs = b"\x48\x83\xC4\x40" + _POP_VOLATILE_BASE + b"\x58\xC3"
+        head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x50" + _COPY_STACK_ARGS_A4_A8
+        tail_regs = b"\x48\x83\xC4\x50" + _POP_VOLATILE_BASE + b"\x58\xC3"
     else:
-        head = _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x48" + _COPY_STACK_ARGS_A4_A7
-        tail_regs = b"\x48\x83\xC4\x48" + _POP_VOLATILE_BASE + b"\xC3"
+        head = _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x58" + _COPY_STACK_ARGS_A4_A8
+        tail_regs = b"\x48\x83\xC4\x58" + _POP_VOLATILE_BASE + b"\xC3"
     rel32 = _check_rel32(thunk_rva + len(head), target_rva, ".bthnk call")
     return head + b"\xE8" + struct.pack("<i", rel32) + tail_regs
 
@@ -11673,11 +11772,11 @@ def _emit_compact_common_trampoline(common_rva: int, anchor_rva: int, *, preserv
     """Emit shared dispatcher for compact `.bthnk` stubs.
 
     rax_mode:
-      0 (False): normal — do not save/restore RAX (`103` B).
-      1 (True):  preserve_rax — restore entry RAX after call (`108` B).
-      2:         pass_rax — pass entry RAX as 9th arg `a8` (`[rsp+0x40]`), keep returned RAX (`119` B).
+      0 (False): normal — do not save/restore RAX (`119` B, forwards `a4..a8`).
+      1 (True):  preserve_rax — restore entry RAX after call (`121` B, forwards `a4..a8`).
+      2:         pass_rax — pass entry RAX as 9th arg `a8` (`[rsp+0x40]`), keep returned RAX (`120` B).
       3:         argc<=4 no_rax — `sub rsp, 0x20`, zero stack-arg copies (`51` B, `96` B stack).
-      4:         argc<=4 prax — `push rax; ... sub rsp, 0x28`, zero stack-arg copies (`56` B, `104` B stack).
+      4:         argc<=4 prax — `push rax; ... sub rsp, 0x28`, zero stack-arg copies (`53` B, `104` B stack).
     """
     mode = int(preserve_rax)
     if mode == 3:
@@ -11696,15 +11795,15 @@ def _emit_compact_common_trampoline(common_rva: int, anchor_rva: int, *, preserv
         # movsxd r11, dword ptr [rsp + 0x90]
         movsxd = b"\x4C\x63\x9C\x24\x90\x00\x00\x00"
     elif mode == 1:
-        head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x48" + _COPY_STACK_ARGS_A4_A7_PRAX88
-        tail = b"\x48\x83\xC4\x48" + _POP_VOLATILE_BASE + b"\x58\x48\x83\xC4\x08\xC3"
+        head = b"\x50" + _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x58" + _COPY_STACK_ARGS_A4_A8_PRAX98
+        tail = b"\x48\x83\xC4\x58" + _POP_VOLATILE_BASE + b"\x58\x48\x83\xC4\x08\xC3"
+        # movsxd r11, dword ptr [rsp + 0x90] (disp32; 0x90 overflows signed disp8)
+        movsxd = b"\x4C\x63\x9C\x24\x90\x00\x00\x00"
+    else:
+        head = _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x50" + _COPY_STACK_ARGS_A4_A8
+        tail = b"\x48\x83\xC4\x50" + _POP_VOLATILE_BASE + b"\x48\x83\xC4\x08\xC3"
         # movsxd r11, dword ptr [rsp + 0x80] (disp32; 0x80 overflows signed disp8)
         movsxd = b"\x4C\x63\x9C\x24\x80\x00\x00\x00"
-    else:
-        head = _PUSH_VOLATILE_BASE + b"\x48\x83\xEC\x40" + _COPY_STACK_ARGS_A4_A7
-        tail = b"\x48\x83\xC4\x40" + _POP_VOLATILE_BASE + b"\x48\x83\xC4\x08\xC3"
-        # movsxd r11, dword ptr [rsp + 0x70]
-        movsxd = b"\x4C\x63\x5C\x24\x70"
     lea_rva = common_rva + len(head) + len(movsxd)
     disp32 = anchor_rva - (lea_rva + 7)
     if not (-0x80000000 <= disp32 <= 0x7FFFFFFF):
@@ -14632,6 +14731,9 @@ def main() -> int:
     parser.add_argument("--opt", default=None, help="Clang -O level for runtime C sources (default: 2, or s with --size-opt)")
     parser.add_argument("--flex-opt", default=None, help="Clang -O level for Blood IR shards (default: 1, or z with --size-opt)")
     parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z --strip-fn-names)")
+    parser.add_argument("--fast-dev", action="store_true", help="Fast iteration preset (--outline-super-shards 8 --skip-iroutliner --reuse-sup-obj --workers 8)")
+    parser.add_argument("--skip-iroutliner", action="store_true", help="Skip LLVM iroutliner x5 pass for faster dev builds")
+    parser.add_argument("--reuse-sup-obj", action="store_true", help="Reuse cached sup_1/full.obj across nb_fast body/additive changes when shards match")
     parser.add_argument("--outline-super-shards", type=int, default=0, help="Merge Blood IR into N balanced super-shards with opt mergefunc + x86 machine outliner (keeps Win64 uwtable)")
     parser.add_argument("--regcall-internal", action="store_true", help="Experimental (default off; v44_regcall saved -280 KB raw but regressed +40 KB post-outliner and hit 0xA): convert internal/direct-enter x86_64_sysvcc Blood defs and .bthnk direct_enter dispatchers to x86_regcallcc")
     parser.add_argument("--noname-exports", action="store_true", help="Emit NONAME ordinal-only exports in payload.dll with <dll>.exports.json sidecar")
@@ -14644,6 +14746,13 @@ def main() -> int:
     args = parser.parse_args()
 
     t_total = time.perf_counter()
+    if args.fast_dev:
+        if args.outline_super_shards == 0:
+            args.outline_super_shards = 1
+        args.skip_iroutliner = True
+        args.reuse_sup_obj = True
+        if args.workers == 0:
+            args.workers = max(8, (os.cpu_count() or 8) - 2)
     workers = args.workers if args.workers > 0 else (os.cpu_count() or 8)
     eff_opt, eff_flex_opt = resolve_opt_levels(args.opt, args.flex_opt, args.size_opt)
     base_ntos = args.base_ntoskrnl.resolve()
@@ -14794,6 +14903,8 @@ def main() -> int:
             nt_size_of_image=nt_size_of_image,
             fast_dir=args.fast_dir.resolve() if args.fast_dir is not None else None,
             regcall_internal=args.regcall_internal,
+            skip_iroutliner=args.skip_iroutliner,
+            reuse_sup_obj=args.reuse_sup_obj,
         )
 
     ltcg_rax = set(parse_rva_set(args.ltcg_preserve_rax_rvas) or set())
