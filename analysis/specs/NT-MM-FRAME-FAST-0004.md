@@ -285,7 +285,7 @@ For any pointer `va`, the corresponding level-0 PTE address formula used in `0x4
 | `0x293170` | No | `(sublist, pfn, color: u32, 1, &lock_ctx)` | Ignored (void) | Void — 5-arg lock-acquire populating `0x68`-byte `lock_ctx` |
 | `0x29ee98` | No | `(pfn)` | Ignored (void) | Void — isolated-range post-unlink hook |
 | `0x2b3488` | No | `(sublist + 0x20, caller_rip)` | Ignored (void) | Void — traced spinlock release (`ExReleaseSpinLockExclusiveFromDpcLevel` variant) |
-| `0x3023f0` (`ExReleaseSpinLockExclusiveFromDpcLevel`) | No | `(sublist + 0x20)` | Ignored (void) | Void — release sublist spinlock |
+| `0x3023f0` (`ExReleaseSpinLockExclusiveFromDpcLevel`) | No | `(sublist + 0x20)` | Ignored (void) | Void — release sublist spinlock (when `(state & 0x100) == 0` or `lock_ctx[0] == 0`) |
 | `0x375c34` | No | `(partition)` | Ignored (void) | Void — available-pages threshold `<= 0x420` callback |
 | `0x375cf0` | No | `(partition, 1)` | Ignored (void) | Void — available-pages crossed below `0xa0` callback |
 | `0x3761f4` | No | `(partition)` | Ignored (void) | Void — exact watermark hit (`+0x4100` or `+0x4108`) |
@@ -341,16 +341,16 @@ Steps:
    - If `blink != 0x3fffffffff`: non-atomic update of low 40 bits of `*(u64*)pfn_of(blink)` to `flink` (preserving upper 24 bits). Else if `(state & 0x04) == 0`, write `*(u64*)(sublist + 0x10) = flink`.
    - If `(state & 0x10) != 0`: `lock dec *(u64*)sublist`.
    - If `list_name == 2` and `(state & 0x0a) == 0`: call `0x257150(pfn, override)`; if `(state & 0x04) != 0`, clear `pfn + 0x23` bit `0x08`.
-   - If `(state & 0x08) != 0`: call `meta = 0x3193e4(pfn)`, `lock dec *(u32*)(meta + 0x58)`, `obj = *(u64*)(meta + 0x38)`; if `*(u32*)(obj + 0x80) == 8`, `lock dec *(u64*)(obj + 0x4780)`; clear `pfn + 0x23` bit `0x08`.
+   - If `(state & 0x08) != 0`: call `meta = 0x3193e4(pfn)`, `lock dec *(u32*)(meta + 0x58)`, `parent = *(u64*)(meta + 0x38)`; if `*(u32*)(parent + 0x80) == 8`, `obj = *(u64*)(parent + 0x18)` and `lock dec *(u64*)(obj + 0x4780)`; clear `pfn + 0x23` bit `0x08`.
    - Write `*(u64*)pfn = 0`.
    - If `(state & 0x02) != 0`: `lock cmpxchg` loop clearing low 40 bits of `*(u64*)(pfn + 0x18)`, then call `0x29ee98(pfn)`.
    - Else: non-atomic clear of low 40 bits of `*(u64*)(pfn + 0x18)`. If bit 53 of `pfn + 0x28` is clear and `*(u32*)(nt_base + 0xe3018c) == 1`, atomically set bit `(pfn_idx & 0x1f)` in `*(u64*)(nt_base + 0xe301e8) + 4 * (pfn_idx >> 5)` via `lock or` (the compiler also emits a cold multi-dword run loop at `0x29ecc1..0x29ed6e`, unreachable for bit length 1 and `bit_pos <= 31`).
    - Write `*(u32*)(pfn + 0x24) = 0`.
 8. **Unlock:** If `(state & 0x80) == 0`:
-   - If `(state & 0x100) != 0` and `lock_ctx[0x00] != 0`: for each pair `(ptr_off, flag_off)` in `[(0x10, 0x18), (0x28, 0x30), (0x40, 0x48), (0x58, 0x60)]` inside `lock_ctx` where `lock_ctx[flag_off] != 0`, execute `lock and *(u64*)(ptr + 0x18), 0x7fffffffffffffff` (release PFN lock bit 63).
-   - Release `sublist + 0x20`: if `(*(u8*)0xfc6b46 & 0x01) != 0 && *(u32*)0xf0d498 == 0`, call `0x2b3488(sublist + 0x20, caller_rip)`; else call `0x3023f0(sublist + 0x20)`.
+   - If `(state & 0x100) != 0` and `lock_ctx[0x00] != 0`: for each pair `(ptr_off, flag_off)` in `[(0x10, 0x18), (0x28, 0x30), (0x40, 0x48), (0x58, 0x60)]` inside `lock_ctx` where `lock_ctx[flag_off] != 0`, execute `lock and *(u64*)(ptr + 0x18), 0x7fffffffffffffff` (release PFN lock bit 63). Then release `sublist + 0x20` **shared**: if `(*(u8*)0xfc6b46 & 0x01) != 0 && *(u32*)0xf0d498 == 0`, call `0x2b3488(sublist + 0x20, caller_rip)`; else execute inlined `lock and *(u32*)(sublist + 0x20), 0xbfffffff; lock dec *(u32*)(sublist + 0x20)`.
+   - Else release `sublist + 0x20` **exclusive** via `0x3023f0(sublist + 0x20)`.
 9. **Partition notifications & available-pages decrement:**
-   - If `override == 9 && (state & 0x02) == 0 && (pfn[+0x28] & 0x20000000000000) == 0`, call `0x25b050(part, pfn_idx, 3, 2, 0)`.
+   - If `saved_override == 9 && (state & 0x02) == 0 && (pfn[+0x28] & 0x20000000000000) == 0`, call `0x25b050(part, pfn_idx, 3, 2, 0)`.
    - If `(state & 0x01) != 0`:
      - `prev = atomic_fetch_sub_i64(part + 0x4900, 1)`; `avail = prev.wrapping_sub(1)`.
      - If `avail == *(u64*)(part + 0x4100)` OR `avail == *(u64*)(part + 0x4108)`, call `0x3761f4(part)`.

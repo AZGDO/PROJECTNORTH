@@ -482,3 +482,23 @@ test "batch42 vs_alloc_units, decode_usable, trailer_word, and walk_can_retry" {
     assert !walk_can_retry_b42(0xC000_0017u32, 0x02u32, 1u8, 0x0Fi8, 0x400u32)
     assert !walk_can_retry_b42(0xC000_009Au32, 0x02u32, 1u8, 0x0Fi8, 0u32)
 }
+
+test "batch43 pfn_from_index, excl_range, link40, and low_avail_bit" {
+    let db = 0xFFFF_DE00_0000_0000u64
+    assert pfn_from_index_b43(db, 0u64) == db
+    assert pfn_from_index_b43(db, 3u64) == db + 0x90u64
+    assert pfn_index_from_ptr_b41(pfn_from_index_b43(db, 0x12345u64), db) == 0x12345u64
+    assert pfn_in_excl_range_b43(0x1000u64, 0x1000u64)
+    assert pfn_in_excl_range_b43(0x17FFu64, 0x1000u64)
+    assert !pfn_in_excl_range_b43(0x1800u64, 0x1000u64)
+    assert pfn_replace_link40_b43(0xABCD_EF00_1234_5678u64, 0xFFFF_FF3F_FFFF_FFFFu64) == 0xABCD_EF3F_FFFF_FFFFu64
+    // QUIRK-MM-PFN-0001: wrapped negative avail bypassed
+    assert pfn_low_avail_bit_b43(0xFFFF_FFFF_FFFF_FFFFu64, 0u32, 0u32) == 0u32
+    assert pfn_low_avail_bit_b43(0x9Fu64, 0u32, 0u32) == 0u32
+    assert pfn_low_avail_bit_b43(0x9Eu64, 0x08u32, 0u32) == 0u32
+    assert pfn_low_avail_bit_b43(0x1Fu64, 0x02u32, 0x14u32) == 2u32
+    assert pfn_low_avail_bit_b43(0x21u64, 0x02u32, 0u32) == 0u32
+    // QUIRK-MM-PFN-0002: avail == 0x20 falls through to (pflags & 0x10) == 0
+    assert pfn_low_avail_bit_b43(0x20u64, 0x02u32, 0u32) == 2u32
+    assert pfn_low_avail_bit_b43(0x20u64, 0x02u32, 0x10u32) == 0u32
+}
