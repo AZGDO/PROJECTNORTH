@@ -1511,9 +1511,9 @@ class TestLinkerSize(unittest.TestCase):
             '}\n'
         )
         out, n_da, n_ds = fpl._eliminate_dead_mem_and_args(ll)
-        self.assertEqual(n_da, 1)  # %x passed to unused %arg_2 of f_leaf -> 0
+        self.assertEqual(n_da, 3)  # %x, 0, 0 passed to unused %arg_2..4 of f_leaf -> undef
         self.assertEqual(n_ds, 3)  # dead rdx in f_leaf, dead r11 in f_leaf, dead rdx passthrough in f_pass
-        self.assertIn("i64 %arg_1, i64 0, i64 0, i64 0)", out)
+        self.assertIn("i64 %arg_1, i64 undef, i64 undef, i64 undef)", out)
         self.assertIn("store i64 %arg_1, ptr %g48, align 8", out)  # live into sp_mem!
         self.assertNotIn("store i64 7, ptr %g40", out)
         self.assertNotIn("store i64 %x, ptr %g24", out)
@@ -1608,9 +1608,19 @@ class TestLinkerSize(unittest.TestCase):
         self.assertEqual(out.count('alloca [208 x i8], align 16'), 2)  # 64 + 144
 
     def test_zw_thunks_scan_and_emit(self) -> None:
-        manifest_path = pathlib.Path("/tmp/flex_native_ntoskrnl_v29b/fear_native_manifest.tsv")
-        if not REAL_NTOSKRNL.is_file() or not manifest_path.is_file():
-            self.skipTest("corpus or v29b manifest missing")
+        manifest_path = next(
+            (
+                p for p in (
+                    pathlib.Path("/tmp/flex_native_ntoskrnl_v32/fear_native_manifest.tsv"),
+                    pathlib.Path("/tmp/flex_native_ntoskrnl_v31d/fear_native_manifest.tsv"),
+                    pathlib.Path("/tmp/flex_native_ntoskrnl_v29b/fear_native_manifest.tsv"),
+                )
+                if p.is_file()
+            ),
+            None,
+        )
+        if not REAL_NTOSKRNL.is_file() or manifest_path is None:
+            self.skipTest("corpus or native manifest missing")
         entries = fpl.parse_native_manifest(manifest_path)
         thunks, link_rva, svc_rva = fpl._scan_zw_thunks(REAL_NTOSKRNL, entries)
         self.assertEqual(len(thunks), 489)
@@ -1761,9 +1771,9 @@ class TestLinkerSize(unittest.TestCase):
             "}\n"
         )
         dm_out, n_da, _ = fpl._eliminate_dead_mem_and_args(dm_ir)
-        self.assertEqual(n_da, 2)
+        self.assertEqual(n_da, 4)
         self.assertNotIn("ptrtoint", dm_out)
-        self.assertIn("(ptr %arg_0, i64 0, i64 0, i64 0, i64 0)", dm_out)
+        self.assertIn("(ptr %arg_0, i64 undef, i64 undef, i64 undef, i64 undef)", dm_out)
 
     def test_uwop_epilog_sharing(self) -> None:
         fn_tpl = """.globl fn_{i}
@@ -1911,6 +1921,1276 @@ fn_{i}:
         self.assertNotIn("store i64 %r_rest, ptr %arg_0", out)
         self.assertIn("store i64 %__lkf_nsp_0, ptr %arg_0", out)
         self.assertIn("store i64 %__lkf_orig_0, ptr %arg_0", out)
+
+    def test_lower_seh_except1_ir(self) -> None:
+        ll = (
+            'define hidden fastcc noundef i64 @blood$fear_out_fear_out.f_seh_demo$111(ptr %arg_0, i64 %arg_1) align 64 #0 {\n'
+            "entry_alloca:\n"
+            "  %slot_1 = alloca i64, align 8\n"
+            "  store i64 %arg_1, ptr %slot_1, align 8\n"
+            "  br label %bb_0\n"
+            "bb_0:\n"
+            "  %r_e = call fastcc i8 @blood$fear_out_fear_out.fear_seh_enter$b1b8a5(i64 1)\n"
+            "  %r_v = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$603450(ptr %arg_0, i64 %arg_1)\n"
+            "  %r_s = call fastcc i8 @blood$fear_out_fear_out.fear_store_u32$fac91a(ptr %arg_0, i64 %arg_1, i64 42)\n"
+            "  %r_c = call fastcc i64 @blood$fear_out_fear_out.f_sub_140123456$222(ptr %arg_0, i64 %r_v)\n"
+            "  %r_l = call fastcc i8 @blood$fear_out_fear_out.fear_seh_leave$196514(i64 1)\n"
+            "  %r_h = call fastcc i64 @blood$fear_out_fear_out.fear_seh_hit$954095(i64 1)\n"
+            "  %r_ec = call fastcc i64 @blood$fear_out_fear_out.fear_seh_code$540ec8()\n"
+            "  br label %bb_1\n"
+            "bb_1:\n"
+            "  %ph = phi i64 [ %r_ec, %bb_0 ]\n"
+            "  %sum = add i64 %ph, %r_c\n"
+            "  ret i64 %sum\n"
+            "}\n"
+            'define hidden x86_64_sysvcc i64 @blood$fear_out_fear_out.f_sub_140123456$222(ptr %arg_0, i64 %arg_1) #0 {\n'
+            "  ret i64 %arg_1\n"
+            "}\n"
+            'attributes #0 = { nounwind uwtable "target-cpu"="x86-64" }\n'
+        )
+        p1, n1 = fpl._protect_seh_mem_ops_ir(ll)
+        self.assertEqual(n1, 2)
+        self.assertIn("call x86_64_sysvcc i64 @flex_seh_ld64(i64 %arg_1)", p1)
+        self.assertIn("call x86_64_sysvcc void @flex_seh_st32(i64 %arg_1, i64 42)", p1)
+        p2, n2 = fpl._lower_seh_except1_ir(p1)
+        self.assertEqual(n2, 1)
+        self.assertIn("personality ptr @__C_specific_handler", p2)
+        self.assertIn("invoke x86_64_sysvcc i64 @flex_seh_ld64(", p2)
+        self.assertIn("invoke x86_64_sysvcc void @flex_seh_st32(", p2)
+        self.assertIn("invoke fastcc i64 @blood$fear_out_fear_out.f_sub_140123456$222(", p2)
+        self.assertIn("catchswitch within none [label %seh_catch_0] unwind to caller", p2)
+        self.assertIn("call i32 @llvm.eh.exceptioncode(token %__seh_cp_0)", p2)
+        self.assertIn("phi i64 [ %r_ec, %seh_leave_0 ]", p2)
+        self.assertIn("%__seh_v_2 = alloca i64", p2)
+        self.assertNotIn("fear_seh_enter$", p2)
+        self.assertNotIn("fear_seh_hit$", p2)
+        self.assertNotIn("fear_seh_code$", p2)
+        invs = fpl._find_seh_invoked_syms(p2)
+        self.assertEqual(invs, {"blood$fear_out_fear_out.f_sub_140123456$222"})
+        p3, nw = fpl._mark_seh_invoked_weak(p2, invs)
+        self.assertEqual(nw, 1)
+        self.assertIn("define weak x86_64_sysvcc i64 @blood$fear_out_fear_out.f_sub_140123456$222(", p3)
+        self.assertIn(
+            ".seh_handler flex_c_specific_handler_tramp,",
+            fpl._rewrite_seh_handler_asm(".seh_handler __C_specific_handler, @except\n.addrsig_sym __C_specific_handler\n"),
+        )
+        # Verify `_outline_seh_safe_asm` skips faulting memory/`idiv`/epilogues inside
+        # `.seh_handler` procs while allowing pure reg-to-reg Pass 2 outlining.
+        asm_fault = (
+            ".seh_proc foo\n.seh_handler flex_c_specific_handler_tramp, @except\n.seh_endprologue\n"
+            "\tmovq\t(%rdi), %rbx\n\tidivq\t%rcx\n\tmovq\t%rax, (%rsi)\n"
+            "\taddq\t$40, %rsp\n\tpopq\t%rbx\n\tretq\n.seh_endproc\n"
+        ) * 5
+        ol_out, ol_h, _ = fpl._outline_seh_safe_asm(asm_fault)
+        self.assertEqual(ol_h, 0)
+        self.assertEqual(ol_out, asm_fault)
+        asm_pure = (
+            ".seh_proc foo\n.seh_handler flex_c_specific_handler_tramp, @except\n.seh_endprologue\n"
+            "\tmovq\t%rax, %rbx\n\tmovq\t%rcx, %rdx\n\tmovq\t%r8, %r9\n"
+            "\taddq\t$40, %rsp\n\tpopq\t%rbx\n\tretq\n.seh_endproc\n"
+        ) * 5
+        ol_pure_out, ol_pure_h, _ = fpl._outline_seh_safe_asm(asm_pure)
+        self.assertEqual(ol_pure_h, 1)
+        self.assertIn("callq\t__pn_ol_", ol_pure_out)
+        self.assertIn("addq\t$40, %rsp\n\tpopq\t%rbx\n\tretq", ol_pure_out)
+
+    def test_scan_safe_sp_tiers_r11_rbp_alias(self) -> None:
+        manifest_path = next(
+            (
+                p for p in (
+                    pathlib.Path("/tmp/flex_native_ntoskrnl_v32/fear_native_manifest.tsv"),
+                    pathlib.Path("/tmp/flex_native_ntoskrnl_v31d/fear_native_manifest.tsv"),
+                )
+                if p.is_file()
+            ),
+            None,
+        )
+        if not REAL_NTOSKRNL.is_file() or manifest_path is None:
+            self.skipTest("corpus or native manifest missing")
+        mx = fpl._scan_safe_sp_tiers(REAL_NTOSKRNL, fpl.parse_native_manifest(manifest_path))
+        self.assertGreaterEqual(mx.get(0x85d690, 999), 48)
+        self.assertGreaterEqual(mx.get(0x87f780, 999), 64)
+        self.assertGreaterEqual(mx.get(0x919c80, 999), 72)
+        self.assertGreaterEqual(mx.get(0x21d710, 999), 32)
+        self.assertNotIn(0x876db0, mx)
+        mf = fpl.parse_native_manifest(manifest_path)
+        tiers = fpl._classify_sp_tiers(mf, mx)
+        self.assertNotIn(0x84296c, tiers["sp8_rvas"])
+        self.assertIn(0x84296c, tiers["sp14_rvas"])
+        self.assertIn(0x84296c, tiers["sp28_rvas"])
+        # Even an unknown future `safe=0` reason must not silently fall into `sp8` without a proof.
+        fake = [fpl.ManifestEntry(rva=0x123400, size=64, name="f_fake", export_sym="-", native_sym="-", safe=0, reason="future_reason", preserve_rax=0)]
+        ft = fpl._classify_sp_tiers(fake, {})
+        self.assertIn(0x123400, ft["sp28_rvas"])
+        self.assertNotIn(0x123400, ft["sp8_rvas"])
+        self.assertNotIn(0x123400, ft["sp8_mem_rvas"])
+        # Out-of-image driver callbacks (e.g. CI.dll up to [sp+0x80]) dispatch to sp18/sp18_mem
+        # (14 stack args up to [sp+0x90], 2 slots of headroom, -112 B stack vs sp28/sp_mem28).
+        rt_s = (pathlib.Path(__file__).resolve().parents[1] / "blood" / "rt" / "flex_native_rt.S").read_text(encoding="utf-8")
+        for target_lbl in ("flex_native_call_x64_sp18", "flex_native_call_x64_sp18_mem", "flex_sysv_call_x64_sp18", "flex_sysv_call_x64_sp18_mem"):
+            self.assertIn(f"jae     {target_lbl}", rt_s)
+        self.assertNotIn("jae     flex_native_call_x64_sp14", rt_s)
+        self.assertNotIn("jae     flex_sysv_call_x64_sp14", rt_s)
+        self.assertNotIn("jae     flex_native_call_x64_sp28", rt_s)
+        self.assertNotIn("jae     flex_sysv_call_x64_sp28", rt_s)
+
+    def test_direct_enter_trampoline_copies_retaddr(self) -> None:
+        import struct as _st
+        for has_xmm in (False, True):
+            for rax_mode in (0, 1, 2):
+                code = fpl._emit_direct_enter_trampoline(0x1000, 0x0, 128, rax_mode, has_xmm=has_xmm)
+                push_bytes = 0x48 if rax_mode != 0 else 0x40
+                frame = fpl._de_frame_size(128, has_xmm, rax_mode)
+                orig_sp_off = frame + push_bytes + 0x08
+                want_ra = b"\x4C\x8B\x9C\x24" + _st.pack("<I", orig_sp_off) + b"\x4D\x89\x5A\x00"
+                self.assertIn(want_ra, code, f"missing retaddr copy for has_xmm={has_xmm} rax_mode={rax_mode}")
+
+    def test_caller_sp_bridges_and_thunks(self) -> None:
+        sym_sp = "blood$fear_out_fear_out.f_sub_1402b2318$84af89cbfc59cee8ed3563a53a082acd"
+        sym_m = "blood$fear_out_fear_out.f_sub_14029f1e0$e00f118e066723f46885eba33a4d2de2"
+        bridge_map = {sym_sp: (0x2b2318, False), sym_m: (0x29f1e0, True)}
+        ir = f'''target triple = "{fpl.TARGET_TRIPLE}"
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_small$1111(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_0 = alloca [64 x i8], align 16
+  %r = call x86_64_sysvcc noundef i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  %r2 = tail call x86_64_sysvcc i64 @{sym_m}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_ra_nosargs$2222(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_1 = alloca [112 x i8], align 16
+  %__lkf_r_1 = call {{ i64, ptr }} asm sideeffect "call flex_lkf_enter_ra_nosargs", "=r"(ptr %arg_0)
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_big_ci$3333(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_2 = alloca [672 x i8], align 16
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_sargs$4444(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_3 = alloca [64 x i8], align 16
+  %__lkf_r_3 = call {{ i64, ptr }} asm sideeffect "call flex_lkf_enter", "=r"(ptr %arg_0)
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_s16$5555(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_4 = alloca [64 x i8], align 16
+  %__lkf_r_4 = call {{ i64, ptr }} asm sideeffect "call flex_lkf_enter_s16", "=r"(ptr %arg_0)
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+'''
+        out, used = fpl._rewrite_caller_sp_bridges(ir, bridge_map)
+        self.assertEqual(used, ["flex_sp14_b_2b2318", "flex_sp8_b_2b2318", "flex_sp8m_b_29f1e0"])
+        self.assertIn("call x86_64_sysvcc noundef i64 @flex_sp8_b_2b2318(", out)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sp8m_b_29f1e0(", out)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sp14_b_2b2318(", out)
+        # No `nounwind` on thunk decls so SEH `invoke` stays live.
+        self.assertIn("declare x86_64_sysvcc i64 @flex_sp8_b_2b2318(ptr, i64, i64, i64, i64)\n", out)
+        self.assertNotIn("flex_sp8_b_2b2318(ptr, i64, i64, i64, i64) nounwind", out)
+        # `big_ci`, `sargs`, and `s16` must still call the original sp28 bridge symbol.
+        self.assertEqual(out.count(f"@{sym_sp}("), 3)
+        asm = fpl._emit_caller_sp_thunks_asm(used)
+        self.assertIn("pushq $0x2b2318\n    jmp flex_sp8_rva_common", asm)
+        self.assertIn("pushq $0x29f1e0\n    jmp flex_sp8m_rva_common", asm)
+        self.assertIn("pushq $0x2b2318\n    jmp flex_sp14_rva_common", asm)
+        # Also verify dispatch_rax_stub (`_guard_dispatch_icall`) and direct `fear_indirect_call` lowering.
+        disp_sym = "blood$fear_out_fear_out.f_sub_1406b77f0$85dbc26f731657d1aefc15d7ad94449b"
+        ir2 = f'''target triple = "{fpl.TARGET_TRIPLE}"
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_iof$7777(ptr %arg_0, i64 %a0, i64 %a1, i64 %a2, i64 %a3) {{
+entry_alloca:
+  %__lkf_0 = alloca [80 x i8], align 16
+  %r = call x86_64_sysvcc i64 @{disp_sym}(ptr %arg_0, i64 %a0, i64 %a1, i64 %a2, i64 %a3)
+  %r2 = call fastcc i64 @blood$fear_out_fear_out.fear_indirect_call$abcd(ptr %arg_0, i64 %a0, i64 %a0, i64 %a1, i64 %a2, i64 %a3, i64 0, i64 0)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_big$8888(ptr %arg_0, i64 %a0, i64 %a1, i64 %a2, i64 %a3) {{
+entry_alloca:
+  %__lkf_1 = alloca [256 x i8], align 16
+  %r = call x86_64_sysvcc i64 @{disp_sym}(ptr %arg_0, i64 %a0, i64 %a1, i64 %a2, i64 %a3)
+  ret i64 %r
+}}
+'''
+        out2, used2 = fpl._rewrite_caller_sp_bridges(ir2, {}, frozenset({disp_sym}))
+        self.assertEqual(used2, [])
+        self.assertIn("call x86_64_sysvcc i64 @flex_icall_rax_sp14(", out2)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sysv_call_x64_sp14(", out2)
+        self.assertIn("declare x86_64_sysvcc i64 @flex_icall_rax_sp14(ptr, i64, i64, i64, i64)\n", out2)
+        self.assertIn(f"@{disp_sym}(", out2)  # `f_big` stays on sp28
+
+    def test_big_caller_sp_tiers_s2_and_seh_coalesce(self) -> None:
+        # 1. `sargs_mode=True` gives 64 B slack for <=a5 and 80 B for a6/a7 or escapes.
+        b_s2 = (
+            "pub fn f_s2(mut mem: Mem, a0: u64) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp\n"
+            "  let v1 = fear_load_u64(mem, fear_add(r_rsp, 48u64))\n"
+            "  return v1\n"
+            "}\n"
+        )
+        b_s4 = (
+            "pub fn f_s4(mut mem: Mem, a0: u64) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp\n"
+            "  let v1 = fear_load_u64(mem, fear_add(r_rsp, 56u64))\n"
+            "  return v1\n"
+            "}\n"
+        )
+        # Blood array-slot alias `__v[1u64]` (regression test for `f_sub_14092e050` BugCheck 0x50).
+        b_s4_arr = (
+            "pub fn f_s4_arr(mut mem: Mem, a0: u64) -> u64 {\n"
+            "  let r_rsp: u64 = mem.sp\n"
+            "  __v[1u64] = fear_sub(r_rsp, 200u64)\n"
+            "  __v[2u64] = fear_load_u64(mem, fear_add(__v[1u64], 256u64))\n"
+            "  return __v[2u64]\n"
+            "}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(b_s2, sargs_mode=True), 64)
+        self.assertEqual(fpl._compute_fn_home_slack(b_s4, sargs_mode=True), 80)
+        self.assertEqual(fpl._compute_fn_home_slack(b_s4_arr, sargs_mode=True), 80)
+        ir_s2 = (
+            "define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_s2$1111(ptr %arg_0) {\n"
+            "entry_alloca:\n  ret i64 0\n}\n"
+            "define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_ras2$2222(ptr %arg_0) {\n"
+            "entry_alloca:\n  ret i64 0\n}\n"
+        )
+        out_s2, c_s2 = fpl._inject_local_kframe(
+            ir_s2, {"f_s2": 64, "f_ras2": 64},
+            sargs_keys={"f_s2", "f_ras2"},
+            home_slack={"f_s2": 64, "f_ras2": 64},
+            reads_retaddr_keys={"f_ras2"},
+        )
+        self.assertEqual(c_s2, 2)
+        self.assertIn('call flex_lkf_enter_s2"', out_s2)
+        self.assertIn('call flex_lkf_enter_ra_s2"', out_s2)
+        self.assertEqual(out_s2.count("alloca [128 x i8], align 16"), 2)  # 64 + 64
+
+        # 2. Big `nosargs` caller-sp proof: proves sp0/sp8, rejects s2 and tainted/argwin escapes.
+        sym_sp = "blood$fear_out_fear_out.f_sub_1402b2318$84af89cbfc59cee8ed3563a53a082acd"
+        ir_big = f'''target triple = "{fpl.TARGET_TRIPLE}"
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_big0$1111(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_0 = alloca [256 x i8], align 16
+  %__lkf_nsp_0 = add i64 0, 200
+  store i64 %__lkf_nsp_0, ptr %arg_0, align 8
+  %e = load i64, ptr %arg_0, align 8
+  %s1 = call fastcc i64 @blood$fear_out_fear_out.fear_sub$1111(i64 %e, i64 80)
+  %l0 = call fastcc i64 @blood$fear_out_fear_out.fear_add$1111(i64 %s1, i64 16)
+  %st = call fastcc i8 @blood$fear_out_fear_out.fear_store_u64$1111(ptr %arg_0, i64 %l0, i64 7)
+  store i64 %s1, ptr %arg_0, align 8
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_big8$2222(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_1 = alloca [256 x i8], align 16
+  %__lkf_nsp_1 = add i64 0, 200
+  store i64 %__lkf_nsp_1, ptr %arg_0, align 8
+  %e = load i64, ptr %arg_0, align 8
+  %s1 = call fastcc i64 @blood$fear_out_fear_out.fear_sub$1111(i64 %e, i64 80)
+  %a4 = call fastcc i64 @blood$fear_out_fear_out.fear_add$1111(i64 %s1, i64 40)
+  %st = call fastcc i8 @blood$fear_out_fear_out.fear_store_u64$1111(ptr %arg_0, i64 %a4, i64 9)
+  store i64 %s1, ptr %arg_0, align 8
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_esc$3333(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_2 = alloca [256 x i8], align 16
+  %__lkf_nsp_2 = add i64 0, 200
+  store i64 %__lkf_nsp_2, ptr %arg_0, align 8
+  %e = load i64, ptr %arg_0, align 8
+  %s1 = call fastcc i64 @blood$fear_out_fear_out.fear_sub$1111(i64 %e, i64 80)
+  %p = call fastcc i64 @blood$fear_out_fear_out.fear_add$1111(i64 %s1, i64 48)
+  %u = call x86_64_sysvcc i64 @blood$fear_out_fear_out.f_other$9999(ptr %arg_0, i64 %p)
+  store i64 %s1, ptr %arg_0, align 8
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+define hidden x86_64_sysvcc noundef i64 @blood$fear_out_fear_out.f_s2_skip$4444(ptr %arg_0) {{
+entry_alloca:
+  %__lkf_3 = alloca [256 x i8], align 16
+  %__lkf_r_3 = call {{ i64, ptr }} asm sideeffect "call flex_lkf_enter_s2", "=r"(ptr %arg_0)
+  %e = load i64, ptr %arg_0, align 8
+  %s1 = call fastcc i64 @blood$fear_out_fear_out.fear_sub$1111(i64 %e, i64 80)
+  store i64 %s1, ptr %arg_0, align 8
+  %r = call x86_64_sysvcc i64 @{sym_sp}(ptr %arg_0, i64 1, i64 2, i64 3, i64 4)
+  ret i64 %r
+}}
+'''
+        out_big, used_big = fpl._rewrite_caller_sp_bridges(ir_big, {sym_sp: (0x2b2318, False)})
+        self.assertEqual(used_big, ["flex_sp0_b_2b2318", "flex_sp8_b_2b2318"])
+        self.assertIn("@flex_sp0_b_2b2318(", out_big)
+        self.assertIn("@flex_sp8_b_2b2318(", out_big)
+        # `f_esc` and `f_s2_skip` remain on original sp28 bridge symbol.
+        self.assertEqual(out_big.count(f"@{sym_sp}("), 2)
+
+        # 3. SEH lowering keeps per-scope funclets (coalescing disabled due to WinEHPrepare cloning).
+        ir_seh = (
+            "define hidden x86_64_sysvcc i64 @f_two_seh(ptr %arg_0) nounwind {\n"
+            "entry_alloca:\n"
+            "  %s0 = alloca i64, align 8\n"
+            "bb_0:\n"
+            "  %e0 = call fastcc i8 @blood$fear_out_fear_out.fear_seh_enter$1111(ptr %arg_0)\n"
+            "  %a = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$1111(ptr %arg_0, i64 4096)\n"
+            "  %l0 = call fastcc i8 @blood$fear_out_fear_out.fear_seh_leave$1111(ptr %arg_0)\n"
+            "  %e1 = call fastcc i8 @blood$fear_out_fear_out.fear_seh_enter$1111(ptr %arg_0)\n"
+            "  %b = call fastcc i64 @blood$fear_out_fear_out.fear_load_u64$1111(ptr %arg_0, i64 8192)\n"
+            "  %l1 = call fastcc i8 @blood$fear_out_fear_out.fear_seh_leave$1111(ptr %arg_0)\n"
+            "  %r = add i64 %a, %b\n"
+            "  ret i64 %r\n"
+            "}\n"
+        )
+        out_seh, n_sc = fpl._lower_seh_except1_ir(ir_seh)
+        self.assertEqual(n_sc, 2)
+        self.assertIn("seh_catch_0:", out_seh)
+        self.assertIn("seh_catch_1:", out_seh)
+        self.assertNotIn("seh_catch_shared:", out_seh)
+        self.assertIn("unwind label %seh_disp_0", out_seh)
+        self.assertIn("unwind label %seh_disp_1", out_seh)
+
+        # 4. `returns_stack_ptr` guard in `_scan_safe_sp_tiers` source check + live check if corpus present.
+        src = pathlib.Path(fpl.__file__).read_text(encoding="utf-8")
+        self.assertIn('"returns_stack_ptr" not in reason_by_rva.get(r, "")', src)
+        man_p = pathlib.Path("/tmp/flex_native_ntoskrnl_v34/fear_native_manifest.tsv")
+        if REAL_NTOSKRNL.is_file() and man_p.is_file():
+            eff = fpl.parse_native_manifest(man_p)
+            tiers = fpl._scan_safe_sp_tiers(REAL_NTOSKRNL, eff)
+            for rsp_rva in (0x2f0cbc, 0x312838, 0x36c1d0):
+                self.assertNotIn(rsp_rva, tiers)
+
+    def test_shrink_lkf_dead_shadow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            (d / "mod_0001.blood").write_text(
+                "pub fn f_nosargs_leaf(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  let _ = a0\n"
+                "  return 0u64\n"
+                "}\n"
+                "pub fn f_sargs_callee(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  return fear_load_u64(mem, fear_add(r_rsp, 40u64))\n"
+                "}\n"
+                "pub fn f_ra_callee(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  return fear_load_u64(mem, r_rsp)\n"
+                "}\n"
+                "pub fn f_nonlkf_sp(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  return fear_load_u64(mem, fear_add(r_rsp, 8u64))\n"
+                "}\n"
+                "pub fn f_cold_nosargs(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  let __sp: u64 = mem.sp\n"
+                "  mem.sp = fear_sub(r_rsp, 640u64)\n"
+                "  let r = f_nosargs_leaf(mut mem, a0)\n"
+                "  mem.sp = __sp\n"
+                "  return r\n"
+                "}\n"
+                "pub fn f_call_sargs(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  let v1 = fear_sub(r_rsp, 144u64)\n"
+                "  fear_store_u64(mut mem, fear_add(v1, 40u64), a0)\n"
+                "  let __sp: u64 = mem.sp\n"
+                "  mem.sp = v1\n"
+                "  let r = f_sargs_callee(mut mem, a0)\n"
+                "  mem.sp = __sp\n"
+                "  return r\n"
+                "}\n"
+                "pub fn f_skip_ra(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  mem.sp = fear_sub(r_rsp, 144u64)\n"
+                "  return f_ra_callee(mut mem, a0)\n"
+                "}\n"
+                "pub fn f_skip_nonlkf(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  mem.sp = fear_sub(r_rsp, 144u64)\n"
+                "  return f_nonlkf_sp(mut mem, a0)\n"
+                "}\n"
+                "pub fn f_skip_memsp_expr(mut mem: Mem, a0: u64) -> u64 {\n"
+                "  let r_rsp: u64 = mem.sp\n"
+                "  mem.sp = fear_sub(r_rsp, 144u64)\n"
+                "  fear_store_u64(mut mem, fear_add(mem.sp, 40u64), a0)\n"
+                "  return 0u64\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            lkf = {
+                "f_nosargs_leaf": 16,
+                "f_sargs_callee": 16,
+                "f_ra_callee": 16,
+                "f_cold_nosargs": 640,
+                "f_call_sargs": 144,
+                "f_skip_ra": 144,
+                "f_skip_nonlkf": 144,
+                "f_skip_memsp_expr": 144,
+            }
+            out, n_sh, b_sv = fpl._shrink_lkf_dead_shadow(
+                d, lkf, {"f_ra_callee"}, {"f_sargs_callee"}, set()
+            )
+            self.assertEqual(n_sh, 2)
+            self.assertEqual(out["f_cold_nosargs"], 16)       # 640 -> 16 (all nosargs lkf callees)
+            self.assertEqual(out["f_call_sargs"], 112)        # 144 -> 112 (-104 aligned up)
+            self.assertEqual(out["f_skip_ra"], 144)           # untouched
+            self.assertEqual(out["f_skip_nonlkf"], 144)       # untouched
+            self.assertEqual(out["f_skip_memsp_expr"], 144)   # untouched
+            self.assertEqual(b_sv, (640 - 16) + (144 - 112))
+
+    def test_convert_internal_fastcc_to_sysv(self) -> None:
+        ir = (
+            'declare void @__blood_trap_integer_overflow(ptr)\n'
+            'declare i64 @hal_read_gs_base()\n'
+            'define hidden fastcc i64 @"blood$fear_out_fear_out.fear_sys_rdcr$1"(ptr %a, i64 %b) {\n'
+            '  ret i64 %b\n'
+            '}\n'
+            'define internal void @outlined_ir_func_0(ptr %p, i64 %x) {\n'
+            '  ret void\n'
+            '}\n'
+            'define hidden fastcc i64 @"blood$fear_out_fear_out.flex_nb_1234$2"(i64 %x) {\n'
+            '  %g = call i64 @hal_read_gs_base()\n'
+            '  %r = call fastcc i64 @"blood$fear_out_fear_out.fear_sys_rdcr$1"(ptr null, i64 %g)\n'
+            '  call void @outlined_ir_func_0(ptr null, i64 %r)\n'
+            '  call void @__blood_trap_integer_overflow(ptr null)\n'
+            '  ret i64 %r\n'
+            '}\n'
+        )
+        out, n = fpl._convert_internal_fastcc_to_sysv(ir, include_outlined=True)
+        self.assertGreaterEqual(n, 6)
+        self.assertIn('define hidden x86_64_sysvcc i64 @"blood$fear_out_fear_out.fear_sys_rdcr$1"', out)
+        self.assertIn('define internal x86_64_sysvcc void @outlined_ir_func_0(', out)
+        self.assertIn('call x86_64_sysvcc i64 @flex_sysv_read_gs_base()', out)
+        self.assertIn('call x86_64_sysvcc void @flex_sysv_trap_integer_overflow(ptr null)', out)
+        self.assertIn('call x86_64_sysvcc void @outlined_ir_func_0(', out)
+        self.assertIn('define hidden fastcc i64 @"blood$fear_out_fear_out.flex_nb_1234$2"', out)
+
+    def test_promote_lkf_slots_ir(self) -> None:
+        ir = (
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_ok$1"(ptr %arg_0, i64 %v) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [144 x i8], align 16\n'
+            '  %__lkf_orig_0 = load i64, ptr %arg_0, align 8, !tbaa !0\n'
+            '  %__lkf_base_0 = ptrtoint ptr %__lkf_0 to i64\n'
+            '  %__lkf_nsp_0 = add i64 %__lkf_base_0, 104\n'
+            '  store i64 %__lkf_nsp_0, ptr %arg_0, align 8, !tbaa !0\n'
+            '  %a0 = add i64 %__lkf_base_0, 16\n'
+            '  %p0 = inttoptr i64 %a0 to ptr\n'
+            '  store volatile i64 %v, ptr %p0, align 16, !tbaa !3\n'
+            '  %x = load volatile i32, ptr %p0, align 16, !tbaa !3\n'
+            '  %c = call x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_lkf_safe$2"(ptr %arg_0, i64 %v)\n'
+            '  store i64 %__lkf_orig_0, ptr %arg_0, align 8, !tbaa !0\n'
+            '  ret i64 %c\n'
+            '}\n'
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_esc_xor$3"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [64 x i8], align 16\n'
+            '  %__lkf_base_0 = ptrtoint ptr %__lkf_0 to i64\n'
+            '  %a0 = add i64 %__lkf_base_0, 16\n'
+            '  %p0 = inttoptr i64 %a0 to ptr\n'
+            '  store volatile i64 1, ptr %p0, align 8, !tbaa !3\n'
+            '  %q = xor i64 %a0, 5\n'
+            '  ret i64 %q\n'
+            '}\n'
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_esc_call$4"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [64 x i8], align 16\n'
+            '  %__lkf_base_0 = ptrtoint ptr %__lkf_0 to i64\n'
+            '  %a0 = add i64 %__lkf_base_0, 16\n'
+            '  %p0 = inttoptr i64 %a0 to ptr\n'
+            '  store volatile i64 1, ptr %p0, align 8, !tbaa !3\n'
+            '  %c = call x86_64_sysvcc i64 @"blood$fear_out_fear_out.f_unknown$5"(ptr %arg_0)\n'
+            '  ret i64 %c\n'
+            '}\n'
+        )
+        out, nf, nops = fpl._promote_lkf_slots_ir(ir, {"blood$fear_out_fear_out.f_lkf_safe$2"})
+        self.assertEqual(nf, 1)
+        self.assertEqual(nops, 3)
+        self.assertIn("%p0 = getelementptr inbounds i8, ptr %__lkf_0, i64 16", out)
+        self.assertIn("store i64 %v, ptr %p0, align 16\n", out)
+        self.assertIn("%x = load i32, ptr %p0, align 16\n", out)
+        self.assertEqual(out.count("store volatile i64 1, ptr %p0"), 2)
+
+    def test_ensure_sargs16_in_local_kf_and_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            (d / "fear_native_wrappers_g0.blood").write_text(
+                "// SARGS16 f_big_args\n"
+                "pub fn flex_nb_1234(a0: u64) -> u64 {\n"
+                "    let kframe: [u64; 18] = [0u64; 18]\n"
+                "    f_big_args(mut mem, a0)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            s16 = fpl._scan_sargs16_keys(d)
+            self.assertEqual(s16, {"f_big_args"})
+            with self.assertRaises(ValueError):
+                fpl._scan_direct_enter_targets(d, {}, s16)
+            lkf: dict[str, int] = {}
+            added = fpl._ensure_sargs16_in_local_kf(d, lkf, s16)
+            self.assertEqual(added, 1)
+            self.assertEqual(lkf["f_big_args"], 144)
+            dt = fpl._scan_direct_enter_targets(d, lkf, s16)
+            self.assertEqual(dt["f_big_args"], [(0x1234, 0)])
+
+    def test_hoist_sargs_from_lkf_ir(self) -> None:
+        ir = (
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_hoist_ok$1"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [192 x i8], align 16\n'
+            '  %__lkf_r_0 = call { i64, ptr } asm sideeffect "call flex_lkf_enter_s16", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr %arg_0, ptr %__lkf_0, i64 56)\n'
+            '  %__lkf_orig_0 = extractvalue { i64, ptr } %__lkf_r_0, 0\n'
+            '  %sp = load i64, ptr %arg_0, align 8, !tbaa !0\n'
+            '  %a_loc = add i64 %sp, -16\n'
+            '  %p_loc = inttoptr i64 %a_loc to ptr\n'
+            '  store volatile i64 7, ptr %p_loc, align 1\n'
+            '  %a_40 = add i64 %sp, 40\n'
+            '  %p_40 = inttoptr i64 %a_40 to ptr\n'
+            '  %v_40 = load volatile i64, ptr %p_40, align 1, !tbaa !3\n'
+            '  %a_80 = add i64 %sp, 80\n'
+            '  %p_80 = inttoptr i64 %a_80 to ptr\n'
+            '  %v_80 = load volatile i32, ptr %p_80, align 1\n'
+            '  %z_80 = zext i32 %v_80 to i64\n'
+            '  %sum = add i64 %v_40, %z_80\n'
+            '  store i64 %__lkf_orig_0, ptr %arg_0, align 8\n'
+            '  ret i64 %sum\n'
+            '}\n'
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_hoist_st_skip$2"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_1 = alloca [128 x i8], align 16\n'
+            '  %__lkf_r_1 = call { i64, ptr } asm sideeffect "call flex_lkf_enter_s2", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr %arg_0, ptr %__lkf_1, i64 72)\n'
+            '  %__lkf_orig_1 = extractvalue { i64, ptr } %__lkf_r_1, 0\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %a_40 = add i64 %sp, 40\n'
+            '  %p_40 = inttoptr i64 %a_40 to ptr\n'
+            '  store volatile i64 9, ptr %p_40, align 1\n'
+            '  store i64 %__lkf_orig_1, ptr %arg_0, align 8\n'
+            '  ret i64 0\n'
+            '}\n'
+        )
+        out, n_fn, n_ops, b_saved = fpl._hoist_sargs_from_lkf_ir(ir)
+        self.assertEqual(n_fn, 1)
+        self.assertEqual(n_ops, 2)
+        self.assertEqual(b_saved, 128)
+        self.assertIn("%__lkf_0 = alloca [64 x i8], align 16", out)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sarg_ld64(i64 %__lkf_orig_0, i64 40)", out)
+        self.assertIn("call x86_64_sysvcc i32 @flex_sarg_ld32(i64 %__lkf_orig_0, i64 80)", out)
+        self.assertIn("declare x86_64_sysvcc i32 @flex_sarg_ld32(i64, i64) nounwind willreturn memory(read)", out)
+        self.assertIn("declare x86_64_sysvcc i64 @flex_sarg_ld64(i64, i64) nounwind willreturn memory(read)", out)
+        self.assertIn("call flex_lkf_enter_s2", out)  # mutated off=40 stays skipped
+
+    def test_hoist_sargs_chained_neg_plus_pos_and_escape(self) -> None:
+        ir = (
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_chain_ok$1"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [208 x i8], align 16\n'
+            '  %__lkf_r_0 = call { i64, ptr } asm sideeffect "call flex_lkf_enter", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr nonnull %arg_0, ptr nonnull %__lkf_0, i64 136)\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %base = add i64 %sp, -100\n'
+            '  %a48 = add i64 %base, 148\n'
+            '  %p48 = inttoptr i64 %a48 to ptr\n'
+            '  %v48 = load volatile i64, ptr %p48, align 1\n'
+            '  %__lkf_orig_0 = extractvalue { i64, ptr } %__lkf_r_0, 0\n'
+            '  store i64 %__lkf_orig_0, ptr %arg_0, align 8\n'
+            '  ret i64 %v48\n'
+            '}\n'
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_chain_esc$2"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_1 = alloca [208 x i8], align 16\n'
+            '  %__lkf_r_1 = call { i64, ptr } asm sideeffect "call flex_lkf_enter", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr nonnull %arg_0, ptr nonnull %__lkf_1, i64 136)\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %base = add i64 %sp, -100\n'
+            '  %slot = alloca i64, align 8\n'
+            '  store i64 %base, ptr %slot, align 8\n'
+            '  %__lkf_orig_1 = extractvalue { i64, ptr } %__lkf_r_1, 0\n'
+            '  store i64 %__lkf_orig_1, ptr %arg_0, align 8\n'
+            '  ret i64 0\n'
+            '}\n'
+        )
+        out, n_fn, n_ops, b_saved = fpl._hoist_sargs_from_lkf_ir(ir)
+        self.assertEqual(n_fn, 1)
+        self.assertEqual(n_ops, 1)
+        self.assertEqual(b_saved, 64)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sarg_ld64(i64 %__lkf_orig_0, i64 48)", out)
+        self.assertIn("call flex_lkf_enter", out)  # f_chain_esc stays skipped
+
+    def test_hoist_sargs_neg_call_arg_allowed_and_indirect_rejected(self) -> None:
+        ir = (
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_neg_call$1"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [208 x i8], align 16\n'
+            '  %__lkf_r_0 = call { i64, ptr } asm sideeffect "call flex_lkf_enter", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr nonnull %arg_0, ptr nonnull %__lkf_0, i64 136)\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %loc = add i64 %sp, -120\n'
+            '  %a48 = add i64 %sp, 48\n'
+            '  %p48 = inttoptr i64 %a48 to ptr\n'
+            '  %v48 = load volatile i64, ptr %p48, align 1\n'
+            '  %r = call x86_64_sysvcc i64 @child(ptr %arg_0, i64 %loc, i64 %v48)\n'
+            '  %__lkf_orig_0 = extractvalue { i64, ptr } %__lkf_r_0, 0\n'
+            '  store i64 %__lkf_orig_0, ptr %arg_0, align 8\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_neg_ind$2"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_1 = alloca [208 x i8], align 16\n'
+            '  %__lkf_r_1 = call { i64, ptr } asm sideeffect "call flex_lkf_enter", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr nonnull %arg_0, ptr nonnull %__lkf_1, i64 136)\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %loc = add i64 %sp, -120\n'
+            '  %r = call i64 %loc(i64 0)\n'
+            '  %__lkf_orig_1 = extractvalue { i64, ptr } %__lkf_r_1, 0\n'
+            '  store i64 %__lkf_orig_1, ptr %arg_0, align 8\n'
+            '  ret i64 %r\n'
+            '}\n'
+        )
+        out, n_fn, n_ops, b_saved = fpl._hoist_sargs_from_lkf_ir(ir)
+        self.assertEqual(n_fn, 1)
+        self.assertEqual(n_ops, 1)
+        self.assertEqual(b_saved, 64)
+        self.assertIn("call x86_64_sysvcc i64 @flex_sarg_ld64(i64 %__lkf_orig_0, i64 48)", out)
+        self.assertIn("call flex_lkf_enter", out)  # f_neg_ind stays skipped
+
+    def test_downgrade_de_mem_modes_and_trampolines(self) -> None:
+        ir = (
+            '@flex_nx_0_1111 = dso_local alias i64 (ptr, i64, i64, i64, i64, i64, i64), ptr @fn_nm\n'
+            '@flex_nx_0_1111a = dso_local unnamed_addr alias i64 (ptr, i64, i64, i64, i64, i64, i64), ptr @"blood$q"\n'
+            '@flex_nx_0_2222 = dso_local alias i64 (ptr, i64, i64, i64, i64, i64, i64), ptr @fn_ns\n'
+            '@flex_nx_0_3333 = dso_local alias i64 (ptr, i64, i64, i64, i64, i64, i64), ptr @fn_full\n'
+            'define dso_local x86_64_sysvcc i64 @flex_nx_0_4444(ptr noalias nocapture nonnull readnone align 8 dereferenceable(64) %arg_0, i64 %1) #0 {\n'
+            '  ret i64 %1\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_nm(ptr noalias dereferenceable(64) %0, i64 %1) #0 {\n'
+            '  %r = add i64 %1, 1\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @"blood$q"(ptr noalias noundef nonnull align 8 dereferenceable(64) %arg_0, i64 %1) #0 {\n'
+            '  ret i64 %1\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_ns(ptr %0, i64 %1) {\n'
+            '  %sp = load i64, ptr %0, align 8\n'
+            '  %n = add i64 %sp, -16\n'
+            '  store i64 %n, ptr %0, align 8\n'
+            '  ret i64 %1\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_full(ptr %0, i64 %1) {\n'
+            '  %g = getelementptr inbounds i8, ptr %0, i64 16\n'
+            '  %v = load i64, ptr %g, align 8\n'
+            '  ret i64 %v\n'
+            '}\n'
+        )
+        out, renames, n_nm, n_ns, n_nr = fpl._downgrade_de_mem_modes_ir(ir)
+        self.assertEqual((n_nm, n_ns, n_nr), (3, 1, 1))
+        self.assertEqual(
+            renames,
+            {
+                "flex_nx_0_1111": "flex_nm_0_1111",
+                "flex_nx_0_1111a": "flex_nm_0_1111a",
+                "flex_nx_0_2222": "flex_ns_0_2222",
+                "flex_nx_0_3333": "flex_nr_0_3333",
+                "flex_nx_0_4444": "flex_nm_0_4444",
+            },
+        )
+        self.assertIn("@flex_nm_0_1111 = dso_local alias", out)
+        self.assertIn("@flex_nm_0_1111a = dso_local unnamed_addr alias", out)
+        self.assertIn("@flex_ns_0_2222 = dso_local alias", out)
+        self.assertIn("@flex_nr_0_3333 = dso_local alias", out)
+        self.assertIn("define dso_local x86_64_sysvcc i64 @flex_nm_0_4444(", out)
+
+        for rax_m in (0, 1):
+            for mk, exp_frame in (
+                (1, 0x10 + (8 if rax_m else 0)),
+                (2, 8 if rax_m else 0),
+                (3, 0x20 + (8 if rax_m else 0)),
+            ):
+                dm = fpl._encode_de_mode(rax_m, 0, False, mk)
+                self.assertEqual(fpl._decode_de_mode_ex(dm), (rax_m, 0, False, mk))
+                self.assertEqual(fpl._de_frame_size(0, False, rax_m, mk), exp_frame)
+                code = fpl._emit_direct_enter_trampoline(0x1000, 0, 0, rax_m, has_xmm=False, mem_kind=mk)
+                uw = fpl._direct_enter_unwind_info(0, has_xmm=False, rax_mode=rax_m, mem_kind=mk)
+                self.assertEqual(len(uw), fpl.DE_UNWIND_INFO_SIZE)
+                if mk == 2 and rax_m == 0:
+                    self.assertNotIn(b"\x48\x81\xEC", code)
+                    self.assertIn(b"\x31\xFF", code)
+                if mk == 3 and rax_m == 0:
+                    self.assertIn(b"\x48\x81\xEC\x20\x00\x00\x00", code)
+                    self.assertIn(b"\x48\x89\x44\x24\x18", code)
+                    self.assertNotIn(b"\x75\xF4", code)
+
+    def test_downgrade_de_mem_modes_interprocedural_sp_only(self) -> None:
+        ir = (
+            '@flex_nx_0_1001 = dso_local alias i64 (ptr, i64), ptr @fn_chain\n'
+            '@flex_nx_0_1002 = dso_local alias i64 (ptr, i64), ptr @fn_lkf\n'
+            '@flex_nx_0_1003 = dso_local alias i64 (ptr, i64), ptr @fn_bad_chain\n'
+            '@flex_nx_0_1004 = dso_local alias i64 (ptr, i64), ptr @fn_ind\n'
+            '@flex_nx_0_1005 = dso_local alias i64 (ptr, i64), ptr @fn_arg1\n'
+            '@flex_nx_0_1006 = dso_local alias i64 (ptr, i64), ptr @fn_rec_a\n'
+            '@flex_nx_0_1007 = dso_local alias i64 (ptr, i64), ptr @fn_ext\n'
+            '@flex_nx_0_1008 = dso_local alias i64 (ptr, i64), ptr @fn_memset\n'
+            '@flex_nx_0_1009 = dso_local alias i64 (ptr, i64), ptr @fn_byval\n'
+            '@flex_nx_0_1010 = dso_local alias i64 (ptr, i64), ptr @fn_icall\n'
+            '@flex_nx_0_1011 = dso_local alias i64 (ptr, i64), ptr @fn_spmem\n'
+            '@flex_nx_0_1012 = dso_local alias i64 (ptr, i64), ptr @fn_gep_esc\n'
+            '@flex_nx_0_1013 = dso_local alias i64 (ptr, i64), ptr @fn_hyphen\n'
+            '@fn_alias_leaf = hidden alias i64 (ptr, i64), ptr @fn_leaf_sp\n'
+            'declare i64 @ext_fn(ptr, i64)\n'
+            'declare x86_64_sysvcc i64 @flex_icall_rax_sp8(ptr, i64, i64, i64, i64)\n'
+            'declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp_mem(i64, i64, i64, i64, i64, ptr)\n'
+            'declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)\n'
+            'define hidden x86_64_sysvcc i64 @fn_leaf_sp(ptr noundef %0, i64 %1) {\n'
+            '  %sp = load i64, ptr %0, align 8\n'
+            '  store i64 %sp, ptr %0, align 8\n'
+            '  ret i64 %1\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_chain(ptr %0, i64 %1) {\n'
+            '  %r = tail call x86_64_sysvcc i64 @fn_alias_leaf(ptr nonnull align 8 dereferenceable(64) %0, i64 %1) #0\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_lkf(ptr %0, i64 %1) {\n'
+            '  %buf = alloca [128 x i8], align 16\n'
+            '  %r = call { i64, ptr } asm sideeffect "call flex_lkf_enter_s2", "={rax},={r10},{rdi},1,{r11},~{r9},~{dirflag},~{fpsr},~{flags},~{memory}"(ptr nonnull %0, ptr %buf, i64 48)\n'
+            '  %o = extractvalue { i64, ptr } %r, 0\n'
+            '  %v = call x86_64_sysvcc i64 @fn_leaf_sp(ptr %0, i64 %o)\n'
+            '  ret i64 %v\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_full_callee(ptr %0, i64 %1) {\n'
+            '  %g = getelementptr inbounds i8, ptr %0, i64 48\n'
+            '  %v = load i64, ptr %g, align 8\n'
+            '  ret i64 %v\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_bad_chain(ptr %0, i64 %1) {\n'
+            '  %r = call x86_64_sysvcc i64 @fn_full_callee(ptr %0, i64 %1)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_ind(ptr %0, i64 %1) {\n'
+            '  %fp = inttoptr i64 %1 to ptr\n'
+            '  %r = call x86_64_sysvcc i64 %fp(ptr %0, i64 0)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_arg1(ptr %0, i64 %1) {\n'
+            '  %r = call x86_64_sysvcc i64 @fn_leaf_sp(ptr %0, ptr %0)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_rec_a(ptr %0, i64 %1) {\n'
+            '  %r = call x86_64_sysvcc i64 @fn_rec_b(ptr %0, i64 %1)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_rec_b(ptr %0, i64 %1) {\n'
+            '  %sp = load i64, ptr %0, align 8\n'
+            '  %r = call x86_64_sysvcc i64 @fn_rec_a(ptr %0, i64 %sp)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_ext(ptr %0, i64 %1) {\n'
+            '  %r = call i64 @ext_fn(ptr %0, i64 %1)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_memset(ptr %0, i64 %1) {\n'
+            '  call void @llvm.memset.p0.i64(ptr %0, i8 0, i64 64, i1 false)\n'
+            '  ret i64 %1\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_byval(ptr %0, i64 %1) {\n'
+            '  %r = call x86_64_sysvcc i64 @fn_leaf_sp(ptr byval(i64) %0, i64 %1)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_icall(ptr %0, i64 %1) {\n'
+            '  %r = call x86_64_sysvcc i64 @flex_icall_rax_sp8(ptr nonnull %0, i64 %1, i64 0, i64 0, i64 0)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_spmem(ptr %0, i64 %1) {\n'
+            '  %r = call x86_64_sysvcc i64 @flex_sysv_call_x64_sp_mem(i64 %1, i64 0, i64 0, i64 0, i64 0, ptr nonnull %0)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_gep_esc(ptr %0, i64 %1) {\n'
+            '  %g = getelementptr inbounds i8, ptr %0, i64 16\n'
+            '  %r = call i64 @ext_fn(ptr %g, i64 %1)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc i64 @fn_hyphen(ptr %0, i64 %1) {\n'
+            '  %r.i1.pre-phi = load i64, ptr %0, align 8\n'
+            '  store i64 %r.i1.pre-phi, ptr %0, align 8, !tbaa !0\n'
+            '  ret i64 %r.i1.pre-phi\n'
+            '}\n'
+        )
+        out, renames, n_nm, n_ns, n_nr = fpl._downgrade_de_mem_modes_ir(ir)
+        self.assertEqual((n_nm, n_ns, n_nr), (0, 4, 1))
+        self.assertEqual(
+            renames,
+            {
+                "flex_nx_0_1001": "flex_ns_0_1001",
+                "flex_nx_0_1002": "flex_ns_0_1002",
+                "flex_nx_0_1006": "flex_ns_0_1006",
+                "flex_nx_0_1010": "flex_nr_0_1010",
+                "flex_nx_0_1013": "flex_ns_0_1013",
+            },
+        )
+        self.assertIn("@flex_ns_0_1001 = dso_local alias", out)
+        self.assertIn("@flex_ns_0_1002 = dso_local alias", out)
+        self.assertIn("@flex_ns_0_1006 = dso_local alias", out)
+        self.assertIn("@flex_nr_0_1010 = dso_local alias", out)
+        self.assertIn("@flex_ns_0_1013 = dso_local alias", out)
+        for stayed in ("1003", "1004", "1005", "1007", "1008", "1009", "1011", "1012"):
+            self.assertIn(f"@flex_nx_0_{stayed} = dso_local alias", out)
+
+    def test_downgrade_de_mem_modes_internally_called_and_bkt1_kept(self) -> None:
+        ir = (
+            '@g = private constant [15 x i8] c"flex_nx_0_9999\\00"\n'
+            'define dso_local x86_64_sysvcc i64 @flex_nx_0_2001(ptr %0, i64 %1) {\n'
+            '  ret i64 %1\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_nx_0_2002(ptr %0, i64 %1) {\n'
+            '  %r = call x86_64_sysvcc i64 @flex_nx_0_2001(ptr %0, i64 %1)\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_nx_1_2003(ptr %0, i64 %1) {\n'
+            '  ret i64 %1\n'
+            '}\n'
+            'define dso_local x86_64_sysvcc i64 @flex_nx_0_9999(ptr %0, i64 %1) {\n'
+            '  ret i64 %1\n'
+            '}\n'
+        )
+        out, renames, n_nm, n_ns, n_nr = fpl._downgrade_de_mem_modes_ir(ir)
+        self.assertEqual((n_nm, n_ns, n_nr), (2, 0, 0))
+        self.assertEqual(renames, {"flex_nx_0_2001": "flex_nm_0_2001", "flex_nx_0_2002": "flex_nm_0_2002"})
+        self.assertIn("define dso_local x86_64_sysvcc i64 @flex_nm_0_2001(", out)
+        self.assertIn("call x86_64_sysvcc i64 @flex_nm_0_2001(", out)
+        self.assertIn("define dso_local x86_64_sysvcc i64 @flex_nm_0_2002(", out)
+        self.assertIn("define dso_local x86_64_sysvcc i64 @flex_nx_1_2003(", out)
+        self.assertIn("define dso_local x86_64_sysvcc i64 @flex_nx_0_9999(", out)
+
+    def test_lkf_home_slack_and_dead_shadow_conservative_on_array_banks(self) -> None:
+        chunked_fn = (
+            "pub fn f_chunked(mut mem: Mem, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64, a5: u64) -> u64 {\n"
+            "    let r_rsp: u64 = mem.sp\n"
+            "    let __v: [u64; 32] = [0u64; 32]\n"
+            "    let __r: [u64; 2] = [a0, r_rsp]\n"
+            "    0u64\n"
+            "}\n"
+            "fn f_chunked__c0(mut mem: Mem, mut __st: [u64], mut __v: [u64], __r: [u64]) {\n"
+            "    fear_store_u32(mut mem, fear_add(__r[1u64], 24u64), 1u64)\n"
+            "}\n"
+        )
+        self.assertEqual(fpl._compute_fn_home_slack(chunked_fn, sargs_mode=False), 48)
+        self.assertEqual(fpl._compute_fn_home_slack(chunked_fn, sargs_mode=True), 80)
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            (d / "mod_0001.blood").write_text(chunked_fn, encoding="utf-8")
+            shrunk, n_sh, b_saved = fpl._shrink_lkf_dead_shadow(
+                d, {"f_chunked": 216}, set(), set(), set()
+            )
+            self.assertEqual((n_sh, b_saved), (0, 0))
+            self.assertEqual(shrunk["f_chunked"], 216)
+
+    def test_specialize_fear_vec_ir_swar_parity(self) -> None:
+        ir = (
+            "%S_v = type { i64, i64, i64, i64 }\n"
+            "define i64 @test_vec() {\n"
+            "  %d = alloca %S_v, align 8\n"
+            "  %a = alloca %S_v, align 8\n"
+            "  %b = alloca %S_v, align 8\n"
+            "  call fastcc void @blood$fear_out_fear_out.fear_v_bin$20dfd5dd8e54ddc77b1897e34ea69df3(ptr sret(%S_v) align 8 %d, i64 24, i64 3, i64 128, ptr %a, ptr %b)\n"
+            "  call fastcc void @blood$fear_out_fear_out.fear_v_bin$20dfd5dd8e54ddc77b1897e34ea69df3(ptr sret(%S_v) align 8 %d, i64 61, i64 1, i64 128, ptr %a, ptr %b)\n"
+            "  call fastcc void @blood$fear_out_fear_out.fear_v_un_imm$9f0bc49cb2e98fc6c636e24e9c45e7ee(ptr sret(%S_v) align 8 %d, i64 52, i64 0, i64 128, ptr %a, i64 5)\n"
+            "  call fastcc void @blood$fear_out_fear_out.fear_v_bin_imm$d78b789d8309e27525814e4d568f3823(ptr sret(%S_v) align 8 %d, i64 71, i64 0, i64 256, ptr %a, ptr %b, i64 49)\n"
+            "  call fastcc void @blood$fear_out_fear_out.fear_v_bin_imm$d78b789d8309e27525814e4d568f3823(ptr sret(%S_v) align 8 %d, i64 93, i64 4, i64 128, ptr %a, ptr %b, i64 16)\n"
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out, n_rw, n_hlp = fpl._specialize_fear_vec_ir(ir)
+        self.assertEqual((n_rw, n_hlp), (4, 4))
+        self.assertIn("@__pn_vec_bin_24_3_128(", out)
+        self.assertIn("@__pn_vec_bin_61_1_128(", out)
+        self.assertIn("@__pn_vec_un_imm_52_0_128_5(", out)
+        self.assertIn("@__pn_vec_bin_imm_71_0_256_49(", out)
+        self.assertIn("@blood$fear_out_fear_out.fear_v_bin_imm$d78b789d8309e27525814e4d568f3823(", out)
+        self.assertIn("entry:", out)
+        self.assertIn("phi i64 [ 0, %entry ]", out)
+        self.assertNotIn("br label %loop\n  %ab =", out)
+
+        # Verify bit-exact execution of every generated SWAR helper via host clang if available.
+        clang_exe = shutil.which("clang")
+        if clang_exe is not None:
+            cases = [
+                ("bin", 16, 0, 128, None), ("bin", 17, 0, 128, None), ("bin", 18, 0, 128, None), ("bin", 19, 0, 128, None),
+                ("bin", 24, 1, 128, None), ("bin", 24, 3, 128, None), ("bin", 24, 3, 256, None), ("bin", 24, 4, 128, None),
+                ("bin", 25, 3, 128, None),
+                ("bin", 42, 1, 128, None), ("bin", 42, 2, 128, None), ("bin", 42, 3, 128, None),
+                ("bin", 48, 3, 128, None), ("bin", 48, 3, 256, None), ("bin", 48, 4, 128, None),
+                ("bin", 49, 3, 128, None), ("bin", 49, 3, 256, None), ("bin", 49, 4, 128, None),
+                ("bin", 61, 1, 128, None), ("bin", 61, 1, 256, None),
+                ("bin", 62, 1, 128, None), ("bin", 62, 2, 128, None), ("bin", 62, 3, 128, None), ("bin", 62, 3, 256, None),
+                ("bin", 62, 4, 128, None), ("bin", 62, 4, 256, None),
+                ("bin", 63, 3, 128, None), ("bin", 63, 3, 256, None), ("bin", 63, 4, 128, None), ("bin", 63, 4, 256, None),
+                ("bin", 67, 4, 128, None), ("bin", 68, 4, 128, None),
+                ("un", 64, 3, 256, None), ("un", 100, 4, 128, None),
+                ("un_imm", 51, 0, 128, 0), ("un_imm", 51, 0, 128, 5), ("un_imm", 51, 0, 128, 8), ("un_imm", 51, 0, 128, 12), ("un_imm", 51, 0, 128, 16),
+                ("un_imm", 52, 0, 128, 0), ("un_imm", 52, 0, 128, 5), ("un_imm", 52, 0, 128, 8), ("un_imm", 52, 0, 128, 12), ("un_imm", 52, 0, 128, 16),
+                ("un_imm", 58, 3, 128, 0x93), ("un_imm", 59, 2, 128, 0x4E), ("un_imm", 60, 2, 128, 0xB1),
+                ("bin_imm", 71, 0, 256, 0x31), ("bin_imm", 71, 0, 256, 0x82),
+                ("bin_imm", 92, 1, 128, 0), ("bin_imm", 92, 1, 128, 7), ("bin_imm", 92, 1, 128, 16), ("bin_imm", 92, 1, 128, 25),
+                ("bin_imm", 86, 1, 128, 5), ("bin_imm", 86, 2, 128, 7),
+            ]
+            # Validate IR syntax + semantics against pure-Python model using clang + execution!
+            ir_lines = [
+                "%S_v = type { i64, i64, i64, i64 }",
+                "declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg) nounwind",
+            ]
+            wrappers = []
+            for idx, (kind, intr, sub, bits, imm) in enumerate(cases):
+                sym = f"h_{idx}"
+                res = fpl._emit_fear_vec_swar_helper(sym, "%S_v", kind, intr, sub, bits, imm)
+                self.assertIsNotNone(res, (kind, intr, sub, bits, imm))
+                d = res[0].replace("available_externally ", "")
+                ir_lines.append(d)
+                if kind in ("bin", "bin_imm"):
+                    wrappers.append(f"define void @w_{idx}(ptr %d, ptr %a, ptr %b) {{ call fastcc void @{sym}(ptr sret(%S_v) align 8 %d, ptr %a, ptr %b) ret void }}")
+                else:
+                    wrappers.append(f"define void @w_{idx}(ptr %d, ptr %a) {{ call fastcc void @{sym}(ptr sret(%S_v) align 8 %d, ptr %a) ret void }}")
+            ir_lines.extend(wrappers)
+
+            def _py_ref(kind: str, intr: int, sub: int, bits: int, imm: int | None, a: bytes, b: bytes) -> bytes:
+                ec = 3 if sub == 0 else sub
+                eb = {1: 8, 2: 16, 3: 32, 4: 64}[ec]
+                esz = eb // 8
+                mask = (1 << eb) - 1
+                nw = 4 if bits >= 256 else 2
+                n128 = 2 if bits >= 256 else 1
+                out = bytearray(32)
+                def gq(buf: bytes, i: int) -> int: return int.from_bytes(buf[i*8:(i+1)*8], "little")
+                def sq(i: int, v: int) -> None: out[i*8:(i+1)*8] = (v & ((1<<64)-1)).to_bytes(8, "little")
+                def ge(buf: bytes, i: int, ebs: int = esz) -> int: return int.from_bytes(buf[i*ebs:(i+1)*ebs], "little")
+                def se(i: int, v: int, ebs: int = esz) -> None: out[i*ebs:(i+1)*ebs] = (v & ((1<<(ebs*8))-1)).to_bytes(ebs, "little")
+                if kind == "bin":
+                    if intr in (16, 17, 18, 19):
+                        for i in range(nw):
+                            av, bv = gq(a, i), gq(b, i)
+                            sq(i, {16: av & bv, 17: av | bv, 18: av ^ bv, 19: (~av) & bv}[intr])
+                    elif intr in (24, 25):
+                        for i in range(bits // eb):
+                            av, bv = ge(a, i), ge(b, i)
+                            se(i, (av + bv) if intr == 24 else (av - bv))
+                    elif intr == 42:
+                        for i in range(bits // eb):
+                            se(i, mask if ge(a, i) == ge(b, i) else 0)
+                    elif intr in (48, 49):
+                        cnt = gq(b, 0)
+                        for i in range(bits // eb):
+                            av = ge(a, i)
+                            se(i, 0 if cnt >= eb else ((av << cnt) if intr == 48 else (av >> cnt)))
+                    elif intr == 61:
+                        for l in range(n128):
+                            base = l * 16
+                            for k in range(16):
+                                ctrl = b[base + k]
+                                out[base + k] = 0 if (ctrl & 0x80) else a[base + (ctrl & 15)]
+                    elif intr in (62, 63):
+                        per = 128 // eb; half = per // 2; off = half if intr == 63 else 0
+                        for l in range(n128):
+                            base = l * per
+                            for k in range(half):
+                                se(base + 2*k, ge(a, base + off + k))
+                                se(base + 2*k + 1, ge(b, base + off + k))
+                    elif intr == 67:
+                        sq(0, gq(a, 0)); sq(1, gq(b, 0)); sq(2, gq(a, 2)); sq(3, gq(b, 2))
+                    elif intr == 68:
+                        sq(0, gq(b, 1)); sq(1, gq(a, 1)); sq(2, gq(b, 3)); sq(3, gq(a, 3))
+                elif kind == "un":
+                    if intr == 64:
+                        v0 = ge(a, 0)
+                        for i in range(bits // eb): se(i, v0)
+                elif kind == "un_imm" and imm is not None:
+                    if intr in (51, 52):
+                        sh = imm & 0xFF
+                        if sh < 16:
+                            for l in range(n128):
+                                base = l * 16
+                                for k in range(16):
+                                    if intr == 51 and k >= sh: out[base + k] = a[base + k - sh]
+                                    elif intr == 52 and k + sh < 16: out[base + k] = a[base + k + sh]
+                    elif intr == 58:
+                        for l in range(n128):
+                            for k in range(4):
+                                se(l*4 + k, ge(a, l*4 + ((imm >> (k*2)) & 3), 4), 4)
+                    elif intr in (59, 60):
+                        for l in range(n128):
+                            for k in range(8):
+                                if intr == 59 and k < 4: sel = (imm >> (k*2)) & 3
+                                elif intr == 60 and k >= 4: sel = 4 + ((imm >> ((k-4)*2)) & 3)
+                                else: sel = k
+                                se(l*8 + k, ge(a, l*8 + sel, 2), 2)
+                elif kind == "bin_imm" and imm is not None:
+                    if intr == 71:
+                        def pick(sel: int) -> tuple[int, int]:
+                            if sel & 8: return (0, 0)
+                            return [(gq(a,0), gq(a,1)), (gq(a,2), gq(a,3)), (gq(b,0), gq(b,1)), (gq(b,2), gq(b,3))][sel & 3]
+                        l0, l1 = pick(imm & 0xF); h0, h1 = pick((imm >> 4) & 0xF)
+                        sq(0, l0); sq(1, l1); sq(2, h0); sq(3, h1)
+                    elif intr == 92:
+                        sh = imm & 0xFF
+                        for l in range(n128):
+                            base = l * 16
+                            for k in range(16):
+                                si = k + sh
+                                out[base + k] = b[base + si] if si < 16 else (a[base + si - 16] if si < 32 else 0)
+                    elif intr == 86:
+                        out[0:16] = a[0:16]
+                        se(imm & ((128 // eb) - 1), ge(b, 0))
+                return bytes(out)
+
+            a_bytes = bytes((i * 37 + 13) & 0xFF for i in range(32))
+            b_bytes = bytes((i * 53 + 7) & 0xFF for i in range(32))
+            b_sh = (3).to_bytes(8, "little") + b_bytes[8:]
+            b_sh_oob = (64).to_bytes(8, "little") + b_bytes[8:]
+            c_src = [
+                "#include <stdint.h>",
+                "#include <stdio.h>",
+                "#include <string.h>",
+            ]
+            for idx, (kind, _, _, _, _) in enumerate(cases):
+                if kind in ("bin", "bin_imm"):
+                    c_src.append(f"extern void w_{idx}(uint8_t*, const uint8_t*, const uint8_t*);")
+                else:
+                    c_src.append(f"extern void w_{idx}(uint8_t*, const uint8_t*);")
+            c_src.append("int main(void) {")
+            def _carr(nm: str, bs: bytes) -> str:
+                return f"const uint8_t {nm}[32] = {{" + ",".join(str(x) for x in bs) + "};"
+            c_src.append(_carr("A", a_bytes))
+            c_src.append(_carr("B0", b_bytes))
+            c_src.append(_carr("BSH", b_sh))
+            c_src.append(_carr("BOOB", b_sh_oob))
+            c_src.append("uint8_t d[32], alias[32];")
+            for idx, (kind, intr, sub, bits, imm) in enumerate(cases):
+                b_opts = [("BSH", b_sh), ("BOOB", b_sh_oob)] if intr in (48, 49) else [("B0", b_bytes)]
+                for bnm, bb in b_opts:
+                    exp = _py_ref(kind, intr, sub, bits, imm, a_bytes, bb)
+                    c_src.append(_carr(f"E_{idx}_{bnm}", exp))
+                    if kind in ("bin", "bin_imm"):
+                        c_src.append(f"memset(d, 0xAA, 32); w_{idx}(d, A, {bnm}); if (memcmp(d, E_{idx}_{bnm}, 32) != 0) {{ printf(\"FAIL {idx} {bnm}\\n\"); return 1; }}")
+                        c_src.append(f"memcpy(alias, A, 32); w_{idx}(alias, alias, {bnm}); if (memcmp(alias, E_{idx}_{bnm}, 32) != 0) {{ printf(\"FAIL ALIAS {idx} {bnm}\\n\"); return 2; }}")
+                    else:
+                        c_src.append(f"memset(d, 0xAA, 32); w_{idx}(d, A); if (memcmp(d, E_{idx}_{bnm}, 32) != 0) {{ printf(\"FAIL {idx}\\n\"); return 1; }}")
+                        c_src.append(f"memcpy(alias, A, 32); w_{idx}(alias, alias); if (memcmp(alias, E_{idx}_{bnm}, 32) != 0) {{ printf(\"FAIL ALIAS {idx}\\n\"); return 2; }}")
+            c_src.append("return 0; }")
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                llp = tdp / "swar.ll"
+                cp = tdp / "chk.c"
+                exep = tdp / "chk"
+                llp.write_text("\n".join(ir_lines) + "\n", encoding="utf-8")
+                cp.write_text("\n".join(c_src) + "\n", encoding="utf-8")
+                subprocess.run([clang_exe, "-O1", str(llp), str(cp), "-o", str(exep)], check=True)
+                subprocess.run([str(exep)], check=True)
+
+    def test_inline_fear_atomic_bt_and_hal_lock_bt(self) -> None:
+        self.assertIn("hal_flex_lock_bt_u16", fpl._NATIVE_INLINE_DEFS)
+        self.assertIn("hal_flex_lock_bt_u32", fpl._NATIVE_INLINE_DEFS)
+        self.assertIn("hal_flex_lock_bt_u64", fpl._NATIVE_INLINE_DEFS)
+        bt_def = fpl._fear_inline_body("fear_atomic_bt", "i64", "blood$fear_out_fear_out.fear_atomic_bt$deadbeef")
+        self.assertIsNotNone(bt_def)
+        clang_exe = shutil.which("clang")
+        if clang_exe is not None:
+            ir = (
+                fpl._NATIVE_INLINE_DEFS["hal_flex_lock_bt_u16"].replace("available_externally ", "dso_local ").replace("alwaysinline ", "")
+                + "\n"
+                + fpl._NATIVE_INLINE_DEFS["hal_flex_lock_bt_u32"].replace("available_externally ", "dso_local ").replace("alwaysinline ", "")
+                + "\n"
+                + fpl._NATIVE_INLINE_DEFS["hal_flex_lock_bt_u64"].replace("available_externally ", "dso_local ").replace("alwaysinline ", "")
+                + "\n"
+                + bt_def.replace("available_externally ", "").replace("alwaysinline ", "")
+                + "\ndefine dso_local i64 @test_bt(ptr %m, i64 %a, i64 %b) {\n"
+                + "  %r = call fastcc i64 @blood$fear_out_fear_out.fear_atomic_bt$deadbeef(ptr %m, i64 0, i64 8, i64 %a, i64 %b)\n"
+                + "  ret i64 %r\n}\n"
+            )
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                llp = tdp / "bt.ll"
+                sp = tdp / "bt.s"
+                llp.write_text(ir, encoding="utf-8")
+                subprocess.run(
+                    [clang_exe, "--target=x86_64-pc-windows-msvc", "-O2", "-mno-sse", "-S", str(llp), "-o", str(sp)],
+                    check=True,
+                )
+                asm = sp.read_text(encoding="utf-8")
+                self.assertIn("lock", asm)
+                self.assertIn("btsq", asm)
+                self.assertIn("btsl", asm)
+                self.assertIn("btsw", asm)
+                self.assertIn("setb", asm)
+                self.assertNotIn("callq", asm[asm.find("test_bt:"):])
+            opt_exe = shutil.which("opt")
+            if opt_exe is not None:
+                # Regression test: LLVM 19 gvn-sink must not fold sibling bts/btr/btc asm calls into select(asm).
+                gv_ir = (
+                    bt_def.replace("available_externally ", "internal ")
+                    + "\ndefine dso_local i64 @test_bt_gvnsink(i1 %c, ptr %m, i64 %a, i64 %b) {\n"
+                    + "  br i1 %c, label %t, label %e\nt:\n"
+                    + "  %r0 = call fastcc i64 @blood$fear_out_fear_out.fear_atomic_bt$deadbeef(ptr %m, i64 0, i64 4, i64 %a, i64 %b)\n"
+                    + "  br label %merge\ne:\n"
+                    + "  %r1 = call fastcc i64 @blood$fear_out_fear_out.fear_atomic_bt$deadbeef(ptr %m, i64 1, i64 4, i64 %a, i64 %b)\n"
+                    + "  br label %merge\nmerge:\n"
+                    + "  %r = phi i64 [ %r0, %t ], [ %r1, %e ]\n"
+                    + "  ret i64 %r\n}\n"
+                )
+                with tempfile.TemporaryDirectory() as td:
+                    tdp = pathlib.Path(td)
+                    llp = tdp / "gv.ll"
+                    llp.write_text(gv_ir, encoding="utf-8")
+                    subprocess.run(
+                        [opt_exe, "-passes=default<Oz>,function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg)", str(llp), "-o", str(tdp / "gv.bc")],
+                        check=True,
+                    )
+
+    def test_inline_fear_sys_cr_msr_tsc(self) -> None:
+        rdcr = fpl._fear_inline_body("fear_sys_rdcr", "i64", "blood$fear_out_fear_out.fear_sys_rdcr$aa")
+        wrcr = fpl._fear_inline_body("fear_sys_wrcr", "i8", "blood$fear_out_fear_out.fear_sys_wrcr$bb")
+        rdtsc = fpl._fear_inline_body("fear_sys_rdtsc", "i64", "blood$fear_out_fear_out.fear_sys_rdtsc$cc")
+        rdmsr = fpl._fear_inline_body("fear_sys_rdmsr", "i64", "blood$fear_out_fear_out.fear_sys_rdmsr$dd")
+        wrmsr = fpl._fear_inline_body("fear_sys_wrmsr", "i8", "blood$fear_out_fear_out.fear_sys_wrmsr$ee")
+        for d in (rdcr, wrcr, rdtsc, rdmsr, wrmsr):
+            self.assertIsNotNone(d)
+        opt_exe = shutil.which("opt")
+        clang_exe = shutil.which("clang")
+        if opt_exe is not None and clang_exe is not None:
+            ir = "\n".join(x.replace("available_externally ", "internal ") for x in (rdcr, wrcr, rdtsc, rdmsr, wrmsr)) + (
+                "\ndefine dso_local i64 @t_cr(i1 %c, ptr %m, i64 %v) {\n"
+                "  br i1 %c, label %a, label %b\na:\n"
+                "  %x0 = call fastcc i64 @blood$fear_out_fear_out.fear_sys_rdcr$aa(ptr %m, i64 8)\n"
+                "  %y0 = call fastcc i8 @blood$fear_out_fear_out.fear_sys_wrcr$bb(ptr %m, i64 8, i64 %v)\n"
+                "  br label %done\nb:\n"
+                "  %x1 = call fastcc i64 @blood$fear_out_fear_out.fear_sys_rdcr$aa(ptr %m, i64 3)\n"
+                "  %y1 = call fastcc i8 @blood$fear_out_fear_out.fear_sys_wrcr$bb(ptr %m, i64 3, i64 %v)\n"
+                "  br label %done\ndone:\n"
+                "  %x = phi i64 [ %x0, %a ], [ %x1, %b ]\n"
+                "  %t = call fastcc i64 @blood$fear_out_fear_out.fear_sys_rdtsc$cc(ptr %m)\n"
+                "  %ms = call fastcc i64 @blood$fear_out_fear_out.fear_sys_rdmsr$dd(ptr %m, i64 16)\n"
+                "  %w = call fastcc i8 @blood$fear_out_fear_out.fear_sys_wrmsr$ee(ptr %m, i64 16, i64 %ms)\n"
+                "  %s = add i64 %x, %t\n"
+                "  ret i64 %s\n}\n"
+            )
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                llp = tdp / "sys.ll"
+                bcp = tdp / "sys.bc"
+                sp = tdp / "sys.s"
+                llp.write_text(ir, encoding="utf-8")
+                subprocess.run(
+                    [opt_exe, "-passes=default<Oz>,function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg)", str(llp), "-o", str(bcp)],
+                    check=True,
+                )
+                subprocess.run(
+                    [clang_exe, "--target=x86_64-pc-windows-msvc", "-O2", "-mno-sse", "-S", str(bcp), "-o", str(sp)],
+                    check=True,
+                )
+                asm = sp.read_text(encoding="utf-8")
+                self.assertIn("%cr8", asm)
+                self.assertIn("%cr3", asm)
+                self.assertIn("rdtsc", asm)
+                self.assertIn("rdmsr", asm)
+                self.assertIn("wrmsr", asm)
+                self.assertNotIn("callq", asm[asm.find("t_cr:"):])
+
+    def test_inline_fear_sys_io_cpuid_cx16(self) -> None:
+        cx16 = fpl._NATIVE_INLINE_DEFS["hal_flex_cmpxchg16b"]
+        cpuid = fpl._fear_inline_body("fear_sys_cpuid", "i64", "blood$fear_out_fear_out.fear_sys_cpuid$a1")
+        cpuid_r = fpl._fear_inline_body("fear_sys_cpuid_reg", "i64", "blood$fear_out_fear_out.fear_sys_cpuid_reg$a2")
+        pin = fpl._fear_inline_body("fear_sys_port_in", "i64", "blood$fear_out_fear_out.fear_sys_port_in$a3")
+        pout = fpl._fear_inline_body("fear_sys_port_out", "i8", "blood$fear_out_fear_out.fear_sys_port_out$a4")
+        ldmx = fpl._fear_inline_body("fear_sys_ldmxcsr", "i8", "blood$fear_out_fear_out.fear_sys_ldmxcsr$a5")
+        stmx = fpl._fear_inline_body("fear_sys_stmxcsr", "i64", "blood$fear_out_fear_out.fear_sys_stmxcsr$a6")
+        cet = fpl._fear_inline_body("fear_sys_cet", "i64", "blood$fear_out_fear_out.fear_sys_cet$a7")
+        swg = fpl._fear_inline_body("fear_sys_swapgs", "i8", "blood$fear_out_fear_out.fear_sys_swapgs$a8")
+        pau = fpl._fear_inline_body("fear_sys_pause", "i8", "blood$fear_out_fear_out.fear_sys_pause$a9")
+        inv = fpl._fear_inline_body("fear_sys_invlpg", "i8", "blood$fear_out_fear_out.fear_sys_invlpg$b0")
+        for d in (cpuid, cpuid_r, pin, pout, ldmx, stmx, cet, swg, pau, inv):
+            self.assertIsNotNone(d)
+        # Ensure _FEAR_INLINE_NAMES covers all new helpers plus rflags_rd/wr_if.
+        for nm in (
+            "fear_sys_rflags_rd", "fear_sys_rflags_wr_if", "fear_sys_pause", "fear_sys_invlpg",
+            "fear_sys_swapgs", "fear_sys_ldmxcsr", "fear_sys_stmxcsr", "fear_sys_cet",
+            "fear_sys_cpuid", "fear_sys_cpuid_reg", "fear_sys_port_in", "fear_sys_port_out",
+        ):
+            self.assertRegex(
+                f"declare hidden fastcc i64 @blood$fear_out_fear_out.{nm}$deadbeef(ptr)",
+                fpl._FEAR_INLINE_DECL_RE,
+            )
+        opt_exe = shutil.which("opt")
+        clang_exe = shutil.which("clang")
+        if opt_exe is not None and clang_exe is not None:
+            defs = [cx16, cpuid, cpuid_r, pin, pout, ldmx, stmx, cet, swg, pau, inv]
+            ir = "\n".join(x.replace("available_externally ", "internal ") for x in defs) + (
+                "\ndefine dso_local i64 @t_sys2(i1 %c, ptr %m, i64 %p, i64 %v) {\n"
+                "  br i1 %c, label %a, label %b\na:\n"
+                "  %i1 = call fastcc i64 @blood$fear_out_fear_out.fear_sys_port_in$a3(ptr %m, i64 %p, i64 1)\n"
+                "  %o1 = call fastcc i8 @blood$fear_out_fear_out.fear_sys_port_out$a4(ptr %m, i64 %p, i64 %v, i64 1)\n"
+                "  br label %done\nb:\n"
+                "  %i2 = call fastcc i64 @blood$fear_out_fear_out.fear_sys_port_in$a3(ptr %m, i64 %p, i64 4)\n"
+                "  %o2 = call fastcc i8 @blood$fear_out_fear_out.fear_sys_port_out$a4(ptr %m, i64 %p, i64 %v, i64 4)\n"
+                "  br label %done\ndone:\n"
+                "  %iv = phi i64 [ %i1, %a ], [ %i2, %b ]\n"
+                "  %c0 = call fastcc i64 @blood$fear_out_fear_out.fear_sys_cpuid$a1(i64 1, i64 0)\n"
+                "  %c2 = call fastcc i64 @blood$fear_out_fear_out.fear_sys_cpuid_reg$a2(i64 7, i64 0, i64 2)\n"
+                "  %mx0 = call fastcc i8 @blood$fear_out_fear_out.fear_sys_ldmxcsr$a5(ptr %m, i64 %v)\n"
+                "  %mx1 = call fastcc i64 @blood$fear_out_fear_out.fear_sys_stmxcsr$a6(ptr %m)\n"
+                "  %ct = call fastcc i64 @blood$fear_out_fear_out.fear_sys_cet$a7(ptr %m, i64 0, i64 %iv)\n"
+                "  %sw = call fastcc i8 @blood$fear_out_fear_out.fear_sys_swapgs$a8(ptr %m)\n"
+                "  %pa = call fastcc i8 @blood$fear_out_fear_out.fear_sys_pause$a9(ptr %m)\n"
+                "  %il = call fastcc i8 @blood$fear_out_fear_out.fear_sys_invlpg$b0(ptr %m, i64 %p)\n"
+                "  %ok = call i8 @hal_flex_cmpxchg16b(i64 %p, i64 %c0, i64 %c2, i64 %ct, i64 %mx1)\n"
+                "  %oz = zext i8 %ok to i64\n"
+                "  ret i64 %oz\n}\n"
+            )
+            with tempfile.TemporaryDirectory() as td:
+                tdp = pathlib.Path(td)
+                llp = tdp / "s2.ll"
+                bcp = tdp / "s2.bc"
+                sp = tdp / "s2.s"
+                llp.write_text(ir, encoding="utf-8")
+                subprocess.run(
+                    [opt_exe, "-passes=default<Oz>,function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg)", str(llp), "-o", str(bcp)],
+                    check=True,
+                )
+                subprocess.run(
+                    [clang_exe, "--target=x86_64-pc-windows-msvc", "-O2", "-mno-sse", "-march=x86-64", "-S", str(bcp), "-o", str(sp)],
+                    check=True,
+                )
+                asm = sp.read_text(encoding="utf-8")
+                for needle in ("cpuid", "inb", "inl", "outb", "outl", "swapgs", "pause", "invlpg", "cmpxchg16b"):
+                    self.assertIn(needle, asm)
+                self.assertNotIn("callq", asm[asm.find("t_sys2:"):])
+
+    def test_regcall_internal_ir_and_bthnk(self) -> None:
+        ir = (
+            'declare x86_64_sysvcc i64 @flex_memset_6c3a40(ptr, i64, i64, i64)\n'
+            '@flex_nx_0_1234 = alias i64 (ptr, i64, i64, i64, i64), ptr @"blood$f_a"\n'
+            'define internal x86_64_sysvcc i64 @"blood$f_a"(ptr %m, i64 %a0, i64 %a1, i64 %a2, i64 %a3) {\n'
+            '  %x = call x86_64_sysvcc i64 @flex_memset_6c3a40(ptr %m, i64 %a0, i64 %a1, i64 %a2)\n'
+            '  %y = call x86_64_sysvcc i64 @"blood$f_b"(ptr %m, i64 %x, i64 %a3, i64 0, i64 0)\n'
+            '  ret i64 %y\n'
+            '}\n'
+            'define internal x86_64_sysvcc i64 @"blood$f_b"(ptr %m, i64 %a0, i64 %a1, i64 %a2, i64 %a3) {\n'
+            '  %z = add i64 %a0, %a1\n'
+            '  ret i64 %z\n'
+            '}\n'
+        )
+        out, nd, nc = fpl._convert_internal_sysv_to_regcall_ir(ir)
+        self.assertEqual(nd, 2)
+        self.assertEqual(nc, 1)
+        self.assertIn('define internal x86_regcallcc i64 @"blood$f_a"', out)
+        self.assertIn('define internal x86_regcallcc i64 @"blood$f_b"', out)
+        self.assertIn('call x86_regcallcc i64 @"blood$f_b"', out)
+        self.assertIn('call x86_64_sysvcc i64 @flex_memset_6c3a40(', out)
+        # Verify regcall trampoline uses mov %r8,%rdi; mov %r9,%rsi and lea (%rsp),%rax / xor %eax,%eax.
+        t_nm = fpl._emit_direct_enter_trampoline(0x2000000, 0x2000000, 0, 0, has_xmm=False, mem_kind=2, regcall=True)
+        self.assertIn(b"\x4c\x89\xc7\x4c\x89\xce\x31\xc0", t_nm)
+        t_sp = fpl._emit_direct_enter_trampoline(0x2000000, 0x2000000, 0, 0, has_xmm=False, mem_kind=1, regcall=True)
+        self.assertIn(b"\x48\x8d\x04\x24", t_sp)
+        t_sysv = fpl._emit_direct_enter_trampoline(0x2000000, 0x2000000, 0, 0, has_xmm=False, mem_kind=2, regcall=False)
+        self.assertEqual(len(t_sysv) - len(t_nm), 3)
 
 
 if __name__ == "__main__":

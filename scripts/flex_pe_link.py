@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v69_tbaa_lkf_small_memset"
+NATIVE_IR_POSTPASS_VERSION = "native_v77_lkf_dead_shadow_lockbt_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
-PAYLOAD_CACHE_VERSION = "payload_dll_v38_tbaa_dm_exact_ol_lkf"
+PAYLOAD_CACHE_VERSION = "payload_dll_v39_seh1"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v4_dm_riprel_lkfsp_irout5_seh_ol_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v17_dm_undef_riprel_lkfsp_sarg_lkfprom_vecswar_inl_sys2_seh1_noirout_ipmask0_ol_seh_p2_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -216,6 +216,14 @@ _NATIVE_INLINE_DEFS: dict[str, str] = {
         "  ret void\n"
         "}"
     ),
+    "hal_flex_cmpxchg16b": (
+        "define available_externally i8 @hal_flex_cmpxchg16b(i64 %addr, i64 %exp_lo, i64 %exp_hi, i64 %des_lo, i64 %des_hi) alwaysinline nounwind {\n"
+        "  %p = inttoptr i64 %addr to ptr\n"
+        '  %r = call { i64, i64, i8 } asm sideeffect "lock cmpxchg16b ($3); sete $2", "={ax},={dx},=q,r,{ax},{dx},{bx},{cx},~{dirflag},~{fpsr},~{flags},~{memory}"(ptr %p, i64 %exp_lo, i64 %exp_hi, i64 %des_lo, i64 %des_hi)\n'
+        "  %ok = extractvalue { i64, i64, i8 } %r, 2\n"
+        "  ret i8 %ok\n"
+        "}"
+    ),
 }
 for _bits in (8, 16, 32, 64):
     _ty = f"i{_bits}"
@@ -368,6 +376,18 @@ _NATIVE_INLINE_DEFS["hal_flex_invlpg"] = (
     "  ret void\n"
     "}"
 )
+_NATIVE_INLINE_DEFS["hal_read_rflags"] = (
+    "define available_externally i64 @hal_read_rflags() alwaysinline nounwind {\n"
+    '  %v = call i64 asm sideeffect "pushfq; popq $0", "=r,~{memory}"()\n'
+    "  ret i64 %v\n"
+    "}"
+)
+_NATIVE_INLINE_DEFS["hal_pause"] = (
+    "define available_externally void @hal_pause() alwaysinline nounwind {\n"
+    '  call void asm sideeffect "pause", "~{memory}"()\n'
+    "  ret void\n"
+    "}"
+)
 for _bits in (8, 16, 32, 64):
     _ty = f"i{_bits}"
     _at_align = _bits // 8
@@ -400,8 +420,41 @@ for _bits in (8, 16, 32, 64):
         f"  ret {_ty} 0\n"
         f"}}"
     )
-# Note: `hal_flex_lock_bt_u{16,32,64}` stay as zero-frame `lock bts/btr/btc` asm leaves in
-# `flex_native_rt.S` (5-byte call sites; avoids LLVM 19 `iroutliner` inline-asm select crash).
+for _bt_bits, _bt_ty, _bt_sfx, _bt_sh, _bt_m in (
+    (16, "i16", "w", 4, 15),
+    (32, "i32", "l", 5, 31),
+    (64, "i64", "q", 0, 0),
+):
+    if _bt_sh:
+        _bt_idx = (
+            f"  %wi = ashr i64 %bit, {_bt_sh}\n"
+            f"  %wp = getelementptr {_bt_ty}, ptr %p, i64 %wi\n"
+            f"  %bm = and i64 %bit, {_bt_m}\n"
+            f"  %bi = trunc i64 %bm to {_bt_ty}\n"
+        )
+        _bt_ptr = "%wp"
+        _bt_arg = f"{_bt_ty} %bi"
+    else:
+        _bt_idx = ""
+        _bt_ptr = "%p"
+        _bt_arg = "i64 %bit"
+    _NATIVE_INLINE_DEFS[f"hal_flex_lock_bt_u{_bt_bits}"] = (
+        f"define available_externally i64 @hal_flex_lock_bt_u{_bt_bits}(i32 %op, i64 %addr, i64 %bit) alwaysinline nounwind {{\n"
+        f"  %p = inttoptr i64 %addr to ptr\n"
+        f"{_bt_idx}"
+        f"  switch i32 %op, label %def [ i32 0, label %bts i32 1, label %btr i32 2, label %btc ]\n"
+        f"bts:\n"
+        f'  %c0 = call i8 asm sideeffect "lock bts{_bt_sfx} $2, ($1); setc $0", "=q,r,r,~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"(ptr {_bt_ptr}, {_bt_arg})\n'
+        f"  %r0 = zext i8 %c0 to i64\n  ret i64 %r0\n"
+        f"btr:\n"
+        f'  %c1 = call i8 asm sideeffect "lock btr{_bt_sfx} $2, ($1); setc $0", "=q,r,r,i,~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"(ptr {_bt_ptr}, {_bt_arg}, i32 0)\n'
+        f"  %r1 = zext i8 %c1 to i64\n  ret i64 %r1\n"
+        f"btc:\n"
+        f'  %c2 = call i8 asm sideeffect "lock btc{_bt_sfx} $2, ($1); setc $0", "=q,r,r,i,i,~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"(ptr {_bt_ptr}, {_bt_arg}, i32 0, i32 0)\n'
+        f"  %r2 = zext i8 %c2 to i64\n  ret i64 %r2\n"
+        f"def:\n  ret i64 0\n"
+        f"}}"
+    )
 
 _NATIVE_INLINE_DECL_RE = re.compile(
     r"^declare\s+(?:\w+\s+)*\S+\s+@(" + "|".join(re.escape(k) for k in sorted(_NATIVE_INLINE_DEFS)) + r")\([^)]*\)\s*(?:nounwind)?\s*$",
@@ -414,7 +467,7 @@ _NATIVE_INLINE_DECL_RE = re.compile(
 _FEAR_INLINE_NAMES = (
     r"fear_(?:load_u(?:8|16|32|64)|store_u(?:8|16|32|64)"
     r"|gs_load_u(?:8|16|32|64)|gs_store_u(?:8|16|32|64)"
-    r"|atomic_(?:mfence|cmpxchg|xadd|xchg|rmw)|sys_(?:cli|sti)|img_va"
+    r"|atomic_(?:mfence|cmpxchg|xadd|xchg|rmw|bt)|sys_(?:cli|sti|rflags_rd|rflags_wr_if|pause|invlpg|swapgs|ldmxcsr|stmxcsr|cet|cpuid|cpuid_reg|port_in|port_out|rdcr|wrcr|rdtsc|rdmsr|wrmsr)|img_va"
     r"|add|sub|mul|neg|not|and|or|xor|shl|shr|undef|signed_lt"
     r"|eq|ne|ult|ule|ugt|uge|slt|sle|sgt|sge|select|mask|sext|trunc|zext"
     r"|sar|sar_w|shl_w|shr_w|rol|ror|rol_w|ror_w|add_carry|sub_borrow"
@@ -1013,6 +1066,166 @@ def _fear_inline_body(
             f"  ret i8 0\n"
             f"}}"
         )
+    if kind == "fear_sys_rdcr" and ret_ty == "i64":
+        def _rdcr_arm(cr: int, n_pad: int) -> str:
+            # Distinct dummy `i` operand arity avoids LLVM 19 gvn-sink merging sibling mov %crN asms.
+            pad_c = ",i" * n_pad
+            pad_a = "".join(", i32 0" for _ in range(n_pad))
+            return (
+                f"cr{cr}:\n"
+                f'  %v{cr} = call i64 asm sideeffect "mov %cr{cr}, $0", "=r{pad_c},~{{memory}}"({pad_a.lstrip(", ")})\n'
+                f"  ret i64 %v{cr}\n"
+            )
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %idx) alwaysinline nounwind {{\n"
+            f"  switch i64 %idx, label %def [ i64 0, label %cr0 i64 2, label %cr2 i64 3, label %cr3 i64 4, label %cr4 i64 8, label %cr8 ]\n"
+            f"{_rdcr_arm(0, 0)}{_rdcr_arm(2, 1)}{_rdcr_arm(3, 2)}{_rdcr_arm(4, 3)}{_rdcr_arm(8, 4)}"
+            f"def:\n  ret i64 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_wrcr" and ret_ty == "i8":
+        def _wrcr_arm(cr: int, n_pad: int, mask15: bool = False) -> str:
+            pad_c = ",i" * n_pad
+            pad_a = "".join(", i32 0" for _ in range(n_pad))
+            val_s = f"%m{cr}" if mask15 else "%val"
+            pre = f"  %m{cr} = and i64 %val, 15\n" if mask15 else ""
+            return (
+                f"cr{cr}:\n{pre}"
+                f'  call void asm sideeffect "mov $0, %cr{cr}", "r{pad_c},~{{memory}}"(i64 {val_s}{pad_a})\n'
+                f"  ret i8 0\n"
+            )
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %idx, i64 %val) alwaysinline nounwind {{\n"
+            f"  switch i64 %idx, label %def [ i64 0, label %cr0 i64 3, label %cr3 i64 4, label %cr4 i64 8, label %cr8 ]\n"
+            f"{_wrcr_arm(0, 0)}{_wrcr_arm(3, 1)}{_wrcr_arm(4, 2)}{_wrcr_arm(8, 3, mask15=True)}"
+            f"def:\n  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_rdtsc" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  %r = call {{ i32, i32 }} asm sideeffect "rdtsc", "={{ax}},={{dx}},~{{memory}}"()\n'
+            f"  %lo = extractvalue {{ i32, i32 }} %r, 0\n"
+            f"  %hi = extractvalue {{ i32, i32 }} %r, 1\n"
+            f"  %lo64 = zext i32 %lo to i64\n"
+            f"  %hi64 = zext i32 %hi to i64\n"
+            f"  %sh = shl i64 %hi64, 32\n"
+            f"  %v = or i64 %sh, %lo64\n"
+            f"  ret i64 %v\n"
+            f"}}"
+        )
+    if kind == "fear_sys_rdmsr" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %msr) alwaysinline nounwind {{\n"
+            f"  %m32 = trunc i64 %msr to i32\n"
+            f'  %r = call {{ i32, i32 }} asm sideeffect "rdmsr", "={{ax}},={{dx}},{{cx}},~{{memory}}"(i32 %m32)\n'
+            f"  %lo = extractvalue {{ i32, i32 }} %r, 0\n"
+            f"  %hi = extractvalue {{ i32, i32 }} %r, 1\n"
+            f"  %lo64 = zext i32 %lo to i64\n"
+            f"  %hi64 = zext i32 %hi to i64\n"
+            f"  %sh = shl i64 %hi64, 32\n"
+            f"  %v = or i64 %sh, %lo64\n"
+            f"  ret i64 %v\n"
+            f"}}"
+        )
+    if kind == "fear_sys_wrmsr" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %msr, i64 %val) alwaysinline nounwind {{\n"
+            f"  %m32 = trunc i64 %msr to i32\n"
+            f"  %lo = trunc i64 %val to i32\n"
+            f"  %hi64 = lshr i64 %val, 32\n"
+            f"  %hi = trunc i64 %hi64 to i32\n"
+            f'  call void asm sideeffect "wrmsr", "{{cx}},{{ax}},{{dx}},~{{memory}}"(i32 %m32, i32 %lo, i32 %hi)\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_pause" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "pause", "~{{memory}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_invlpg" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %addr) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f'  call void asm sideeffect "invlpg ($0)", "r,~{{memory}}"(ptr %p)\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_swapgs" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f'  call void asm sideeffect "swapgs", "~{{memory}}"()\n'
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_ldmxcsr" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %val) alwaysinline nounwind {{\n"
+            f"  ret i8 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_stmxcsr" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem) alwaysinline nounwind {{\n"
+            f"  ret i64 8064\n"
+            f"}}"
+        )
+    if kind == "fear_sys_cet" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %op, i64 %val) alwaysinline nounwind {{\n"
+            f"  ret i64 %val\n"
+            f"}}"
+        )
+    if kind == "fear_sys_cpuid" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %leaf, i64 %subleaf) alwaysinline nounwind {{\n"
+            f"  %l32 = trunc i64 %leaf to i32\n"
+            f"  %s32 = trunc i64 %subleaf to i32\n"
+            f'  %r = call {{ i32, i32, i32, i32 }} asm sideeffect "cpuid", "={{ax}},={{bx}},={{cx}},={{dx}},{{ax}},{{cx}},~{{memory}}"(i32 %l32, i32 %s32)\n'
+            f"  %v0 = extractvalue {{ i32, i32, i32, i32 }} %r, 0\n"
+            f"  %z0 = zext i32 %v0 to i64\n"
+            f"  ret i64 %z0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_cpuid_reg" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(i64 %leaf, i64 %subleaf, i64 %reg) alwaysinline nounwind {{\n"
+            f"  %l32 = trunc i64 %leaf to i32\n"
+            f"  %s32 = trunc i64 %subleaf to i32\n"
+            f'  %r = call {{ i32, i32, i32, i32 }} asm sideeffect "cpuid", "={{ax}},={{bx}},={{cx}},={{dx}},{{ax}},{{cx}},~{{memory}}"(i32 %l32, i32 %s32)\n'
+            f"  switch i64 %reg, label %def [ i64 0, label %r0 i64 1, label %r1 i64 2, label %r2 i64 3, label %r3 ]\n"
+            f"r0:\n  %v0 = extractvalue {{ i32, i32, i32, i32 }} %r, 0\n  %z0 = zext i32 %v0 to i64\n  ret i64 %z0\n"
+            f"r1:\n  %v1 = extractvalue {{ i32, i32, i32, i32 }} %r, 1\n  %z1 = zext i32 %v1 to i64\n  ret i64 %z1\n"
+            f"r2:\n  %v2 = extractvalue {{ i32, i32, i32, i32 }} %r, 2\n  %z2 = zext i32 %v2 to i64\n  ret i64 %z2\n"
+            f"r3:\n  %v3 = extractvalue {{ i32, i32, i32, i32 }} %r, 3\n  %z3 = zext i32 %v3 to i64\n  ret i64 %z3\n"
+            f"def:\n  ret i64 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_port_in" and ret_ty == "i64":
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %port, i64 %w) alwaysinline nounwind {{\n"
+            f"  %p16 = trunc i64 %port to i16\n"
+            f"  switch i64 %w, label %def [ i64 1, label %w1 i64 2, label %w2 i64 4, label %w4 ]\n"
+            f'w1:\n  %v1 = call i8 asm sideeffect "inb $1, $0", "={{ax}},N{{dx}},~{{memory}}"(i16 %p16)\n  %z1 = zext i8 %v1 to i64\n  ret i64 %z1\n'
+            f'w2:\n  %v2 = call i16 asm sideeffect "inw $1, $0", "={{ax}},N{{dx}},i,~{{memory}}"(i16 %p16, i32 0)\n  %z2 = zext i16 %v2 to i64\n  ret i64 %z2\n'
+            f'w4:\n  %v4 = call i32 asm sideeffect "inl $1, $0", "={{ax}},N{{dx}},i,i,~{{memory}}"(i16 %p16, i32 0, i32 0)\n  %z4 = zext i32 %v4 to i64\n  ret i64 %z4\n'
+            f"def:\n  ret i64 0\n"
+            f"}}"
+        )
+    if kind == "fear_sys_port_out" and ret_ty == "i8":
+        return (
+            f"define available_externally fastcc i8 @{sym}(ptr %mem, i64 %port, i64 %val, i64 %w) alwaysinline nounwind {{\n"
+            f"  %p16 = trunc i64 %port to i16\n"
+            f"  switch i64 %w, label %def [ i64 1, label %w1 i64 2, label %w2 i64 4, label %w4 ]\n"
+            f'w1:\n  %v1 = trunc i64 %val to i8\n  call void asm sideeffect "outb $0, $1", "{{ax}},N{{dx}},~{{memory}}"(i8 %v1, i16 %p16)\n  ret i8 0\n'
+            f'w2:\n  %v2 = trunc i64 %val to i16\n  call void asm sideeffect "outw $0, $1", "{{ax}},N{{dx}},i,~{{memory}}"(i16 %v2, i16 %p16, i32 0)\n  ret i8 0\n'
+            f'w4:\n  %v4 = trunc i64 %val to i32\n  call void asm sideeffect "outl $0, $1", "{{ax}},N{{dx}},i,i,~{{memory}}"(i32 %v4, i16 %p16, i32 0, i32 0)\n  ret i8 0\n'
+            f"def:\n  ret i8 0\n"
+            f"}}"
+        )
     if kind == "fear_atomic_cmpxchg" and ret_ty == "i64":
         return (
             f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %bw, i64 %addr, i64 %exp, i64 %des) alwaysinline nounwind {{\n"
@@ -1078,6 +1291,46 @@ def _fear_inline_body(
             f"  %p = inttoptr i64 %addr to ptr\n"
             f"  switch i64 %bw, label %w64 [ i64 1, label %w8 i64 2, label %w16 i64 4, label %w32 ]\n"
             f"{_rmw_bw(8, 1)}{_rmw_bw(16, 2)}{_rmw_bw(32, 4)}{_rmw_bw(64, 8)}"
+            f"zero:\n  ret i64 0\n"
+            f"}}"
+        )
+    if kind == "fear_atomic_bt" and ret_ty == "i64":
+        def _bt_arm(bw: int, ty: str, sfx: str, sh: int, m: int) -> str:
+            if sh:
+                idx_s = (
+                    f"  %wi{bw} = ashr i64 %bit, {sh}\n"
+                    f"  %wp{bw} = getelementptr {ty}, ptr %p, i64 %wi{bw}\n"
+                    f"  %bm{bw} = and i64 %bit, {m}\n"
+                    f"  %bi{bw} = trunc i64 %bm{bw} to {ty}\n"
+                )
+                ptr_s, arg_s = f"%wp{bw}", f"{ty} %bi{bw}"
+            else:
+                idx_s, ptr_s, arg_s = "", "%p", "i64 %bit"
+            def _bt_arm_op(opn: str) -> str:
+                # Distinct dummy `i` operand arity avoids LLVM 19 gvn-sink merging
+                # sibling bts/btr/btc inline-asm calls into an illegal `select` of asm ptrs.
+                if opn == "bts":
+                    extra_c, extra_a = "", ""
+                elif opn == "btr":
+                    extra_c, extra_a = ",i", ", i32 0"
+                else:
+                    extra_c, extra_a = ",i,i", ", i32 0, i32 0"
+                return (
+                    f"w{bw}_{opn}:\n"
+                    f'  %c{bw}_{opn} = call i8 asm sideeffect "lock {opn}{sfx} $2, ($1); setc $0", "=q,r,r{extra_c},~{{dirflag}},~{{fpsr}},~{{flags}},~{{memory}}"(ptr {ptr_s}, {arg_s}{extra_a})\n'
+                    f"  %r{bw}_{opn} = zext i8 %c{bw}_{opn} to i64\n  ret i64 %r{bw}_{opn}"
+                )
+            ops = "\n".join(_bt_arm_op(opn) for opn in ("bts", "btr", "btc"))
+            return (
+                f"w{bw}:\n{idx_s}"
+                f"  switch i64 %op, label %zero [ i64 0, label %w{bw}_bts i64 1, label %w{bw}_btr i64 2, label %w{bw}_btc ]\n"
+                f"{ops}\n"
+            )
+        return (
+            f"define available_externally fastcc i64 @{sym}(ptr %mem, i64 %op, i64 %bw, i64 %addr, i64 %bit) alwaysinline nounwind {{\n"
+            f"  %p = inttoptr i64 %addr to ptr\n"
+            f"  switch i64 %bw, label %w8 [ i64 2, label %w2 i64 4, label %w4 ]\n"
+            f"{_bt_arm(2, 'i16', 'w', 4, 15)}{_bt_arm(4, 'i32', 'l', 5, 31)}{_bt_arm(8, 'i64', 'q', 0, 0)}"
             f"zero:\n  ret i64 0\n"
             f"}}"
         )
@@ -2436,7 +2689,7 @@ def _scan_leaf_sp8_rvas(
                 ok = False
                 break
             if "%rsp" in op:
-                if _LEAF_SP8_RSP_BAD_RE.search(op):
+                if _LEAF_SP8_RSP_BAD_RE.search(op) or "%xmm" in op or "%ymm" in op or "%zmm" in op:
                     ok = False
                     break
                 for d in _LEAF_SP8_RSP_DISP_RE.findall(op):
@@ -2465,6 +2718,117 @@ def _scan_leaf_sp8_rvas(
 _COPIED_CODE_TEMPLATE_PREFIXES = (
     b"\x2e\x48\x31\x11",  # xorq %rdx, %cs:(%rcx) (Win11 INIT copied decrypt stub template, e.g. sub_140c18690)
 )
+
+
+_BAD_SP_TIER_REASONS = (
+    "data_not_code",
+    "custom_abi_livein",
+    "import_thunk",
+    "dvrt_in_first5",
+    "unknown",
+    "special_abi",
+    "invalid_insn",
+    "int29_stub",
+    "retpoline_rax",
+    "xmm_abi_livein",
+    "cfg_helper",
+    "cfg_dispatch",
+)
+
+
+def _classify_sp_tiers(
+    eff_manifest: list[ManifestEntry],
+    proven_arg_off: dict[int, int],
+    *,
+    leaf_sp8: set[int] | frozenset[int] = frozenset(),
+) -> dict[str, frozenset[int]]:
+    """Classify `safe=0` RVAs strictly into `sp28`/`sp0`/`sp8`/`sp14` (and `*_mem`) tiers.
+
+    Never assumes an unproven `safe=0` target takes <= 8 args based on missing reason tokens:
+    every `safe=0` RVA starts in `sp28_rvas`, and `sp0`/`sp8`/`sp14` require a positive CFG+`.pdata`
+    bound in `proven_arg_off` (or a strict zero-frame leaf proof in `leaf_sp8` for `sp28_rvas`,
+    or a short non-`stack_args` `Zw*` syscall stub for `sp14_rvas`).
+    """
+    mem_bridge_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if not e.safe and (
+            e.preserve_rax in (1, 2)
+            or "custom_abi" in e.reason
+            or "xmm" in e.reason
+        )
+    )
+    tier_ok = {
+        e.rva for e in eff_manifest
+        if not e.safe and not any(b in e.reason for b in _BAD_SP_TIER_REASONS)
+    }
+    proved_sp8 = {r for r in tier_ok if r in proven_arg_off and proven_arg_off[r] <= 0x40}
+    drop_sp28 = set(leaf_sp8) | proved_sp8
+    sp28_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if not e.safe and e.rva not in drop_sp28
+    )
+    sp0_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if not e.safe
+        and e.rva not in mem_bridge_rvas
+        and e.rva in tier_ok
+        and e.rva in proven_arg_off
+        and proven_arg_off[e.rva] <= 0x20
+    )
+    sp8_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if not e.safe
+        and e.rva not in mem_bridge_rvas
+        and e.rva not in sp0_rvas
+        and e.rva in proved_sp8
+    )
+    sp0_mem_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if e.rva in mem_bridge_rvas
+        and e.rva in tier_ok
+        and e.rva in proven_arg_off
+        and proven_arg_off[e.rva] <= 0x20
+    )
+    sp8_mem_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if e.rva in mem_bridge_rvas
+        and e.rva not in sp0_mem_rvas
+        and e.rva in proved_sp8
+    )
+    sp14_mem_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if e.rva in mem_bridge_rvas
+        and e.rva not in sp0_mem_rvas
+        and e.rva not in sp8_mem_rvas
+        and e.rva in tier_ok
+        and e.rva in proven_arg_off
+        and proven_arg_off[e.rva] <= 0x70
+    )
+    sp14_rvas = frozenset(
+        e.rva for e in eff_manifest
+        if not e.safe
+        and e.rva not in mem_bridge_rvas
+        and e.rva not in sp0_rvas
+        and e.rva not in sp8_rvas
+        and (
+            (e.name.startswith("Zw") and e.size <= 40 and "stack_args" not in e.reason)
+            or (
+                e.rva in tier_ok
+                and e.rva in proven_arg_off
+                and proven_arg_off[e.rva] <= 0x70
+            )
+        )
+    )
+    return {
+        "mem_bridge_rvas": mem_bridge_rvas,
+        "sp28_rvas": sp28_rvas,
+        "sp0_rvas": sp0_rvas,
+        "sp8_rvas": sp8_rvas,
+        "sp14_rvas": sp14_rvas,
+        "sp0_mem_rvas": sp0_mem_rvas,
+        "sp8_mem_rvas": sp8_mem_rvas,
+        "sp14_mem_rvas": sp14_mem_rvas,
+    }
 
 
 def _scan_safe_sp_tiers(
@@ -2500,6 +2864,32 @@ def _scan_safe_sp_tiers(
             if va <= rva < va + max(vs, rs):
                 return ro + (rva - va)
         return None
+
+    # Resolve well-known kernel noreturn exports from the target PE EAT so CFG analysis
+    # stops cleanly after `callq KeBugCheckEx; nop` instead of falling past chunk end.
+    noreturn_rvas: set[int] = set()
+    exp_va, exp_sz = struct.unpack_from("<II", pe_data, pe_off + 24 + 112)
+    exp_off = _r2o(exp_va) if exp_va and exp_sz else None
+    if exp_off is not None and exp_off + 40 <= len(pe_data):
+        _nf, n_names, af_rva, an_rva, ao_rva = struct.unpack_from("<IIIII", pe_data, exp_off + 20)
+        af_o, an_o, ao_o = _r2o(af_rva), _r2o(an_rva), _r2o(ao_rva)
+        if af_o is not None and an_o is not None and ao_o is not None:
+            for ni in range(n_names):
+                if an_o + 4 * (ni + 1) > len(pe_data) or ao_o + 2 * (ni + 1) > len(pe_data):
+                    break
+                nr = struct.unpack_from("<I", pe_data, an_o + 4 * ni)[0]
+                no = _r2o(nr)
+                if no is None:
+                    continue
+                end_z = pe_data.find(b"\0", no)
+                if end_z < 0:
+                    continue
+                enm = pe_data[no:end_z]
+                if enm in (b"KeBugCheck", b"KeBugCheckEx", b"HalBugCheckSystem", b"PoShutdownBugCheck"):
+                    oi = struct.unpack_from("<H", pe_data, ao_o + 2 * ni)[0]
+                    if af_o + 4 * (oi + 1) <= len(pe_data):
+                        noreturn_rvas.add(struct.unpack_from("<I", pe_data, af_o + 4 * oi)[0])
+    call_tgt_re = re.compile(r"\tcallq?\t0x([0-9a-f]+)\b")
 
     exc_va, exc_sz = struct.unpack_from("<II", pe_data, pe_off + 24 + 112 + 3 * 8)
     eo = _r2o(exc_va)
@@ -2607,15 +2997,18 @@ def _scan_safe_sp_tiers(
     for b, (e, u) in pdata_by_beg.items():
         chunks_by_root.setdefault(_chain_root(b), []).append((b, e, u))
 
-    mem_alias_re = re.compile(r"(-?(?:0x[0-9a-f]+|\d+))?\(%(rsp|rbp|r11)\b([^)]*)\)")
-    lea_rsp_rbp_re = re.compile(r"\tleaq\t(-?(?:0x[0-9a-f]+|\d+))?\(%rsp\),\s*%rbp\b")
+    mem_alias_re = re.compile(r"(-?(?:0x[0-9a-f]+|\d+))?\(%(rsp|rbp|r11|rax)\b([^)]*)\)")
+    mov_reg_reg_re = re.compile(r"\tmovq\t%(rsp|rbp|r11|rax),\s*%([a-z0-9]+)\b")
+    lea_alias_re = re.compile(r"\tleaq\t(-?(?:0x[0-9a-f]+|\d+))?\(%(rsp|rbp|r11|rax)\),\s*%([a-z0-9]+)\b")
     sub_rsp_re = re.compile(r"\tsubq\t\$(0x[0-9a-f]+|\d+),\s*%rsp\b")
     add_rsp_re = re.compile(r"\taddq\t\$(0x[0-9a-f]+|\d+),\s*%rsp\b")
     push_re = re.compile(r"\tpush[ql]?\t")
     pop_re = re.compile(r"\tpop[ql]?\t")
     ret_re = re.compile(r"\t(?:ret\w*|ud2|int3|iret\w*|sysret\w*|hlt)\b")
+    bad_stk_op_re = re.compile(r"\t(?:leave[ql]?|enter|pushf[qd]?|popf[qd]?)\b")
     rbp_write_re = re.compile(r",\s*%(?:r|e)?bp[l]?\b|\tpop[ql]?\t%rbp\b|\t(?:inc|dec|neg|not|xchg)\w*\s+%(?:r|e)?bp[l]?\b")
     r11_write_re = re.compile(r",\s*%r11[dwb]?\b|\tpop[ql]?\t%r11\b|\t(?:inc|dec|neg|not|xchg)\w*\s+%r11[dwb]?\b")
+    rax_write_re = re.compile(r",\s*%(?:r|e)?ax\b|,\s*%a[lh]\b|\tpop[ql]?\t%rax\b|\t(?:inc|dec|neg|not|xchg|bswap)\w*\s+%(?:r|e)?ax\b|\t(?:call|cpuid|rdtsc|rdtscp|rdmsr|rdpmc|xgetbv|lahf|in[bwl]|lods|scas|cmpxchg|xadd|mul|imul|div|idiv|cbw|cwde|cdqe|cwd|cdq|cqo)\b")
     xmm_wide_re = re.compile(r"\b(?:mov(?:dqu|dqa|ups|aps|upd|apd|lpd|hpd)|[vp][a-z]+)\b[^\n]*%xmm")
     ymm_wide_re = re.compile(r"%ymm")
 
@@ -2631,28 +3024,55 @@ def _scan_safe_sp_tiers(
             return 8
         return 0
 
-    def _eval_fn_max_arg(r: int, fsz: int, pro: int, insns: list[tuple[int, str]]) -> int | None:
+    def _eval_fn_max_arg(
+        r: int,
+        fsz: int,
+        pro: int,
+        insns: list[tuple[int, str]],
+        *,
+        allow_home_lea: bool = True,
+    ) -> int | None:
         if not insns or insns[0][0] != r:
             return None
         idx_by_addr = {a: i for i, (a, _) in enumerate(insns)}
         rsp_off = 0
         aliases: dict[str, int] = {}
-        start_i = 0
+        start_i = len(insns)
         mx = 0
+        lea_eos: set[int] = set()
+        home_rdx_q = False
+        home_r8_q = False
+        home_r9_q = False
         for i, (a, body) in enumerate(insns):
             if a >= r + pro:
                 start_i = i
                 break
+            if bad_stk_op_re.search(body) or "\tcall" in body or pop_re.search(body) or add_rsp_re.search(body):
+                return None
+            handled_alias = False
             if push_re.search(body):
                 rsp_off -= 8
             elif (sm := sub_rsp_re.search(body)):
                 rsp_off -= _parse_imm(sm.group(1))
-            elif re.search(r"\tmovq\t%rsp,\s*%r11\b", body):
-                aliases["r11"] = rsp_off
-            elif re.search(r"\tmovq\t%rsp,\s*%rbp\b", body):
-                aliases["rbp"] = rsp_off
-            elif (lm := lea_rsp_rbp_re.search(body)):
-                aliases["rbp"] = rsp_off + _parse_imm(lm.group(1))
+            elif (mm_r := mov_reg_reg_re.search(body)):
+                src, dst = mm_r.group(1), mm_r.group(2)
+                if src == "rsp" or src in aliases:
+                    base_off = rsp_off if src == "rsp" else aliases[src]
+                    if dst in ("r11", "rbp", "rax"):
+                        aliases[dst] = base_off
+                        handled_alias = True
+                    else:
+                        return None
+            elif (lm := lea_alias_re.search(body)):
+                disp_s, src, dst = lm.group(1), lm.group(2), lm.group(3)
+                if src == "rsp" or src in aliases:
+                    base_off = rsp_off if src == "rsp" else aliases[src]
+                    eo_dst = base_off + _parse_imm(disp_s)
+                    if dst in ("r11", "rbp", "rax"):
+                        aliases[dst] = eo_dst
+                        handled_alias = True
+                    elif eo_dst >= 0:
+                        return None
             elif "%rsp" in body and (
                 re.search(r"\bmov\w*\s+%rsp,", body)
                 or "\tlea" in body
@@ -2660,32 +3080,65 @@ def _scan_safe_sp_tiers(
                 or re.search(r",\s*%rsp\b", body)
             ):
                 return None
+            if not handled_alias:
+                if "r11" in aliases and r11_write_re.search(body):
+                    del aliases["r11"]
+                if "rbp" in aliases and rbp_write_re.search(body):
+                    return None
+                if "rax" in aliases and rax_write_re.search(body):
+                    del aliases["rax"]
+                if "\tlea" in body:
+                    for mm in mem_alias_re.finditer(body):
+                        ds, reg, rest = mm.group(1), mm.group(2), mm.group(3)
+                        if reg == "rsp" or reg in aliases:
+                            base_off = rsp_off if reg == "rsp" else aliases[reg]
+                            if rest.strip() or base_off + _parse_imm(ds) >= 0:
+                                return None
             xw = _extra_width(body)
             for mm in mem_alias_re.finditer(body):
                 ds, reg, rest = mm.group(1), mm.group(2), mm.group(3)
+                if reg == "rsp" and not rest.strip():
+                    eop = rsp_off + _parse_imm(ds)
+                    if eop == 0x10 and "\tmovq\t%rdx," in body:
+                        home_rdx_q = True
+                    elif eop == 0x18 and "\tmovq\t%r8," in body:
+                        home_r8_q = True
+                    elif eop == 0x20 and "\tmovq\t%r9," in body:
+                        home_r9_q = True
                 if reg in aliases and not rest.strip():
                     eo = aliases[reg] + _parse_imm(ds) + xw
                     if eo > mx:
                         mx = eo
-        if rsp_off != -fsz:
+        if rsp_off != -fsz or start_i >= len(insns):
             return None
-        states: dict[int, tuple[int, bool, bool]] = {start_i: (-fsz, "r11" in aliases, "rbp" in aliases)}
+        states: dict[int, tuple[int, bool, bool, bool]] = {
+            start_i: (-fsz, "r11" in aliases, "rbp" in aliases, "rax" in aliases)
+        }
         wl = [start_i]
         visited = 0
         while wl:
             i = wl.pop()
             _a, body = insns[i]
-            ro, h11, hbp = states[i]
+            ro, h11, hbp, hax = states[i]
             visited += 1
             if visited > 40000:
                 return None
-            if ("\tjmp" in body and "*" in body) or ("rep" in body and "%rsp" in body):
+            if (
+                ("\tjmp" in body and "*" in body)
+                or ("rep" in body and "%rsp" in body)
+                or bad_stk_op_re.search(body)
+            ):
                 return None
             cur_a: dict[str, int] = {"rsp": ro}
             if h11:
                 cur_a["r11"] = aliases["r11"]
             if hbp:
                 cur_a["rbp"] = aliases["rbp"]
+            if hax:
+                cur_a["rax"] = aliases["rax"]
+            # Reject escaping copies of `%rsp` or any tracked alias register in the body.
+            if (mm_r := mov_reg_reg_re.search(body)) and mm_r.group(1) in cur_a:
+                return None
             is_lea = "\tlea" in body
             xw = _extra_width(body)
             for mm in mem_alias_re.finditer(body):
@@ -2693,18 +3146,24 @@ def _scan_safe_sp_tiers(
                 if reg not in cur_a:
                     continue
                 if rest.strip():
-                    if reg == "rsp":
-                        return None
-                    continue
+                    return None
                 if reg == "rsp" and ds and ds.startswith("-"):
                     return None
                 eo = cur_a[reg] + _parse_imm(ds)
+                if eo == 0x10 and "\tmovq\t%rdx," in body:
+                    home_rdx_q = True
+                elif eo == 0x18 and "\tmovq\t%r8," in body:
+                    home_r8_q = True
+                elif eo == 0x20 and "\tmovq\t%r9," in body:
+                    home_r9_q = True
                 if eo >= 0 and is_lea:
-                    # Escaping address of return-address slot or caller stack arg area -> reject.
-                    return None
+                    # Reject return-address slot, caller stack args (>= 0x28), or disabled home-space lea.
+                    if not allow_home_lea or eo == 0 or eo >= 0x28:
+                        return None
+                    lea_eos.add(eo)
                 if eo > 0 and eo + xw > mx:
                     mx = eo + xw
-            nro, nh11, nhbp = ro, h11, hbp
+            nro, nh11, nhbp, nhax = ro, h11, hbp, hax
             if "\tpopq\t%rbp" in body:
                 nro += 8
                 nhbp = False
@@ -2722,14 +3181,23 @@ def _scan_safe_sp_tiers(
                 or re.search(r"\bmov\w*\s+%rsp,", body)
             ):
                 return None
-            if "\tcall" in body or (nh11 and r11_write_re.search(body)):
+            if "\tcall" in body:
                 nh11 = False
+                nhax = False
+            else:
+                if nh11 and r11_write_re.search(body):
+                    nh11 = False
+                if nhax and rax_write_re.search(body):
+                    nhax = False
             if nhbp and rbp_write_re.search(body):
                 return None
             if nro > 0:
                 return None
             if ret_re.search(body):
                 continue
+            if noreturn_rvas and (cm := call_tgt_re.search(body)):
+                if int(cm.group(1), 16) - img_base in noreturn_rvas:
+                    continue
             jm = _JCC_TGT_RE.search(body)
             if jm:
                 mnem, ts = jm.group(1), jm.group(2)
@@ -2743,7 +3211,7 @@ def _scan_safe_sp_tiers(
             for si in succs:
                 if si >= len(insns):
                     return None
-                st = (nro, nh11, nhbp)
+                st = (nro, nh11, nhbp, nhax)
                 prev = states.get(si)
                 if prev is None:
                     states[si] = st
@@ -2751,10 +3219,19 @@ def _scan_safe_sp_tiers(
                 elif prev[0] != nro:
                     return None
                 else:
-                    merged = (nro, prev[1] and nh11, prev[2] and nhbp)
+                    merged = (nro, prev[1] and nh11, prev[2] and nhbp, prev[3] and nhax)
                     if merged != prev:
                         states[si] = merged
                         wl.append(si)
+        # Order-independent check: reject home-space `leaq` only if it matches an MSVC x64 `va_list` spill.
+        for eo in lea_eos:
+            if (
+                (eo == 0x08 and home_rdx_q and home_r8_q and home_r9_q)
+                or (eo == 0x10 and home_rdx_q and home_r8_q and home_r9_q)
+                or (eo == 0x18 and home_r8_q and home_r9_q)
+                or (eo == 0x20 and home_r9_q)
+            ):
+                return None
         return mx
 
     max_arg_by_rva: dict[int, int] = {}
@@ -2807,8 +3284,18 @@ def _scan_safe_sp_tiers(
             if cur_r is not None:
                 fn_ins[cur_r].append((addr, ln[colon + 1 :]))
         proc.wait()
+        reason_by_rva = {e.rva: e.reason for e in eff_manifest if not e.safe}
         for r, _chs, fsz, pro in wanted:
-            mx = _eval_fn_max_arg(r, fsz, pro, fn_ins[r])
+            mx = _eval_fn_max_arg(
+                r,
+                fsz,
+                pro,
+                fn_ins[r],
+                allow_home_lea=(
+                    "stack_args>8" not in reason_by_rva.get(r, "")
+                    and "returns_stack_ptr" not in reason_by_rva.get(r, "")
+                ),
+            )
             if mx is not None:
                 max_arg_by_rva[r] = mx
     return max_arg_by_rva
@@ -3387,13 +3874,24 @@ _RSP_CALL_RE = re.compile(
     r"\b(fear_load_u\d+|fear_store_u\d+|fear_cmpxchg\w*|fear_xadd\w*|fear_xchg\w*|fear_lock_\w+|fear_dispatch|fear_indirect_call|f_[A-Za-z0-9_]+|Hal\.[A-Za-z0-9_]+)\("
 )
 _RSP_ASSIGN_RE = re.compile(
-    r"^(?:let\s+)?([A-Za-z_][A-Za-z0-9_]*)(?:\s*:\s*u64)?\s*=\s*([^/]+?)(?:\s*//.*)?$"
+    r"^(?:let\s+)?((?:mem\.)?[A-Za-z_][A-Za-z0-9_]*(?:\[\d+u64\])?)(?:\s*:\s*u64)?\s*=\s*([^/]+?)(?:\s*//.*)?$"
 )
-_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*(?:\[\d+u64\])?")
 
 
-def _compute_fn_home_slack(fn_body: str) -> int:
-    """Return conservative `local_kframe` top slack (16, 32, or 48 B) above `kb_al`."""
+def _compute_fn_home_slack(fn_body: str, *, sargs_mode: bool = False) -> int:
+    """Return conservative `local_kframe` top slack above `kb_al`.
+
+    For `nosargs` functions, returns 16, 32, or 48 B.
+    For `sargs` (non-`s16`) functions, returns 64 B if proven `max_end <= 56` (`a4..a5` only,
+    paired with `flex_lkf_enter[_ra]_s2`), else 80 B.
+    """
+    cap = 80 if sargs_mode else 48
+    # Chunked/array-bank functions alias `r_rsp` into `__r[slot]` and locals into `__v[slot]`,
+    # which the scalar tracker below cannot see; stay conservative so home-space stores never
+    # overwrite saved callee-saved registers above `local_kf`.
+    if "let __r: [u64;" in fn_body or "let __v: [u64;" in fn_body:
+        return cap
     rng: dict[str, tuple[int | None, int | None]] = {}
 
     def _merge(var: str, lo: int | None, hi: int | None) -> bool:
@@ -3409,7 +3907,7 @@ def _compute_fn_home_slack(fn_body: str) -> int:
         return False
 
     lines = fn_body.splitlines()
-    for _ in range(4):
+    for _ in range(8):
         changed = False
         for ln in lines:
             st = ln.strip()
@@ -3417,7 +3915,13 @@ def _compute_fn_home_slack(fn_body: str) -> int:
             if ma is None:
                 continue
             lhs, rhs = ma.group(1), ma.group(2).strip()
-            if lhs in ("_", "__sp") or lhs.startswith("mem."):
+            if lhs in ("_", "__sp"):
+                continue
+            if lhs.startswith("mem."):
+                if lhs != "mem.sp":
+                    ev_m = _eval_rsp_expr(rhs, rng)
+                    if ev_m is not None and (ev_m[1] is None or ev_m[1] >= 0):
+                        return cap
                 continue
             ev = _eval_rsp_expr(rhs, rng)
             if ev is not None:
@@ -3467,20 +3971,20 @@ def _compute_fn_home_slack(fn_body: str) -> int:
                     ev = _eval_rsp_expr(args[1], rng)
                     if ev is not None:
                         if ev[1] is None:
-                            return 48
+                            return cap
                         max_end = max(max_end, ev[1] + sz)
                 # Storing an `r_rsp`-derived pointer (e.g. `&[entry_rsp+24]` into a stack arg
                 # or struct) escapes home space to callees!
                 if fn_nm.startswith("fear_store_u") and len(args) >= 3:
                     ev_v = _eval_rsp_expr(args[2], rng)
                     if ev_v is not None and (ev_v[1] is None or ev_v[1] >= 0):
-                        return 48
+                        return cap
             elif fn_nm.startswith(("fear_cmpxchg", "fear_xadd", "fear_xchg", "fear_lock_")):
                 for a in args:
                     ev = _eval_rsp_expr(a, rng)
                     if ev is not None:
                         if ev[1] is None:
-                            return 48
+                            return cap
                         max_end = max(max_end, ev[1] + 16)
             elif fn_nm.startswith(("f_", "Hal.", "fear_dispatch", "fear_indirect_call")):
                 for a in args:
@@ -3488,8 +3992,10 @@ def _compute_fn_home_slack(fn_body: str) -> int:
                         continue
                     ev = _eval_rsp_expr(a, rng)
                     if ev is not None and (ev[1] is None or ev[1] >= 0):
-                        return 48
+                        return cap
             i = start
+    if sargs_mode:
+        return 64 if max_end <= 56 else 80
     if max_end <= 8:
         return 16
     if max_end <= 24:
@@ -3497,10 +4003,15 @@ def _compute_fn_home_slack(fn_body: str) -> int:
     return 48
 
 
-def _scan_local_kframe_home_slack(flex_native_dir: pathlib.Path, target_keys: set[str]) -> dict[str, int]:
-    """Compute per-function `local_kframe` top slack (16, 32, or 48 B) for `target_keys`."""
+def _scan_local_kframe_home_slack(
+    flex_native_dir: pathlib.Path,
+    target_keys: set[str],
+    sargs_keys: set[str] | None = None,
+) -> dict[str, int]:
+    """Compute per-function `local_kframe` top slack (16/32/48 for nosargs, 64/80 for sargs)."""
     if not target_keys:
         return {}
+    s_set = sargs_keys or set()
     out: dict[str, int] = {}
     for mp in sorted(flex_native_dir.glob("mod_*.blood")):
         txt = mp.read_text(encoding="utf-8", errors="ignore")
@@ -3510,7 +4021,8 @@ def _scan_local_kframe_home_slack(flex_native_dir: pathlib.Path, target_keys: se
             m = _XMM_MOD_FN_RE.match(fn_body)
             if m is None or m.group(1) not in target_keys:
                 continue
-            out[m.group(1)] = _compute_fn_home_slack(fn_body)
+            k = m.group(1)
+            out[k] = _compute_fn_home_slack(fn_body, sargs_mode=(k in s_set))
     return out
 
 
@@ -3578,7 +4090,13 @@ def _inject_local_kframe(
         if need_s16:
             top_slack = 144
         elif need_sargs:
-            top_slack = 80
+            if home_slack is not None:
+                # Truncated 46-char keys must stay conservative (max over collisions).
+                top_slack = home_slack.get(sn, slack_46.get(sn, 80) if len(sn) == 46 else 80)
+                if top_slack not in (64, 80):
+                    top_slack = 80
+            else:
+                top_slack = 80
         elif home_slack is None:
             top_slack = 48
         else:
@@ -3605,6 +4123,8 @@ def _inject_local_kframe(
         if need_sargs or need_ra:
             if need_s16:
                 helper = "flex_lkf_enter_ra_s16" if need_ra else "flex_lkf_enter_s16"
+            elif need_sargs and top_slack == 64:
+                helper = "flex_lkf_enter_ra_s2" if need_ra else "flex_lkf_enter_s2"
             elif need_ra and need_sargs:
                 helper = "flex_lkf_enter_ra"
             elif need_ra:
@@ -3750,10 +4270,244 @@ def _build_exact_own_lkf(
             out[nm] = fl
     return out
 
+_LKF_CALL_F_RE = re.compile(r"\b(f_[A-Za-z0-9_]+)\(")
+_LKF_PROTECTED_FLOORS = frozenset({
+    "f_sub_14064d1c8",
+    "f_sub_14060c0ac",
+    "f_sub_140c18690",
+    "f_sub_1406aee40",
+})
+
+
+def _shrink_lkf_dead_shadow(
+    flex_native_dir: pathlib.Path,
+    exact_lkf: dict[str, int],
+    ra_keys: set[str],
+    sargs_keys: set[str],
+    s16_keys: set[str],
+) -> tuple[dict[str, int], int, int]:
+    """Shrink dead MS-x64 shadow/retaddr space (`0x28 B`) off the bottom of `local_kf` buffers.
+
+    When every callee of `F` is either in `local_kf - ra_keys` or a pure `fear_dispatch` /
+    `fear_indirect_call` bridge (neither touches `[call_sp+0..+40)`), the bottom bound only
+    needs to cover `min_lo` (lowest `r_rsp`-relative access) and, if any callee may read
+    incoming stack args (`sargs`/`s16`/indirect), `max(0, -min_sp - 40)` so `[call_sp+40..)`
+    always starts strictly inside `%__lkf`.
+    Returns `(new_lkf, n_shrunk, bytes_saved)`.
+    """
+    if not exact_lkf:
+        return exact_lkf, 0, 0
+    # Pass 1: collect non-`local_kf` functions in `mod_*.blood` that touch `mem.sp`/`r_rsp`
+    # (excluding pure `fear_dispatch`/`fear_indirect_call` bridge stubs).
+    non_lkf_sp_touchers: set[str] = set()
+    bodies: list[tuple[str, str]] = []
+    for mp in sorted(flex_native_dir.glob("mod_*.blood")):
+        txt = mp.read_text(encoding="utf-8", errors="ignore")
+        if "pub fn f_" not in txt:
+            continue
+        for fn_body in re.split(r"(?=^pub fn f_)", txt, flags=re.MULTILINE):
+            m = _XMM_MOD_FN_RE.match(fn_body)
+            if m is None:
+                continue
+            k = m.group(1)
+            if k in exact_lkf:
+                bodies.append((k, fn_body))
+                continue
+            for ln in fn_body.splitlines()[1:]:
+                st = ln.strip()
+                if st.startswith(("let r_rsp:", "let _ =", "//")):
+                    continue
+                if "r_rsp" in st or "mem.sp" in st:
+                    non_lkf_sp_touchers.add(k)
+                    break
+
+    unsafe_callees = non_lkf_sp_touchers | ra_keys
+    sarg_callees = sargs_keys | s16_keys
+    out = dict(exact_lkf)
+    n_shrunk = 0
+    bytes_saved = 0
+    for k, fn_body in bodies:
+        if k in _LKF_PROTECTED_FLOORS:
+            continue
+        if "let __r: [u64;" in fn_body or "let __v: [u64;" in fn_body:
+            continue
+        old_kb_al = ((exact_lkf[k] + 15) // 16) * 16
+        if old_kb_al <= 16:
+            continue
+        callees = set(_LKF_CALL_F_RE.findall(fn_body)) - {k}
+        if callees & unsafe_callees:
+            continue
+        has_ind = "fear_indirect_call(" in fn_body or "fear_dispatch(" in fn_body
+        all_nosargs_lkf = (not has_ind) and all(
+            (c in exact_lkf and c not in sarg_callees) for c in callees
+        )
+        lines = fn_body.splitlines()
+        rng: dict[str, tuple[int | None, int | None]] = {"r_rsp": (0, 0)}
+        bad = False
+        for ln in lines[1:]:
+            st = ln.strip()
+            if "mem.sp" in st and not st.startswith(("let r_rsp:", "let __sp", "__sp =", "mem.sp =", "//")):
+                bad = True
+                break
+        if bad:
+            continue
+        for _ in range(8):
+            ch = False
+            for ln in lines:
+                st = ln.strip()
+                ma = _RSP_ASSIGN_RE.match(st)
+                if ma is None:
+                    continue
+                lhs, rhs = ma.group(1), ma.group(2).strip()
+                if lhs in ("_", "__sp", "r_rsp") or lhs.startswith("mem."):
+                    continue
+                ev = _eval_rsp_expr(rhs, rng)
+                if ev is not None:
+                    prev = rng.get(lhs)
+                    if prev is None:
+                        rng[lhs] = ev
+                        ch = True
+                    else:
+                        nlo = None if (prev[0] is None or ev[0] is None) else min(prev[0], ev[0])
+                        nhi = None if (prev[1] is None or ev[1] is None) else max(prev[1], ev[1])
+                        if (nlo, nhi) != prev:
+                            rng[lhs] = (nlo, nhi)
+                            ch = True
+                elif any(tok in rng for tok in _IDENT_RE.findall(rhs)):
+                    if rng.get(lhs) != (None, None):
+                        rng[lhs] = (None, None)
+                        ch = True
+            if not ch:
+                break
+
+        min_lo = 0
+        min_sp = 0
+        for ln in lines:
+            st = ln.strip()
+            if st.startswith(("let r_rsp:", "__sp =", "//")):
+                continue
+            if st.startswith("mem.sp = "):
+                rhs_sp = st[9:].strip()
+                if rhs_sp in ("__sp", "r_rsp", "mem.sp"):
+                    continue
+                ev_sp = _eval_rsp_expr(rhs_sp, rng)
+                if ev_sp is None or ev_sp[0] is None:
+                    bad = True
+                    break
+                min_sp = min(min_sp, ev_sp[0])
+                continue
+            ma = _RSP_ASSIGN_RE.match(st)
+            if ma is not None and ma.group(1).startswith("mem.") and ma.group(1) != "mem.sp":
+                if _eval_rsp_expr(ma.group(2), rng) is not None:
+                    bad = True
+                    break
+            i = 0
+            n = len(st)
+            while i < n:
+                cm = _RSP_CALL_RE.search(st, i)
+                if cm is None:
+                    break
+                fn_nm = cm.group(1)
+                start = cm.end()
+                d = 1
+                j = start
+                cur = start
+                args: list[str] = []
+                while j < n and d > 0:
+                    ch2 = st[j]
+                    if ch2 == "(":
+                        d += 1
+                    elif ch2 == ")":
+                        d -= 1
+                        if d == 0:
+                            args.append(st[cur:j].strip())
+                    elif ch2 == "," and d == 1:
+                        args.append(st[cur:j].strip())
+                        cur = j + 1
+                    j += 1
+                if fn_nm.startswith(("fear_load_u", "fear_store_u")):
+                    if len(args) >= 2:
+                        ev = _eval_rsp_expr(args[1], rng)
+                        if ev is not None:
+                            if ev[0] is None:
+                                bad = True
+                                break
+                            min_lo = min(min_lo, ev[0])
+                    if fn_nm.startswith("fear_store_u") and len(args) >= 3:
+                        if _eval_rsp_expr(args[2], rng) is not None:
+                            bad = True
+                            break
+                elif fn_nm.startswith(("fear_cmpxchg", "fear_xadd", "fear_xchg", "fear_lock_")):
+                    for a in args:
+                        ev = _eval_rsp_expr(a, rng)
+                        if ev is not None:
+                            if ev[0] is None:
+                                bad = True
+                                break
+                            min_lo = min(min_lo, ev[0])
+                elif fn_nm.startswith(("f_", "Hal.", "fear_dispatch", "fear_indirect_call")):
+                    for a in args:
+                        if a in ("mut mem", "mem", "mem.sp"):
+                            continue
+                        ev = _eval_rsp_expr(a, rng)
+                        if ev is not None:
+                            if ev[0] is None:
+                                bad = True
+                                break
+                            min_lo = min(min_lo, ev[0])
+                i = start
+            if bad:
+                break
+        if bad:
+            continue
+        floor_sp = 0 if all_nosargs_lkf else max(0, -min_sp - 40)
+        need_down = max(0, -min_lo, floor_sp)
+        new_kb_al = max(16, ((need_down + 15) // 16) * 16)
+        if new_kb_al < old_kb_al:
+            out[k] = new_kb_al
+            n_shrunk += 1
+            bytes_saved += old_kb_al - new_kb_al
+    return out, n_shrunk, bytes_saved
+
+
+def _ensure_sargs16_in_local_kf(
+    flex_native_dir: pathlib.Path,
+    local_kf: dict[str, int],
+    sargs16_keys: set[str],
+) -> int:
+    """Guarantee every `SARGS16` target has a `local_kf` entry so `direct_enter` uses bucket 0.
+
+    `direct_enter` trampolines with `kframe_bytes > 0` only copy `[orig_sp+0x00, 0x28..0x40]`,
+    silently dropping `a8..a15` (`0x48..0x80`). Putting every `SARGS16` function into `local_kf`
+    routes entry through `flex_lkf_enter_[ra_]s16`, which copies all 12 qwords `a4..a15`.
+    """
+    missing = sargs16_keys - set(local_kf)
+    if not missing:
+        return 0
+    wrapper_kb: dict[str, int] = {}
+    for wp in sorted(flex_native_dir.glob("fear_native_wrappers_g*.blood")):
+        txt = wp.read_text(encoding="utf-8", errors="ignore")
+        for m in _WRAPPER_DEF_RE.finditer(txt):
+            body = m.group(0)
+            tm = _WRAPPER_TARGET_RE.search(body)
+            if tm is None or tm.group(1) not in missing:
+                continue
+            km = _WRAPPER_KFRAME_RE.search(body)
+            kb = int(km.group(1)) * 8 if km is not None else 0
+            if kb > 0:
+                t = tm.group(1)
+                wrapper_kb[t] = max(wrapper_kb.get(t, 0), kb)
+    added = 0
+    for nm in sorted(missing):
+        local_kf[nm] = max(16, wrapper_kb.get(nm, 256))
+        added += 1
+    return added
+
 
 def _scan_direct_enter_targets(
     flex_native_dir: pathlib.Path,
     local_kf: dict[str, int] | None = None,
+    sargs16_keys: set[str] | None = None,
 ) -> dict[str, list[tuple[int, int]]]:
     """Map `f_<name> -> [(rva, kframe_bucket), ...]` from `fear_native_wrappers_g*.blood`.
 
@@ -3763,6 +4517,7 @@ def _scan_direct_enter_targets(
     """
     by_target: dict[str, list[tuple[int, int]]] = {}
     lkf_keys = local_kf or {}
+    s16_set = sargs16_keys or set()
     for wp in sorted(flex_native_dir.glob("fear_native_wrappers_g*.blood")):
         txt = wp.read_text(encoding="utf-8", errors="ignore")
         for m in _WRAPPER_DEF_RE.finditer(txt):
@@ -3775,6 +4530,11 @@ def _scan_direct_enter_targets(
             if tgt_name in lkf_keys:
                 kbytes = 0
             else:
+                if tgt_name in s16_set:
+                    raise ValueError(
+                        f"SARGS16 target {tgt_name} (0x{rva:x}) missing from local_kf; "
+                        "direct_enter kframe>0 drops stack args a8..a15"
+                    )
                 km = _WRAPPER_KFRAME_RE.search(body)
                 kbytes = int(km.group(1)) * 8 if km is not None else 0
             bkt = -1
@@ -4046,11 +4806,1530 @@ def _split_llvm_call_args(args_s: str) -> list[str]:
     return parts
 
 
+_LKFP_FN_RE = re.compile(r'^(define [^\n]*\{\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
+_LKFP_ALLOCA_RE = re.compile(r'^\s*(%__lkf_\d+)\s*=\s*alloca\s+\[(\d+)\s+x\s+i8\],\s*align\s+16\s*$')
+_LKFP_PTI_RE = re.compile(r'^\s*(%[\w.$-]+)\s*=\s*ptrtoint\s+ptr\s+(%__lkf_\d+)\s+to\s+i64\s*$')
+_LKFP_ARITH_RE = re.compile(
+    r'^\s*(%[\w.$-]+)\s*=\s*(add|sub|or\s+disjoint)\s+(?:(?:nuw|nsw)\s+)*i64\s+(%[\w.$-]+),\s*(-?\d+)\s*$'
+)
+_LKFP_ITP_RE = re.compile(r'^(\s*)(%[\w.$-]+)\s*=\s*inttoptr\s+i64\s+(%[\w.$-]+)\s+to\s+ptr\s*$')
+_LKFP_LD_V_RE = re.compile(
+    r'^(\s*%[\w.$-]+\s*=\s*)load\s+volatile\s+([a-z0-9]+),\s*ptr\s+(%[\w.$-]+)(,\s*align\s+\d+)(?:,\s*!tbaa\s+!\d+)?\s*$'
+)
+_LKFP_ST_V_RE = re.compile(
+    r'^(\s*)store\s+volatile\s+([a-z0-9]+)\s+([^,]+),\s*ptr\s+(%[\w.$-]+)(,\s*align\s+\d+)(?:,\s*!tbaa\s+!\d+)?\s*$'
+)
+_LKFP_ST_ARG0_RE = re.compile(
+    r'^\s*store\s+i64\s+(%[\w.$-]+|-?\d+),\s*ptr\s+%arg_0,\s*align\s+8(?:,\s*![\w.]+\s+!\d+)*\s*$'
+)
+_LKFP_GEP_ARG0_RE = re.compile(
+    r'^\s*%[\w.$-]+\s*=\s*getelementptr\s+inbounds\s+(?:nuw\s+)?i8,\s*ptr\s+%arg_0,\s*i64\s+([1-9]\d*)\s*$'
+)
+_LKFP_CALL_TGT_RE = re.compile(r'@("[^"]+"|[\w.$]+)\(')
+_LKFP_TOK_RE = re.compile(r'%[\w.$-]+')
+
+
+def _ir_scalar_bytes(ty: str) -> int:
+    if ty == "ptr" or ty == "double":
+        return 8
+    if ty == "float":
+        return 4
+    if ty.startswith("i") and ty[1:].isdigit():
+        bits = int(ty[1:])
+        if bits > 0 and bits % 8 == 0:
+            return bits // 8
+    return 0
+
+
+_HOIST_SA_ALLOC_RE = re.compile(
+    r"^\s+(%__lkf_(\d+)) = alloca \[(\d+) x i8\], align 16$"
+)
+_HOIST_SA_CALL_RE = re.compile(
+    r'^\s+(%__lkf_r_(\d+)) = call \{ i64, ptr \} asm sideeffect "call (flex_lkf_enter(?:_ra)?(?:_s2|_s16|_nosargs)?)", '
+    r'"[^"]*"\(ptr(?: nonnull)? %arg_0, ptr(?: nonnull)? (%__lkf_\d+), i64 (\d+)\)(?: #\d+)?(?:, ![a-z.]+ !\d+)*$'
+)
+_HOIST_SA_ORIG_RE = re.compile(
+    r"^\s+(%__lkf_orig_(\d+)) = extractvalue \{ i64, ptr \} (%__lkf_r_\d+), 0$"
+)
+_HOIST_SA_SP_LD_RE = re.compile(
+    r"^\s*(%[\w.]+)\s*=\s*load i64, ptr %arg_0(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$"
+)
+_HOIST_SA_ADD_RE = re.compile(
+    r"^\s*(%[\w.]+)\s*=\s*add(?: nuw)?(?: nsw)? i64 (%[\w.]+), (-?\d+)$"
+)
+_HOIST_SA_SUB_RE = re.compile(
+    r"^\s*(%[\w.]+)\s*=\s*sub(?: nuw)?(?: nsw)? i64 (%[\w.]+), (-?\d+)$"
+)
+_HOIST_SA_I2P_RE = re.compile(
+    r"^\s*(%[\w.]+)\s*=\s*inttoptr i64 (%[\w.]+) to ptr$"
+)
+_HOIST_SA_LD_RE = re.compile(
+    r"^\s*(%[\w.]+)\s*=\s*load(?: volatile)? (i(?:8|16|32|64)), ptr (%[\w.]+)(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$"
+)
+_HOIST_SA_ST_RE = re.compile(
+    r"^\s*store(?: volatile)? (i(?:8|16|32|64)|ptr|float|double) [^,]+, ptr (%[\w.]+)(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$"
+)
+
+
+def _hoist_sargs_from_lkf_ir(text: str) -> tuple[str, int, int, int]:
+    """Hoist read-only incoming `sargs`/`ra` loads (`off == 0` or `40 <= off <= 1024`)
+    out of `flex_lkf_enter*` into zero-frame `@flex_sarg_ld{8,16,32,64}` calls at entry,
+    shrinking `%__lkf_N` top slack from `64..144 B` down to `max(16, align16(max_home_end))`
+    and unlocking `_promote_lkf_slots_ir` on the converted functions.
+
+    Returns `(new_text, funcs_rewritten, loads_hoisted, bytes_saved)`.
+    """
+    if "flex_lkf_enter" not in text:
+        return text, 0, 0, 0
+    n_fns = 0
+    n_ops = 0
+    b_saved = 0
+    used_widths: set[int] = set()
+    sa_id = 0
+
+    def _tok_re(name: str) -> re.Pattern[str]:
+        return re.compile(rf"{re.escape(name)}(?![A-Za-z0-9_.])")
+
+    def _proc_fn(m: re.Match[str]) -> str:
+        nonlocal n_fns, n_ops, b_saved, sa_id
+        block = m.group(0)
+        if "flex_lkf_enter" not in block or "musttail" in block:
+            return block
+        if block.count("call flex_lkf_enter") != 1:
+            return block
+        nl_first = block.find("\n")
+        nl_last = block.rfind("\n}")
+        if nl_first < 0 or nl_last <= nl_first:
+            return block
+        hdr = block[: nl_first + 1]
+        lines = block[nl_first + 1 : nl_last].splitlines()
+        end_b = block[nl_last + 1 :]
+
+        alloc_idx = call_idx = orig_idx = -1
+        lkf_var = lkf_r_var = orig_var = ""
+        lkf_num = ""
+        alloc_sz = new_sp_off = 0
+        for i, ln in enumerate(lines):
+            if alloc_idx < 0 and (ma := _HOIST_SA_ALLOC_RE.match(ln)):
+                alloc_idx = i
+                lkf_var, lkf_num, alloc_sz = ma.group(1), ma.group(2), int(ma.group(3))
+            elif call_idx < 0 and (mc := _HOIST_SA_CALL_RE.match(ln)):
+                call_idx = i
+                lkf_r_var, new_sp_off = mc.group(1), int(mc.group(5))
+                if mc.group(2) != lkf_num or mc.group(4) != lkf_var:
+                    return block
+            elif orig_idx < 0 and (mo := _HOIST_SA_ORIG_RE.match(ln)):
+                orig_idx = i
+                orig_var = mo.group(1)
+                if mo.group(2) != lkf_num or mo.group(3) != lkf_r_var:
+                    return block
+        if alloc_idx < 0 or call_idx < 0 or orig_idx < 0:
+            return block
+        if new_sp_off < 8 or (new_sp_off - 8) % 16 != 0 or new_sp_off > alloc_sz:
+            return block
+        kb_al = new_sp_off - 8
+        old_slack = alloc_sz - kb_al
+        if old_slack <= 16:
+            return block
+        # Ensure `%__lkf_r_N` has no other uses (e.g. `extractvalue ..., 1`).
+        r_tok = _tok_re(lkf_r_var)
+        r_uses = sum(1 for i, ln in enumerate(lines) if i not in (call_idx, orig_idx) and r_tok.search(ln))
+        if r_uses or len(r_tok.findall(lines[orig_idx])) != 1:
+            return block
+
+        # Index def/uses of `sp_vars`, derived `add`/`sub` temps, and `inttoptr` pointers.
+        use_lines: dict[str, list[int]] = {}
+        for i, ln in enumerate(lines):
+            if i in (alloc_idx, call_idx, orig_idx) or "%" not in ln:
+                continue
+            eq = ln.find(" = ")
+            rhs = ln[eq + 3 :] if eq > 0 else ln
+            for tok in re.findall(r"%[\w.]+", rhs):
+                use_lines.setdefault(tok, []).append(i)
+
+        def _is_save_restore_only(tok: str, depth: int = 0) -> bool:
+            if depth > 2:
+                return False
+            for ui in use_lines.get(tok, ()):
+                uln = lines[ui]
+                if re.match(rf"^\s*store i64 {re.escape(tok)}, ptr %arg_0(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$", uln):
+                    continue
+                mp = re.match(r"^\s*(%[\w.]+)\s*=\s*phi i64 \[", uln)
+                if mp and _is_save_restore_only(mp.group(1), depth + 1):
+                    continue
+                return False
+            return True
+
+        # Collect `%sp = load i64, ptr %arg_0` strictly before any call/invoke or store
+        # to `%arg_0` (except the setup itself), so `%sp` is guaranteed to equal `orig_sp`.
+        # Later reloads used strictly to save/restore `mem.sp` around calls are safe to ignore.
+        sp_vars: set[str] = set()
+        seen_mod = False
+        for i, ln in enumerate(lines):
+            if i in (alloc_idx, call_idx, orig_idx):
+                continue
+            if (ms := _HOIST_SA_SP_LD_RE.match(ln)):
+                if not seen_mod:
+                    sp_vars.add(ms.group(1))
+                elif not _is_save_restore_only(ms.group(1)):
+                    return block
+            if (
+                ("store " in ln and "%arg_0" in ln)
+                or re.search(r"\b(?:call|invoke)\s", ln)
+            ):
+                seen_mod = True
+        if not sp_vars:
+            return block
+
+        # Verify every use of every `%sp_var` and classify offsets.
+        max_home_end = 0
+        hoist_loads: list[tuple[int, str, int, int]] = []  # (line_idx, dst_var, off, bits)
+        seen_hl: set[int] = set()
+
+        def _check_ptr_users(ptok: str, off: int, *, hoist: bool) -> bool:
+            nonlocal max_home_end
+            for ui in use_lines.get(ptok, ()):
+                uln = lines[ui]
+                if (ml := _HOIST_SA_LD_RE.match(uln)) and ml.group(3) == ptok:
+                    bits = int(ml.group(2)[1:])
+                    if hoist:
+                        if ui not in seen_hl:
+                            seen_hl.add(ui)
+                            hoist_loads.append((ui, ml.group(1), off, bits))
+                    elif 0 < off < 40:
+                        end = 8 + off + (bits // 8)
+                        if end > max_home_end:
+                            max_home_end = end
+                elif not hoist and (mst := _HOIST_SA_ST_RE.match(uln)) and mst.group(2) == ptok:
+                    w = _ir_scalar_bytes(mst.group(1))
+                    if w <= 0:
+                        return False
+                    if 0 < off < 40:
+                        end = 8 + off + w
+                        if end > max_home_end:
+                            max_home_end = end
+                else:
+                    return False
+            return True
+
+        def _check_addr_users(atok: str, off: int, depth: int = 0) -> bool:
+            nonlocal max_home_end
+            if depth > 8 or off > 1024:
+                return False
+            if off < 0 and new_sp_off + off < 0:
+                return False
+            hoist = off == 0 or off >= 40
+            if hoist:
+                # Offset == 0 or >= 40: require exclusively read-only i8/i16/i32/i64 loads.
+                for ui in use_lines.get(atok, ()):
+                    uln = lines[ui]
+                    if (mi := _HOIST_SA_I2P_RE.match(uln)) and mi.group(2) == atok:
+                        if not _check_ptr_users(mi.group(1), off, hoist=True):
+                            return False
+                    else:
+                        return False
+                return True
+            # Offset < 0 or in [1, 39]: follow chained `add`/`sub` offsets so a negative frame
+            # base like `(sp - 200) + 248` (`sp + 48`) can never escape above `new_slack`.
+            for ui in use_lines.get(atok, ()):
+                uln = lines[ui]
+                if (ma2 := _HOIST_SA_ADD_RE.match(uln)) and ma2.group(2) == atok:
+                    if not _check_addr_users(ma2.group(1), off + int(ma2.group(3)), depth + 1):
+                        return False
+                elif (ms2 := _HOIST_SA_SUB_RE.match(uln)) and ms2.group(2) == atok:
+                    if not _check_addr_users(ms2.group(1), off - int(ms2.group(3)), depth + 1):
+                        return False
+                elif (mi := _HOIST_SA_I2P_RE.match(uln)) and mi.group(2) == atok:
+                    if not _check_ptr_users(mi.group(1), off, hoist=False):
+                        return False
+                elif re.match(rf"^\s*store i64 {re.escape(atok)}, ptr %arg_0(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$", uln):
+                    # Saving `r_sp - K` into `mem.sp` before a child call is safe iff within `__lkf`.
+                    if off < 0 and new_sp_off + off < 0:
+                        return False
+                    if off > 0:
+                        return False
+                elif (
+                    off <= -8
+                    and new_sp_off + off >= 0
+                    and "musttail" not in uln
+                    and f"{atok}(" not in uln
+                    and re.match(r"^\s*(?:%[\w.]+\s*=\s*)?(?:tail\s+)?(?:call|invoke)\s", uln)
+                ):
+                    # Passing `&local_var` (`r_sp - K`, strictly inside `__lkf`) as an `i64`
+                    # value argument to a child call is safe (no escape above `orig_sp`).
+                    tok_uses = len(re.findall(rf"{re.escape(atok)}(?![A-Za-z0-9_.])", uln))
+                    arg_uses = len(
+                        re.findall(rf"[(,]\s*i64(?:\s+[a-z]+)*\s+{re.escape(atok)}(?![A-Za-z0-9_.])", uln)
+                    )
+                    if tok_uses == 0 or tok_uses != arg_uses:
+                        return False
+                else:
+                    return False
+            return True
+
+        for spv in sorted(sp_vars):
+            for ui in use_lines.get(spv, ()):
+                uln = lines[ui]
+                if (ma := _HOIST_SA_ADD_RE.match(uln)) and ma.group(2) == spv:
+                    if not _check_addr_users(ma.group(1), int(ma.group(3))):
+                        return block
+                elif (ms := _HOIST_SA_SUB_RE.match(uln)) and ms.group(2) == spv:
+                    if not _check_addr_users(ms.group(1), -int(ms.group(3))):
+                        return block
+                elif (mi := _HOIST_SA_I2P_RE.match(uln)) and mi.group(2) == spv:
+                    if not _check_ptr_users(mi.group(1), 0, hoist=True):
+                        return block
+                elif re.match(rf"^\s*store i64 {re.escape(spv)}, ptr %arg_0(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$", uln):
+                    continue
+                elif (mp := re.match(r"^\s*(%[\w.]+)\s*=\s*phi i64 \[", uln)) and _is_save_restore_only(mp.group(1)):
+                    continue
+                else:
+                    return block
+
+        new_slack = 16 if max_home_end == 0 else max(16, ((max_home_end + 15) // 16) * 16)
+        if new_slack >= old_slack:
+            return block
+        new_alloc_sz = kb_al + new_slack
+
+        # Deduplicate hoisted entry calls by (off, bits).
+        sa_map: dict[tuple[int, int], str] = {}
+        entry_calls: list[str] = []
+        repl_map: dict[str, str] = {}
+        drop_idxs: set[int] = set()
+        for li, dst_var, off, bits in sorted(hoist_loads):
+            key = (off, bits)
+            sv = sa_map.get(key)
+            if sv is None:
+                sa_id += 1
+                sv = f"%__sa_{sa_id}"
+                sa_map[key] = sv
+                used_widths.add(bits)
+                entry_calls.append(
+                    f"  {sv} = call x86_64_sysvcc i{bits} @flex_sarg_ld{bits}(i64 {orig_var}, i64 {off})"
+                )
+            repl_map[dst_var] = sv
+            drop_idxs.add(li)
+
+        new_setup = [
+            f"  {orig_var} = load i64, ptr %arg_0, align 8",
+            *entry_calls,
+            f"  %__lkf_base_{lkf_num} = ptrtoint ptr {lkf_var} to i64",
+            f"  %__lkf_nsp_{lkf_num} = add i64 %__lkf_base_{lkf_num}, {new_sp_off}",
+            f"  store i64 %__lkf_nsp_{lkf_num}, ptr %arg_0, align 8",
+        ]
+        # Build single combined replacement regex if needed.
+        if repl_map:
+            rep_re = re.compile(
+                r"(?:" + "|".join(re.escape(k) for k in sorted(repl_map, key=len, reverse=True)) + r")(?![A-Za-z0-9_.])"
+            )
+            def _sub_tok(rm: re.Match[str]) -> str:
+                return repl_map[rm.group(0)]
+        else:
+            rep_re = None
+
+        out_lines: list[str] = []
+        for i, ln in enumerate(lines):
+            if i == alloc_idx:
+                out_lines.append(f"  {lkf_var} = alloca [{new_alloc_sz} x i8], align 16")
+            elif i == call_idx:
+                out_lines.extend(new_setup)
+            elif i == orig_idx or i in drop_idxs:
+                continue
+            elif rep_re is not None and "%" in ln:
+                out_lines.append(rep_re.sub(_sub_tok, ln))
+            else:
+                out_lines.append(ln)
+
+        n_fns += 1
+        n_ops += len(hoist_loads)
+        b_saved += (alloc_sz - new_alloc_sz)
+        return hdr + "\n".join(out_lines) + "\n" + end_b
+
+    out = _LKFP_FN_RE.sub(_proc_fn, text)
+    if used_widths:
+        decls = []
+        for bits in sorted(used_widths):
+            dln = f"declare x86_64_sysvcc i{bits} @flex_sarg_ld{bits}(i64, i64) nounwind willreturn memory(read)"
+            if f"declare x86_64_sysvcc i{bits} @flex_sarg_ld{bits}(" not in out:
+                decls.append(dln)
+        if decls:
+            out = out.rstrip() + "\n" + "\n".join(decls) + "\n"
+    return out, n_fns, n_ops, b_saved
+
+
+_DE_NX0_ALIAS_RE = re.compile(
+    r'^@"?(flex_nx_0_[0-9a-f]+)"?\s*=\s*(?:(?:dso_local|hidden|internal|dllexport|local_unnamed_addr|unnamed_addr)\s+)*alias\s+[^\n]+,\s*ptr\s+@(?:"([^"]+)"|([^\s,]+))',
+    re.MULTILINE,
+)
+_DE_ANY_ALIAS_RE = re.compile(
+    r'^@(?:"([^"]+)"|([^\s=]+))\s*=\s*(?:(?:dso_local|hidden|internal|dllexport|local_unnamed_addr|unnamed_addr)\s+)*alias\s+[^\n]+,\s*ptr\s+@(?:"([^"]+)"|([^\s,]+))',
+    re.MULTILINE,
+)
+_DE_FN_DEF_HDR_RE = re.compile(
+    r'^define\s+(?:[^\n]*?\s)@(?:"([^"]+)"|([^\s(]+))\(',
+    re.MULTILINE,
+)
+
+
+def _extract_balanced_params(text: str, open_end: int) -> tuple[str, int] | None:
+    """Given index right after '(' in a `define ... @fn(`, return `(params, body_start)`."""
+    depth = 1
+    i = open_end
+    nl = text.find("\n", open_end)
+    if nl < 0:
+        return None
+    while i < nl:
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                brace = text.find("{", i + 1, nl + 1)
+                if brace < 0:
+                    return None
+                return text[open_end:i], brace + 1
+        i += 1
+    return None
+
+
+_DE_SP_LD_TMPL = r"^\s*%[\w.$-]+\s*=\s*load (?:volatile )?(?:i8|i16|i32|i64|ptr), ptr {p0}(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$"
+_DE_SP_ST_TMPL = r"^\s*store (?:volatile )?(?:i8|i16|i32|i64|ptr) (?:%[\w.$-]+|-?\d+|null|undef|poison|true|false), ptr {p0}(?:, align \d+)?(?:, ![a-z.]+ !\d+)*$"
+_DE_MEM_GEP_TMPL = r"^\s*(%[\w.$-]+)\s*=\s*getelementptr(?: inbounds)? i8, ptr {p0}, i64 (0|8|16|24|32|40|48|56)$"
+_DE_EXT_MEM_MASKS: dict[str, tuple[int, int]] = {
+    "flex_icall_rax_sp0": (0, 0x04),
+    "flex_icall_rax_sp8": (0, 0x05),
+    "flex_icall_rax_sp14": (0, 0x05),
+    "flex_sysv_call_x64_sp_mem": (5, 0x4F),
+    "flex_sysv_call_x64_sp0_mem": (5, 0x4F),
+    "flex_sysv_call_x64_sp8_mem": (5, 0x4F),
+    "flex_sysv_call_x64_sp14_mem": (5, 0x4F),
+    "flex_sysv_call_x64_sp18_mem": (5, 0x4F),
+    "flex_sysv_call_x64_sp_mem28": (5, 0x4F),
+}
+_DE_LKF_ASM_RE = re.compile(
+    r'^\s*%[\w.$-]+\s*=\s*call \{ i64, ptr \} asm sideeffect "call flex_lkf_enter(?:_ra)?(?:_s2|_s16|_nosargs)?", '
+    r'"=\{rax\},=\{r10\},\{rdi\},1,\{r11\},~\{r9\},~\{dirflag\},~\{fpsr\},~\{flags\},~\{memory\}"\((.+)\)(?: #\d+)?(?:, ![a-z.]+ !\d+)*$'
+)
+_DE_DIRECT_CALL_HDR_RE = re.compile(
+    r'^\s*(?:%[\w.$-]+\s*=\s*)?(?:(?:tail|musttail|notail)\s+)?(?:call|invoke)\s+([^@]*?)@(?:"([^"]+)"|([^\s(]+))\('
+)
+_DE_BAD_ARG0_ATTR_RE = re.compile(r"\b(?:byval|sret|inalloca|preallocated|elementtype)\b")
+
+
+def _split_top_level_first_arg(text: str, open_end: int) -> tuple[str, str, str] | None:
+    """Given index right after '(' in a call/invoke line, return `(arg0, rest_args, trailer)`."""
+    depth = 1
+    first_comma = -1
+    i = open_end
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                if first_comma < 0:
+                    return text[open_end:i].strip(), "", text[i + 1 :]
+                return text[open_end:first_comma].strip(), text[first_comma + 1 : i], text[i + 1 :]
+        elif ch == "," and depth == 1 and first_comma < 0:
+            first_comma = i
+        i += 1
+    return None
+
+
+def _split_top_level_call_parens(text: str, open_end: int) -> tuple[list[str], str] | None:
+    """Given index right after '(' in a call/invoke line, return `(args_list, trailer)`."""
+    depth = 1
+    i = open_end
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                inner = text[open_end:i]
+                return _split_llvm_call_args(inner) if inner.strip() else [], text[i + 1 :]
+        i += 1
+    return None
+
+
+_FEAR_VEC_CALL_RE = re.compile(
+    r'^(\s*(?:tail |notail |musttail )?call fastcc void )@"?blood\$fear_out_fear_out\.fear_v_(bin|un|bin_imm|un_imm)\$[0-9a-f]+"?'
+    r'\(ptr sret\((%[\w.$]+)\)(?: align (\d+))? (%[\w.$-]+), i64 (\d+), i64 (\d+), i64 (\d+), '
+    r'ptr (%[\w.$-]+)(?:, ptr (%[\w.$-]+))?(?:, i64 (-?\d+|%[\w.$-]+))?\)((?: #\d+)?)$',
+    re.MULTILINE,
+)
+
+
+def _emit_fear_vec_swar_helper(
+    sym: str,
+    sret_ty: str,
+    kind: str,
+    intr: int,
+    sub: int,
+    bits: int,
+    imm: int | None,
+) -> tuple[str, bool] | None:
+    """Emit a pure-GPR (zero SSE/AVX, zero struct-loop) LLVM IR helper matching `fear_prelude.blood`.
+
+    Returns `(ir_def, is_supported)` or `None` for rare ops left on the Blood runtime fallback.
+    All source values are read before any store to `%dst`, guaranteeing alias safety when `%dst == %a|%b`.
+    """
+    n_w = 4 if bits >= 256 else 2
+    n128 = 2 if bits >= 256 else 1
+    ec = 3 if sub == 0 else sub
+    eb_map = {1: 8, 2: 16, 3: 32, 4: 64}
+    if ec not in eb_map:
+        return None
+    eb = eb_map[ec]
+    esz = eb // 8
+    n_elem = bits // eb
+    ety = f"i{eb}"
+
+    def _gep(ptr: str, off: int, name: str) -> str:
+        return ptr if off == 0 else f"  %{name} = getelementptr inbounds i8, ptr {ptr}, i64 {off}\n"
+
+    def _ld(ptr: str, off: int, ty: str, name: str) -> str:
+        p = ptr if off == 0 else f"%{name}_p"
+        g = "" if off == 0 else f"  {p} = getelementptr inbounds i8, ptr {ptr}, i64 {off}\n"
+        return g + f"  %{name} = load {ty}, ptr {p}, align 1\n"
+
+    def _st(ptr: str, off: int, ty: str, val: str, name: str) -> str:
+        p = ptr if off == 0 else f"%{name}_p"
+        g = "" if off == 0 else f"  {p} = getelementptr inbounds i8, ptr {ptr}, i64 {off}\n"
+        return g + f"  store {ty} {val}, ptr {p}, align 1\n"
+
+    def _zero_hi(b: list[str]) -> None:
+        if n_w == 2:
+            b.append(_st("%dst", 16, "i64", "0", "zh2"))
+            b.append(_st("%dst", 24, "i64", "0", "zh3"))
+
+    def _wrap(sig_args: str, body: str, *, always_inline: bool = True) -> tuple[str, bool]:
+        linkage = "available_externally" if always_inline else "internal"
+        attr = "alwaysinline nounwind" if always_inline else "noinline nounwind"
+        return (
+            f"define {linkage} fastcc void @{sym}(ptr sret({sret_ty}) align 8 %dst{sig_args}) {attr} {{\n"
+            f"{body}  ret void\n}}",
+            True,
+        )
+
+    b: list[str] = []
+    if kind == "bin":
+        if intr in (16, 17, 18, 19):
+            for i in range(n_w):
+                b.append(_ld("%a", i * 8, "i64", f"a{i}"))
+                b.append(_ld("%b", i * 8, "i64", f"b{i}"))
+            for i in range(n_w):
+                if intr == 16:
+                    b.append(f"  %r{i} = and i64 %a{i}, %b{i}\n")
+                elif intr == 17:
+                    b.append(f"  %r{i} = or i64 %a{i}, %b{i}\n")
+                elif intr == 18:
+                    b.append(f"  %r{i} = xor i64 %a{i}, %b{i}\n")
+                else:
+                    b.append(f"  %na{i} = xor i64 %a{i}, -1\n")
+                    b.append(f"  %r{i} = and i64 %na{i}, %b{i}\n")
+                b.append(_st("%dst", i * 8, "i64", f"%r{i}", f"sd{i}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr in (24, 25):
+            op = "add" if intr == 24 else "sub"
+            for i in range(n_elem):
+                b.append(_ld("%a", i * esz, ety, f"a{i}"))
+                b.append(_ld("%b", i * esz, ety, f"b{i}"))
+            for i in range(n_elem):
+                b.append(f"  %r{i} = {op} {ety} %a{i}, %b{i}\n")
+                b.append(_st("%dst", i * esz, ety, f"%r{i}", f"sd{i}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 42:
+            for i in range(n_elem):
+                b.append(_ld("%a", i * esz, ety, f"a{i}"))
+                b.append(_ld("%b", i * esz, ety, f"b{i}"))
+            for i in range(n_elem):
+                b.append(f"  %c{i} = icmp eq {ety} %a{i}, %b{i}\n")
+                b.append(f"  %r{i} = sext i1 %c{i} to {ety}\n")
+                b.append(_st("%dst", i * esz, ety, f"%r{i}", f"sd{i}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr in (48, 49):
+            op = "shl" if intr == 48 else "lshr"
+            for i in range(n_elem):
+                b.append(_ld("%a", i * esz, ety, f"a{i}"))
+            b.append(_ld("%b", 0, "i64", "cnt"))
+            b.append(f"  %oob = icmp uge i64 %cnt, {eb}\n")
+            b.append("  %cs = select i1 %oob, i64 0, i64 %cnt\n")
+            if eb < 64:
+                b.append(f"  %ce = trunc i64 %cs to {ety}\n")
+                cval = "%ce"
+            else:
+                cval = "%cs"
+            for i in range(n_elem):
+                b.append(f"  %s{i} = {op} {ety} %a{i}, {cval}\n")
+                b.append(f"  %r{i} = select i1 %oob, {ety} 0, {ety} %s{i}\n")
+                b.append(_st("%dst", i * esz, ety, f"%r{i}", f"sd{i}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr in (62, 63):
+            per = 128 // eb
+            half = per // 2
+            off_idx = half if intr == 63 else 0
+            vals: list[tuple[int, str]] = []
+            for l in range(n128):
+                base = l * per
+                for k in range(half):
+                    si = base + off_idx + k
+                    b.append(_ld("%a", si * esz, ety, f"al_{l}_{k}"))
+                    b.append(_ld("%b", si * esz, ety, f"bl_{l}_{k}"))
+                    vals.append(((base + 2 * k) * esz, f"%al_{l}_{k}"))
+                    vals.append(((base + 2 * k + 1) * esz, f"%bl_{l}_{k}"))
+            for idx, (doff, val) in enumerate(vals):
+                b.append(_st("%dst", doff, ety, val, f"sd{idx}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 67:
+            b.append(_ld("%a", 0, "i64", "a0"))
+            b.append(_ld("%b", 0, "i64", "b0"))
+            b.append(_ld("%a", 16, "i64", "a2"))
+            b.append(_ld("%b", 16, "i64", "b2"))
+            b.append(_st("%dst", 0, "i64", "%a0", "sd0"))
+            b.append(_st("%dst", 8, "i64", "%b0", "sd1"))
+            b.append(_st("%dst", 16, "i64", "%a2", "sd2"))
+            b.append(_st("%dst", 24, "i64", "%b2", "sd3"))
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 68:
+            b.append(_ld("%b", 8, "i64", "b1"))
+            b.append(_ld("%a", 8, "i64", "a1"))
+            b.append(_ld("%b", 24, "i64", "b3"))
+            b.append(_ld("%a", 24, "i64", "a3"))
+            b.append(_st("%dst", 0, "i64", "%b1", "sd0"))
+            b.append(_st("%dst", 8, "i64", "%a1", "sd1"))
+            b.append(_st("%dst", 16, "i64", "%b3", "sd2"))
+            b.append(_st("%dst", 24, "i64", "%a3", "sd3"))
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 61:
+            nbytes = 32 if bits >= 256 else 16
+            body = (
+                f"entry:\n"
+                f"  %ab = alloca [{nbytes} x i8], align 8\n"
+                f"  %bb = alloca [{nbytes} x i8], align 8\n"
+                f"  call void @llvm.memcpy.p0.p0.i64(ptr %ab, ptr %a, i64 {nbytes}, i1 false)\n"
+                f"  call void @llvm.memcpy.p0.p0.i64(ptr %bb, ptr %b, i64 {nbytes}, i1 false)\n"
+                f"  br label %loop\n"
+                f"loop:\n"
+                f"  %i = phi i64 [ 0, %entry ], [ %ni, %body ]\n"
+                f"  %done = icmp eq i64 %i, {nbytes}\n"
+                f"  br i1 %done, label %exit, label %body\n"
+                f"body:\n"
+                f"  %bp = getelementptr inbounds i8, ptr %bb, i64 %i\n"
+                f"  %ctrl = load i8, ptr %bp, align 1\n"
+                f"  %neg = icmp slt i8 %ctrl, 0\n"
+                f"  %lane = and i64 %i, 16\n"
+                f"  %idx8 = and i8 %ctrl, 15\n"
+                f"  %idx = zext i8 %idx8 to i64\n"
+                f"  %si = or i64 %lane, %idx\n"
+                f"  %ap = getelementptr inbounds i8, ptr %ab, i64 %si\n"
+                f"  %av = load i8, ptr %ap, align 1\n"
+                f"  %rv = select i1 %neg, i8 0, i8 %av\n"
+                f"  %dp = getelementptr inbounds i8, ptr %dst, i64 %i\n"
+                f"  store i8 %rv, ptr %dp, align 1\n"
+                f"  %ni = add nuw nsw i64 %i, 1\n"
+                f"  br label %loop\n"
+                f"exit:\n"
+            )
+            if n_w == 2:
+                body += _st("%dst", 16, "i64", "0", "zh2") + _st("%dst", 24, "i64", "0", "zh3")
+            return _wrap(", ptr %a, ptr %b", body, always_inline=False)
+        return None
+    if kind == "un":
+        if intr == 64:
+            b.append(_ld("%a", 0, ety, "v0"))
+            for i in range(n_elem):
+                b.append(_st("%dst", i * esz, ety, "%v0", f"sd{i}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        if intr == 100:
+            for i in range(4):
+                b.append(_st("%dst", i * 8, "i64", "0", f"sd{i}"))
+            return _wrap(", ptr %a", "".join(b))
+        return None
+    if kind == "un_imm" and imm is not None:
+        if intr in (51, 52):
+            sh = imm & 0xFF
+            if sh >= 16:
+                for i in range(4):
+                    b.append(_st("%dst", i * 8, "i64", "0", f"sd{i}"))
+                return _wrap(", ptr %a", "".join(b))
+            for l in range(n128):
+                b.append(_ld("%a", l * 16, "i64", f"lo_{l}"))
+                b.append(_ld("%a", l * 16 + 8, "i64", f"hi_{l}"))
+            for l in range(n128):
+                lo, hi = f"%lo_{l}", f"%hi_{l}"
+                if sh == 0:
+                    r0, r1 = lo, hi
+                elif intr == 52:
+                    if sh < 8:
+                        sb = sh * 8
+                        rb = (8 - sh) * 8
+                        b.append(f"  %t0_{l} = lshr i64 {lo}, {sb}\n")
+                        b.append(f"  %t1_{l} = shl i64 {hi}, {rb}\n")
+                        b.append(f"  %r0_{l} = or i64 %t0_{l}, %t1_{l}\n")
+                        b.append(f"  %r1_{l} = lshr i64 {hi}, {sb}\n")
+                        r0, r1 = f"%r0_{l}", f"%r1_{l}"
+                    elif sh == 8:
+                        r0, r1 = hi, "0"
+                    else:
+                        b.append(f"  %r0_{l} = lshr i64 {hi}, {(sh - 8) * 8}\n")
+                        r0, r1 = f"%r0_{l}", "0"
+                else:
+                    if sh < 8:
+                        sb = sh * 8
+                        rb = (8 - sh) * 8
+                        b.append(f"  %r0_{l} = shl i64 {lo}, {sb}\n")
+                        b.append(f"  %t0_{l} = shl i64 {hi}, {sb}\n")
+                        b.append(f"  %t1_{l} = lshr i64 {lo}, {rb}\n")
+                        b.append(f"  %r1_{l} = or i64 %t0_{l}, %t1_{l}\n")
+                        r0, r1 = f"%r0_{l}", f"%r1_{l}"
+                    elif sh == 8:
+                        r0, r1 = "0", lo
+                    else:
+                        b.append(f"  %r1_{l} = shl i64 {lo}, {(sh - 8) * 8}\n")
+                        r0, r1 = "0", f"%r1_{l}"
+                b.append(_st("%dst", l * 16, "i64", r0, f"sd0_{l}"))
+                b.append(_st("%dst", l * 16 + 8, "i64", r1, f"sd1_{l}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        if intr == 58:
+            for l in range(n128):
+                for k in range(4):
+                    b.append(_ld("%a", (l * 4 + k) * 4, "i32", f"d_{l}_{k}"))
+            for l in range(n128):
+                for k in range(4):
+                    sel = (imm >> (k * 2)) & 3
+                    b.append(_st("%dst", (l * 4 + k) * 4, "i32", f"%d_{l}_{sel}", f"sd_{l}_{k}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        if intr in (59, 60):
+            for l in range(n128):
+                for k in range(8):
+                    b.append(_ld("%a", (l * 8 + k) * 2, "i16", f"w_{l}_{k}"))
+            for l in range(n128):
+                for k in range(8):
+                    if intr == 59 and k < 4:
+                        sel = (imm >> (k * 2)) & 3
+                    elif intr == 60 and k >= 4:
+                        sel = 4 + ((imm >> ((k - 4) * 2)) & 3)
+                    else:
+                        sel = k
+                    b.append(_st("%dst", (l * 8 + k) * 2, "i16", f"%w_{l}_{sel}", f"sd_{l}_{k}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a", "".join(b))
+        return None
+    if kind == "bin_imm" and imm is not None:
+        if intr == 71 and bits >= 256:
+            lo_sel = imm & 0xF
+            hi_sel = (imm >> 4) & 0xF
+            b.append(_ld("%a", 0, "i64", "a0"))
+            b.append(_ld("%a", 8, "i64", "a1"))
+            b.append(_ld("%a", 16, "i64", "a2"))
+            b.append(_ld("%a", 24, "i64", "a3"))
+            b.append(_ld("%b", 0, "i64", "b0"))
+            b.append(_ld("%b", 8, "i64", "b1"))
+            b.append(_ld("%b", 16, "i64", "b2"))
+            b.append(_ld("%b", 24, "i64", "b3"))
+            src_pairs = [("%a0", "%a1"), ("%a2", "%a3"), ("%b0", "%b1"), ("%b2", "%b3")]
+            p_lo = ("0", "0") if (lo_sel & 8) else src_pairs[lo_sel & 3]
+            p_hi = ("0", "0") if (hi_sel & 8) else src_pairs[hi_sel & 3]
+            b.append(_st("%dst", 0, "i64", p_lo[0], "sd0"))
+            b.append(_st("%dst", 8, "i64", p_lo[1], "sd1"))
+            b.append(_st("%dst", 16, "i64", p_hi[0], "sd2"))
+            b.append(_st("%dst", 24, "i64", p_hi[1], "sd3"))
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 92:
+            sh = imm & 0xFF
+            for l in range(n128):
+                for k in range(16):
+                    b.append(_ld("%a", l * 16 + k, "i8", f"ab_{l}_{k}"))
+                    b.append(_ld("%b", l * 16 + k, "i8", f"bb_{l}_{k}"))
+            for l in range(n128):
+                for k in range(16):
+                    si = k + sh
+                    if si < 16:
+                        val = f"%bb_{l}_{si}"
+                    elif si < 32:
+                        val = f"%ab_{l}_{si - 16}"
+                    else:
+                        val = "0"
+                    b.append(_st("%dst", l * 16 + k, "i8", val, f"sd_{l}_{k}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        if intr == 86:
+            n_lane = 128 // eb
+            pos = imm & (n_lane - 1)
+            for k in range(n_lane):
+                b.append(_ld("%a", k * esz, ety, f"a_{k}"))
+            b.append(_ld("%b", 0, ety, "bv"))
+            for k in range(n_lane):
+                val = "%bv" if k == pos else f"%a_{k}"
+                b.append(_st("%dst", k * esz, ety, val, f"sd_{k}"))
+            _zero_hi(b)
+            return _wrap(", ptr %a, ptr %b", "".join(b))
+        return None
+    return None
+
+
+def _specialize_fear_vec_ir(text: str) -> tuple[str, int, int]:
+    """Replace constant-opcode `fear_v_{bin,un,bin_imm,un_imm}` calls with compact pure-GPR
+    LLVM IR SWAR helpers (zero SSE/AVX, zero V256 software loops, alias-safe).
+    Returns `(new_text, n_rewritten, n_helpers)`.
+    """
+    if "fear_v_" not in text:
+        return text, 0, 0
+    helpers: dict[str, str] = {}
+    n_rw = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal n_rw
+        pfx, kind, sret_ty, sret_al, dst, intr_s, sub_s, bits_s, a_arg, b_arg, imm_s, trail = m.groups()
+        intr, sub, bits = int(intr_s), int(sub_s), int(bits_s)
+        imm_val: int | None = None
+        if kind in ("bin_imm", "un_imm"):
+            if imm_s is None or imm_s.startswith("%"):
+                return m.group(0)
+            imm_val = int(imm_s)
+            sym = f"__pn_vec_{kind}_{intr}_{sub}_{bits}_{imm_val & 0xFF}"
+        else:
+            sym = f"__pn_vec_{kind}_{intr}_{sub}_{bits}"
+        if sym not in helpers:
+            res = _emit_fear_vec_swar_helper(sym, sret_ty, kind, intr, sub, bits, imm_val)
+            if res is None:
+                return m.group(0)
+            helpers[sym] = res[0]
+        al_str = f" align {sret_al}" if sret_al else ""
+        args_tail = f", ptr {a_arg}" + (f", ptr {b_arg}" if b_arg is not None else "")
+        n_rw += 1
+        return f"{pfx}@{sym}(ptr sret({sret_ty}){al_str} {dst}{args_tail}){trail}"
+
+    out = _FEAR_VEC_CALL_RE.sub(_repl, text)
+    if not helpers:
+        return text, 0, 0
+    # Ensure pshufb helper entry label exists and llvm.memcpy is declared if used.
+    decls: list[str] = []
+    if any("llvm.memcpy.p0.p0.i64" in body for body in helpers.values()):
+        if "declare void @llvm.memcpy.p0.p0.i64(" not in out:
+            decls.append("declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg) nounwind")
+    out = out.rstrip() + "\n" + "\n".join(decls + list(helpers.values())) + "\n"
+    return out, n_rw, len(helpers)
+
+
+def _downgrade_de_mem_modes_ir(text: str) -> tuple[str, dict[str, str], int, int, int]:
+    """Rewrite post-`opt` `flex_nx_0_<rva>` aliases using an interprocedural 8-qword `Mem` bitmask:
+    - `flex_nm_0_<rva>` (`mask == 0`, `mem_kind=2`, `frame=0`, `-64 B`)
+    - `flex_ns_0_<rva>` (`mask == 0x01`, `mem_kind=1`, `frame=0x10`, `-48 B`)
+    - `flex_nr_0_<rva>` (`mask & ~0x0f == 0`, `mem_kind=3`, `frame=0x20`, `-32 B`)
+    Returns `(new_text, renames, n_no_mem, n_sp_only, n_low32)`.
+    """
+    if "flex_nx_0_" not in text:
+        return text, {}, 0, 0, 0
+    alias_tgt: dict[str, str] = {}
+    for am in _DE_ANY_ALIAS_RE.finditer(text):
+        src = am.group(1) or am.group(2)
+        dst = am.group(3) or am.group(4)
+        alias_tgt[src] = dst
+
+    def _resolve_alias(sym: str) -> str:
+        cur = sym
+        seen: set[str] = set()
+        while cur in alias_tgt and cur not in seen:
+            seen.add(cur)
+            cur = alias_tgt[cur]
+        return cur
+
+    fn_body: dict[str, tuple[str, str]] = {}
+    for fm in _DE_FN_DEF_HDR_RE.finditer(text):
+        name = fm.group(1) or fm.group(2)
+        parsed = _extract_balanced_params(text, fm.end())
+        if parsed is None:
+            continue
+        params, body_start = parsed
+        params = params.strip()
+        end = text.find("\n}", body_start)
+        if end < 0:
+            continue
+        p0_m = re.match(r"^ptr(?:\s+[^,]+?)?\s+(%[\w.$-]+)\s*(?:,|$)", params)
+        p0 = p0_m.group(1) if p0_m else ""
+        fn_body[name] = (p0, text[body_start:end])
+
+    # Exact 8-bit Mem qword bitmask per defined function (bit 8 = 0x100 => BAD / full).
+    mask: dict[str, int] = {}
+    deps: dict[str, set[str]] = {}
+    rev_deps: dict[str, list[str]] = {}
+    for fn_name, (p0, body) in fn_body.items():
+        if not p0:
+            mask[fn_name] = 0x100
+            continue
+        if p0 not in body:
+            mask[fn_name] = 0
+            continue
+        p0_esc = re.escape(p0)
+        p0_re = re.compile(rf"{p0_esc}(?![A-Za-z0-9_.$-])")
+        if not p0_re.search(body):
+            mask[fn_name] = 0
+            continue
+        ld_re = re.compile(_DE_SP_LD_TMPL.format(p0=p0_esc))
+        st_re = re.compile(_DE_SP_ST_TMPL.format(p0=p0_esc))
+        gep_re = re.compile(_DE_MEM_GEP_TMPL.format(p0=p0_esc))
+        arg0_re = re.compile(rf"^ptr(?:\s+.*)?\s+{p0_esc}$")
+        fn_deps: set[str] = set()
+        gep_defs: dict[str, tuple[int, int]] = {}  # gep_var -> (line_idx, bit)
+        loc_m = 0
+        lines = body.splitlines()
+        for lidx, ln in enumerate(lines):
+            if p0 not in ln or not p0_re.search(ln):
+                continue
+            if ld_re.match(ln):
+                loc_m |= 0x01
+                continue
+            if st_re.match(ln):
+                st_val = ln.split(",", 1)[0].rsplit(None, 1)[-1]
+                if st_val == p0:
+                    loc_m = 0x100
+                    break
+                loc_m |= 0x01
+                continue
+            gm = gep_re.match(ln)
+            if gm is not None:
+                gv = gm.group(1)
+                bit = 1 << (int(gm.group(2)) // 8)
+                loc_m |= bit
+                gep_defs[gv] = (lidx, bit)
+                continue
+            am = _DE_LKF_ASM_RE.match(ln)
+            if am is not None:
+                first_res = _split_top_level_first_arg(f"({am.group(1)})", 1)
+                if first_res is not None:
+                    a0, rest, _tr = first_res
+                    if arg0_re.match(a0) and not _DE_BAD_ARG0_ATTR_RE.search(a0) and not p0_re.search(rest):
+                        loc_m |= 0x01
+                        continue
+                loc_m = 0x100
+                break
+            cm = _DE_DIRECT_CALL_HDR_RE.match(ln)
+            if cm is not None:
+                prefix = cm.group(1)
+                if " asm " not in prefix and not p0_re.search(prefix):
+                    callee = cm.group(2) or cm.group(3)
+                    if not callee.startswith("llvm."):
+                        ext_spec = _DE_EXT_MEM_MASKS.get(callee)
+                        if ext_spec is not None:
+                            arg_idx, ext_bits = ext_spec
+                            cp = _split_top_level_call_parens(ln, cm.end())
+                            if cp is not None:
+                                args_l, trailer = cp
+                                if (
+                                    arg_idx < len(args_l)
+                                    and arg0_re.match(args_l[arg_idx].strip())
+                                    and not _DE_BAD_ARG0_ATTR_RE.search(args_l[arg_idx])
+                                    and not p0_re.search(trailer)
+                                    and all(not p0_re.search(a) for j, a in enumerate(args_l) if j != arg_idx)
+                                ):
+                                    loc_m |= ext_bits
+                                    continue
+                        else:
+                            first_res = _split_top_level_first_arg(ln, cm.end())
+                            if first_res is not None:
+                                a0, rest, trailer = first_res
+                                if (
+                                    arg0_re.match(a0)
+                                    and not _DE_BAD_ARG0_ATTR_RE.search(a0)
+                                    and not p0_re.search(rest)
+                                    and not p0_re.search(trailer)
+                                ):
+                                    fn_deps.add(_resolve_alias(callee))
+                                    continue
+            loc_m = 0x100
+            break
+        if loc_m < 0x100 and gep_defs:
+            for gv, (def_idx, _bit) in gep_defs.items():
+                gv_esc = re.escape(gv)
+                gv_re = re.compile(rf"{gv_esc}(?![A-Za-z0-9_.$-])")
+                g_ld_re = re.compile(_DE_SP_LD_TMPL.format(p0=gv_esc))
+                g_st_re = re.compile(_DE_SP_ST_TMPL.format(p0=gv_esc))
+                for lidx, ln in enumerate(lines):
+                    if lidx == def_idx or gv not in ln or not gv_re.search(ln):
+                        continue
+                    if g_ld_re.match(ln):
+                        continue
+                    if g_st_re.match(ln):
+                        st_val = ln.split(",", 1)[0].rsplit(None, 1)[-1]
+                        if st_val != gv:
+                            continue
+                    loc_m = 0x100
+                    break
+                if loc_m >= 0x100:
+                    break
+        mask[fn_name] = loc_m
+        if loc_m < 0x100 and fn_deps:
+            deps[fn_name] = fn_deps
+            for d in fn_deps:
+                rev_deps.setdefault(d, []).append(fn_name)
+
+    # Monotone BFS fixed-point: join callee masks into callers until convergence.
+    queue: list[str] = []
+    for fn_name, fn_deps in deps.items():
+        cur_m = mask[fn_name]
+        new_m = cur_m
+        for d in fn_deps:
+            new_m |= mask.get(d, 0x100)
+        if new_m != cur_m:
+            mask[fn_name] = new_m
+            queue.append(fn_name)
+    qi = 0
+    while qi < len(queue):
+        cur_fn = queue[qi]
+        qi += 1
+        cm = mask[cur_fn]
+        for caller in rev_deps.get(cur_fn, ()):
+            old_m = mask[caller]
+            if old_m >= 0x100:
+                continue
+            new_m = old_m | cm
+            if new_m != old_m:
+                mask[caller] = new_m
+                queue.append(caller)
+
+    # Allow renaming `flex_nx_0_<rva>` even when called internally (`@sym`),
+    # skipping any name that ever appears without an `@` or `@"` LLVM symbol prefix.
+    unsafe_nx: set[str] = set()
+    for um in re.finditer(r'(?<!@)(?<!@")flex_nx_0_[0-9a-f]+(?![A-Za-z0-9_])', text):
+        unsafe_nx.add(um.group(0))
+
+    renames: dict[str, str] = {}
+    n_nm = 0
+    n_ns = 0
+    n_nr = 0
+    candidates: list[tuple[str, str]] = []
+    seen_cands: set[str] = set()
+    for m in _DE_NX0_ALIAS_RE.finditer(text):
+        aname = m.group(1)
+        seen_cands.add(aname)
+        candidates.append((aname, m.group(2) or m.group(3)))
+    for fn_name in fn_body:
+        if fn_name.startswith("flex_nx_0_") and fn_name not in seen_cands:
+            seen_cands.add(fn_name)
+            candidates.append((fn_name, fn_name))
+    for aname, tgt in candidates:
+        if aname in unsafe_nx:
+            continue
+        rtgt = _resolve_alias(tgt)
+        mk = mask.get(rtgt, 0x100)
+        if mk == 0:
+            renames[aname] = "flex_nm_" + aname[len("flex_nx_") :]
+            n_nm += 1
+        elif mk == 0x01:
+            renames[aname] = "flex_ns_" + aname[len("flex_nx_") :]
+            n_ns += 1
+        elif (mk & ~0x0F) == 0:
+            renames[aname] = "flex_nr_" + aname[len("flex_nx_") :]
+            n_nr += 1
+    if not renames:
+        return text, {}, 0, 0, 0
+    rep_re = re.compile(
+        r'(@"?)(' + "|".join(re.escape(k) for k in sorted(renames, key=len, reverse=True)) + r")(?![A-Za-z0-9_])"
+    )
+    out = rep_re.sub(lambda rm: rm.group(1) + renames[rm.group(2)], text)
+    return out, renames, n_nm, n_ns, n_nr
+
+
+def _scrub_zero_p0_calls_ir(text: str) -> tuple[str, int, int]:
+    """Replace param-0 pointer args with `ptr undef` at direct call sites targeting functions
+    that never reference their first `ptr` parameter (stripping incompatible param-0 attributes
+    on those definitions). Safe because every `no_mem` callee ignores `rdi` completely.
+    Returns `(new_text, defs_stripped, calls_scrubbed)`.
+    """
+    zero_p0: set[str] = set()
+    for fm in _DE_FN_DEF_HDR_RE.finditer(text):
+        name = fm.group(1) or fm.group(2)
+        parsed = _extract_balanced_params(text, fm.end())
+        if parsed is None:
+            continue
+        params, bs = parsed
+        end = text.find("\n}", bs)
+        if end < 0:
+            continue
+        p0_m = re.match(r"^ptr(?:\s+[^,]+?)?\s+(%[\w.$-]+)\s*(?:,|$)", params.strip())
+        if p0_m is None:
+            continue
+        p0 = p0_m.group(1)
+        body = text[bs:end]
+        if p0 not in body or not re.search(re.escape(p0) + r"(?![A-Za-z0-9_.$-])", body):
+            zero_p0.add(name)
+    if not zero_p0:
+        return text, 0, 0
+    alias_tgt: dict[str, str] = {}
+    for am in _DE_ANY_ALIAS_RE.finditer(text):
+        alias_tgt[am.group(1) or am.group(2)] = am.group(3) or am.group(4)
+
+    def _res(s: str) -> str:
+        seen: set[str] = set()
+        while s in alias_tgt and s not in seen:
+            seen.add(s)
+            s = alias_tgt[s]
+        return s
+
+    zero_syms: set[str] = set(zero_p0)
+    for src in alias_tgt:
+        if _res(src) in zero_p0:
+            zero_syms.add(src)
+    bad_attr_re = re.compile(
+        r"\b(?:noundef|nonnull|dereferenceable(?:_or_null)?\(\d+\)|align\s+\d+|noalias|readonly|writeonly|nocapture|captures\([^)]*\))\s+"
+    )
+    n_def = 0
+    n_call = 0
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("define "):
+            fm = _DE_FN_DEF_HDR_RE.match(ln)
+            if fm is not None and (fm.group(1) or fm.group(2)) in zero_p0:
+                lp = fm.end()
+                pm = re.match(r"(ptr\s+)((?:[^,%]+\s+)*)(%[\w.$-]+)(\s*(?:,|\)))", ln[lp:])
+                if pm is not None:
+                    attrs = bad_attr_re.sub("", pm.group(2))
+                    lines[i] = ln[:lp] + pm.group(1) + attrs + pm.group(3) + pm.group(4) + ln[lp + pm.end() :]
+                    n_def += 1
+        elif "call " in ln and " asm " not in ln:
+            cm = _DE_DIRECT_CALL_HDR_RE.match(ln)
+            if cm is not None and (cm.group(2) or cm.group(3)) in zero_syms:
+                cp = _split_top_level_call_parens(ln, cm.end())
+                if cp is not None:
+                    args_l, tr = cp
+                    if args_l:
+                        a0 = args_l[0]
+                        a0s = a0.strip()
+                        if (
+                            a0s.startswith("ptr ")
+                            and not a0s.endswith(" undef")
+                            and not a0s.endswith(" null")
+                            and "sret(" not in a0s
+                            and "byval(" not in a0s
+                        ):
+                            lead = a0[: len(a0) - len(a0.lstrip())]
+                            args_l[0] = f"{lead}ptr undef"
+                            lines[i] = ln[: cm.end()] + ",".join(args_l) + ")" + tr
+                            n_call += 1
+    if not n_def and not n_call:
+        return text, 0, 0
+    return "\n".join(lines) + "\n", n_def, n_call
+
+
+def _convert_internal_sysv_to_regcall_ir(text: str) -> tuple[str, int, int]:
+    """Convert internal/direct-enter `x86_64_sysvcc` definitions (and direct call/invoke sites
+    targeting them or their aliases) to `x86_regcallcc` on `x86_64-pc-windows-msvc`.
+
+    Leaves all `declare`d runtime helpers, `win64cc` (`flex_nb_*`/`flex_nt_*`), and any
+    address-taken or `sret`/`byval`/`va_arg`/`musttail` functions untouched in `x86_64_sysvcc`.
+    Returns `(new_text, defs_rewritten, calls_rewritten)`.
+    """
+    ext_decls = {
+        m.group(1).strip('"')
+        for m in re.finditer(r'^declare [^\n]*?@("[^"]+"|[^\s(]+)\(', text, re.MULTILINE)
+    }
+    alias_tgt: dict[str, str] = {}
+    for am in _DE_ANY_ALIAS_RE.finditer(text):
+        alias_tgt[am.group(1) or am.group(2)] = am.group(3) or am.group(4)
+
+    def _res(s: str) -> str:
+        seen: set[str] = set()
+        while s in alias_tgt and s not in seen:
+            seen.add(s)
+            s = alias_tgt[s]
+        return s
+
+    cand_defs: set[str] = set()
+    for fm in _DE_FN_DEF_HDR_RE.finditer(text):
+        name = fm.group(1) or fm.group(2)
+        if "x86_64_sysvcc " not in fm.group(0):
+            continue
+        if name.startswith(("flex_nb_", "flex_nt_")) or name in ext_decls:
+            continue
+        parsed = _extract_balanced_params(text, fm.end())
+        if parsed is None:
+            continue
+        params, bs = parsed
+        end = text.find("\n}", bs)
+        if end < 0:
+            continue
+        body = text[bs:end]
+        if "sret(" in params or "byval(" in params or "musttail" in body or "va_arg" in body:
+            continue
+        cand_defs.add(name)
+    if not cand_defs:
+        return text, 0, 0
+
+    cand_aliases = {src for src in alias_tgt if _res(src) in cand_defs}
+    cand_all = cand_defs | cand_aliases
+
+    # Exclude any symbol used in a non-call position (other than its `define` or `alias` LHS/RHS).
+    bad_syms: set[str] = set()
+    tok_re = re.compile(r'@(?:"([^"]+)"|([A-Za-z0-9_.$]+))')
+    for ln in text.splitlines():
+        if "@" not in ln:
+            continue
+        st = ln.lstrip()
+        if st.startswith(("define ", "declare ")):
+            continue
+        if " = " in st and " alias " in st:
+            continue
+        for tm in tok_re.finditer(ln):
+            sym = tm.group(1) or tm.group(2)
+            if sym in cand_all:
+                ep = tm.end()
+                if ep >= len(ln) or ln[ep] != "(":
+                    bad_syms.add(sym)
+                    bad_syms.add(_res(sym))
+    rc_defs = cand_defs - bad_syms
+    if not rc_defs:
+        return text, 0, 0
+    rc_aliases = {src for src in cand_aliases if src not in bad_syms and _res(src) in rc_defs}
+    rc_all = rc_defs | rc_aliases
+
+    call_cc_re = re.compile(
+        r'^(\s*(?:%[\w.$-]+ = )?(?:tail |musttail |notail )?(?:call|invoke) [^\n]*?)\bx86_64_sysvcc ([^\n]*?@(?:"([^"]+)"|([^\s(]+))\()'
+    )
+    n_defs = 0
+    n_calls = 0
+    lines = text.splitlines()
+    for i, ln in enumerate(lines):
+        if ln.startswith("define ") and "x86_64_sysvcc " in ln:
+            fm = _DE_FN_DEF_HDR_RE.match(ln)
+            if fm is not None and (fm.group(1) or fm.group(2)) in rc_defs:
+                lines[i] = ln.replace("x86_64_sysvcc ", "x86_regcallcc ", 1)
+                n_defs += 1
+        elif "x86_64_sysvcc " in ln and ("call " in ln or "invoke " in ln) and " asm " not in ln:
+            cm = call_cc_re.match(ln)
+            if cm is not None:
+                tgt = cm.group(3) or cm.group(4)
+                if tgt in rc_all:
+                    lines[i] = f"{cm.group(1)}x86_regcallcc {ln[cm.end(1) + len('x86_64_sysvcc '):]}"
+                    n_calls += 1
+    if not n_defs and not n_calls:
+        return text, 0, 0
+    return "\n".join(lines) + "\n", n_defs, n_calls
+
+
+def _promote_lkf_slots_ir(
+    text: str,
+    lkf_preserves_arg0: frozenset[str] | set[str] = frozenset(),
+) -> tuple[str, int, int]:
+    """Promote provably non-escaping inline `%__lkf_N` stack slots from `inttoptr` volatile
+    loads/stores to non-volatile `getelementptr inbounds i8, ptr %__lkf_N, i64 off`.
+
+    Soundness: requires zero `flex_lkf_enter`/`musttail`/inline-asm in the function, every
+    `call`/`invoke` touching `%arg_0` (non-`llvm.*`) in `lkf_preserves_arg0`, no other stores
+    to `%arg_0`, no escaping uses of `%__lkf_N` or derived `i64` offsets, and every access
+    strictly within `[0, alloc_sz)`. Lets LLVM SROA/mem2reg/DSE collapse dead holes to regs.
+    """
+    if "%__lkf_" not in text or "ptrtoint ptr %__lkf_" not in text:
+        return text, 0, 0
+    lkf_ok = {s.strip('"') for s in lkf_preserves_arg0}
+    n_fns = 0
+    n_ops = 0
+
+    def _proc_fn(m: re.Match[str]) -> str:
+        nonlocal n_fns, n_ops
+        hdr, body, end_b = m.group(1), m.group(2), m.group(3)
+        if "%__lkf_" not in body or "ptrtoint ptr %__lkf_" not in body:
+            return m.group(0)
+        if "flex_lkf_enter" in body or "musttail" in body or "asm " in body:
+            return m.group(0)
+        lines = body.splitlines()
+        allocas: list[tuple[str, int, int]] = []
+        ptis: list[tuple[str, str, int]] = []
+        for idx, ln in enumerate(lines):
+            if "%__lkf_" not in ln:
+                continue
+            am = _LKFP_ALLOCA_RE.match(ln)
+            if am is not None:
+                allocas.append((am.group(1), int(am.group(2)), idx))
+                continue
+            pm = _LKFP_PTI_RE.match(ln)
+            if pm is not None:
+                ptis.append((pm.group(1), pm.group(2), idx))
+        if len(allocas) != 1 or len(ptis) != 1:
+            return m.group(0)
+        lkf, sz, a_idx = allocas[0]
+        base, pti_src, p_idx = ptis[0]
+        if pti_src != lkf:
+            return m.group(0)
+        nsp_tok: str | None = None
+        orig_tok: str | None = None
+        for idx, ln in enumerate(lines):
+            if lkf in _LKFP_TOK_RE.findall(ln) and idx not in (a_idx, p_idx):
+                if "llvm.lifetime." not in ln:
+                    return m.group(0)
+            if nsp_tok is None:
+                ma = _LKFP_ARITH_RE.match(ln)
+                if ma is not None and ma.group(1).startswith("%__lkf_nsp_") and ma.group(3) == base:
+                    nsp_tok = ma.group(1)
+            if orig_tok is None and "%__lkf_orig_" in ln and " = load i64, ptr %arg_0" in ln:
+                orig_tok = ln.split("=", 1)[0].strip()
+        # Check `%arg_0` stores and calls.
+        for ln in lines:
+            if "%arg_0" not in ln:
+                continue
+            gm = _LKFP_GEP_ARG0_RE.match(ln)
+            if gm is not None and int(gm.group(1)) >= 8:
+                continue
+            if "store " in ln and "ptr %arg_0" in ln:
+                sm = _LKFP_ST_ARG0_RE.match(ln)
+                if sm is None:
+                    return m.group(0)
+                sv = sm.group(1)
+                if sv not in (nsp_tok, orig_tok):
+                    return m.group(0)
+            elif "call " in ln or "invoke " in ln:
+                if "%arg_0" not in _LKFP_TOK_RE.findall(ln):
+                    continue
+                cm = _LKFP_CALL_TGT_RE.search(ln)
+                if cm is None:
+                    return m.group(0)
+                tgt = cm.group(1).strip('"')
+                if tgt.startswith("llvm."):
+                    continue
+                if tgt not in lkf_ok:
+                    return m.group(0)
+                # Ensure `%arg_0` is passed only as the first argument (`ptr ... %arg_0`).
+                arg_str = ln[cm.end():]
+                paren_end = arg_str.find(")")
+                if paren_end >= 0:
+                    arg_parts = _split_llvm_call_args(arg_str[:paren_end])
+                    if any("%arg_0" in _LKFP_TOK_RE.findall(ap) for ap in arg_parts[1:]):
+                        return m.group(0)
+            elif " = load i64, ptr %arg_0" in ln:
+                continue
+            else:
+                return m.group(0)
+        # Fixed-point constant offsets from `base`.
+        ints: dict[str, int] = {base: 0}
+        arith_idxs: set[int] = set()
+        for _ in range(8):
+            ch = False
+            for idx, ln in enumerate(lines):
+                if idx in arith_idxs:
+                    continue
+                ma = _LKFP_ARITH_RE.match(ln)
+                if ma is None:
+                    continue
+                dst, op, src, imm = ma.group(1), ma.group(2), ma.group(3), int(ma.group(4))
+                if src not in ints:
+                    continue
+                if op == "add":
+                    val = ints[src] + imm
+                elif op == "sub":
+                    val = ints[src] - imm
+                else:
+                    if ints[src] < 0 or imm < 0 or (ints[src] & imm) != 0:
+                        return m.group(0)
+                    val = ints[src] | imm
+                if dst in ints and ints[dst] != val:
+                    return m.group(0)
+                ints[dst] = val
+                arith_idxs.add(idx)
+                ch = True
+            if not ch:
+                break
+        ptrs: dict[str, int] = {}
+        itp_idxs: dict[int, tuple[str, str, int]] = {}
+        for idx, ln in enumerate(lines):
+            mp = _LKFP_ITP_RE.match(ln)
+            if mp is not None and mp.group(3) in ints:
+                off = ints[mp.group(3)]
+                if off < 0 or off >= sz:
+                    return m.group(0)
+                ptrs[mp.group(2)] = off
+                itp_idxs[idx] = (mp.group(1), mp.group(2), off)
+        if not ptrs:
+            return m.group(0)
+        # Strict escape verification across every line in the function body.
+        rw_lines: dict[int, str] = {}
+        for idx, ln in enumerate(lines):
+            toks = set(_LKFP_TOK_RE.findall(ln))
+            if not toks:
+                continue
+            hit_i = toks & ints.keys()
+            hit_p = toks & ptrs.keys()
+            if hit_i:
+                if idx == p_idx or idx in arith_idxs or idx in itp_idxs:
+                    pass
+                else:
+                    sm = _LKFP_ST_ARG0_RE.match(ln)
+                    if sm is not None and sm.group(1) == nsp_tok and hit_i == {nsp_tok}:
+                        pass
+                    else:
+                        return m.group(0)
+            if hit_p:
+                if idx in itp_idxs:
+                    ind, pnm, off = itp_idxs[idx]
+                    rw_lines[idx] = f"{ind}{pnm} = getelementptr inbounds i8, ptr {lkf}, i64 {off}"
+                    continue
+                ml = _LKFP_LD_V_RE.match(ln)
+                if ml is not None and ml.group(3) in ptrs and len(hit_p) == 1:
+                    bw = _ir_scalar_bytes(ml.group(2))
+                    off = ptrs[ml.group(3)]
+                    if bw <= 0 or off + bw > sz:
+                        return m.group(0)
+                    rw_lines[idx] = f"{ml.group(1)}load {ml.group(2)}, ptr {ml.group(3)}{ml.group(4)}"
+                    continue
+                ms = _LKFP_ST_V_RE.match(ln)
+                if ms is not None and ms.group(4) in ptrs and len(hit_p) == 1 and not hit_i:
+                    bw = _ir_scalar_bytes(ms.group(2))
+                    off = ptrs[ms.group(4)]
+                    if bw <= 0 or off + bw > sz:
+                        return m.group(0)
+                    if ms.group(4) in _LKFP_TOK_RE.findall(ms.group(3)):
+                        return m.group(0)
+                    rw_lines[idx] = f"{ms.group(1)}store {ms.group(2)} {ms.group(3)}, ptr {ms.group(4)}{ms.group(5)}"
+                    continue
+                return m.group(0)
+        if not rw_lines:
+            return m.group(0)
+        for idx, new_ln in rw_lines.items():
+            lines[idx] = new_ln
+        n_fns += 1
+        n_ops += len(rw_lines)
+        return hdr + "\n".join(lines) + "\n" + end_b
+
+    out = _LKFP_FN_RE.sub(_proc_fn, text)
+    return out, n_fns, n_ops
+
+
+_SYSV_DEF_RE = re.compile(
+    r'^(define (?:dso_local )?(?:hidden |internal |available_externally )?(?:dso_local )?(?:fastcc )?)(?:([^\n@]*?)@("[^"]+"|[\w.$]+)\()',
+    re.MULTILINE,
+)
+_SYSV_CALL_RE = re.compile(
+    r'(?m)^(\s*(?:%[\w.$-]+\s*=\s*)?(?:(?:tail|musttail)\s+)?(?:call|invoke)\s+)(?!x86_64_sysvcc\b)(fastcc\s+)?([^\n@]*?@("[^"]+"|[\w.$]+)\()'
+)
+_SYSV_DECL_RE = re.compile(
+    r'(?m)^(declare\s+)(?!x86_64_sysvcc\b)(fastcc\s+)?([^\n@]*?@("[^"]+"|[\w.$]+)\()'
+)
+_SYSV_TRAP_CALL_RE = re.compile(
+    r'(?m)^(\s*(?:tail\s+)?call\s+)(?:(?:fastcc|ccc)\s+)?void\s+@__blood_trap_integer_overflow\('
+)
+_SYSV_GS_CALL_RE = re.compile(
+    r'(?m)^(\s*%[\w.$-]+\s*=\s*(?:tail\s+)?call\s+)(?:(?:fastcc|ccc)\s+)?i64\s+@hal_read_gs_base\('
+)
+
+
+def _convert_internal_fastcc_to_sysv(
+    text: str,
+    *,
+    api_syms: frozenset[str] | set[str] = frozenset(),
+    include_outlined: bool = False,
+) -> tuple[str, int]:
+    """Convert internal `blood$fear_out_fear_out.fear_*` (`fastcc`), optional
+    `outlined_ir_func*` (`ccc`), `@__blood_trap_integer_overflow`, and `@hal_read_gs_base`
+    calls to `x86_64_sysvcc` so callers drop 32 B of dead MS-x64 shadow space per frame.
+    """
+    api_clean = {s.strip('"') for s in api_syms}
+    cand: set[str] = set()
+    for m in _SYSV_DEF_RE.finditer(text):
+        raw_hdr = m.group(1)
+        sym = m.group(3).strip('"')
+        if sym in api_clean:
+            continue
+        if sym.startswith("blood$fear_out_fear_out.fear_") and "fastcc " in raw_hdr:
+            cand.add(sym)
+        elif include_outlined and sym.startswith("outlined_ir_func"):
+            if "x86_64_sysvcc" not in raw_hdr and "internal " in raw_hdr:
+                cand.add(sym)
+    # Exclude any symbol involved in `musttail`, `alias`, or non-call address-taking.
+    bad: set[str] = set()
+    if cand:
+        # Check `musttail` inside candidate bodies or at call sites.
+        for m in _LKFP_FN_RE.finditer(text):
+            hdr, body = m.group(1), m.group(2)
+            dm = _SYSV_DEF_RE.match(hdr)
+            if dm is not None:
+                dsym = dm.group(3).strip('"')
+                if dsym in cand and ("musttail" in body or "va_arg" in body):
+                    bad.add(dsym)
+        for ln in text.splitlines():
+            if "@" not in ln:
+                continue
+            if "musttail" in ln:
+                for sm in re.findall(r'@("[^"]+"|[\w.$]+)', ln):
+                    sc = sm.strip('"')
+                    if sc in cand:
+                        bad.add(sc)
+            elif not ln.lstrip().startswith(("define ", "declare ")):
+                for sm in re.finditer(r'@("[^"]+"|[\w.$]+)(?![\w.$])', ln):
+                    sc = sm.group(1).strip('"')
+                    if sc in cand:
+                        end = sm.end()
+                        if end >= len(ln) or ln[end] != "(":
+                            bad.add(sc)
+    syms = cand - bad
+    n_rw = 0
+
+    def _r_def(m: re.Match[str]) -> str:
+        nonlocal n_rw
+        sym = m.group(3).strip('"')
+        if sym not in syms:
+            return m.group(0)
+        n_rw += 1
+        pfx = m.group(1)
+        if "fastcc " in pfx:
+            pfx = pfx.replace("fastcc ", "x86_64_sysvcc ", 1)
+        else:
+            pfx = pfx + "x86_64_sysvcc "
+        return f'{pfx}{m.group(2)}@{m.group(3)}('
+
+    def _r_call(m: re.Match[str]) -> str:
+        nonlocal n_rw
+        sym = m.group(4).strip('"')
+        if sym not in syms:
+            return m.group(0)
+        n_rw += 1
+        return f"{m.group(1)}x86_64_sysvcc {m.group(3)}"
+
+    def _r_decl(m: re.Match[str]) -> str:
+        nonlocal n_rw
+        sym = m.group(4).strip('"')
+        if sym not in syms:
+            return m.group(0)
+        n_rw += 1
+        return f"{m.group(1)}x86_64_sysvcc {m.group(3)}"
+
+    out = text
+    if syms:
+        out = _SYSV_DEF_RE.sub(_r_def, out)
+        out = _SYSV_CALL_RE.sub(_r_call, out)
+        out = _SYSV_DECL_RE.sub(_r_decl, out)
+    if "@__blood_trap_integer_overflow(" in out and "declare void @__blood_trap_integer_overflow(" in out:
+        out, n_t = _SYSV_TRAP_CALL_RE.subn(r"\1x86_64_sysvcc void @flex_sysv_trap_integer_overflow(", out)
+        if n_t:
+            n_rw += n_t
+            if "declare x86_64_sysvcc void @flex_sysv_trap_integer_overflow(" not in out:
+                out = out + "\ndeclare x86_64_sysvcc void @flex_sysv_trap_integer_overflow(ptr) cold\n"
+    if "@hal_read_gs_base(" in out and "declare i64 @hal_read_gs_base(" in out:
+        out, n_g = _SYSV_GS_CALL_RE.subn(r"\1x86_64_sysvcc i64 @flex_sysv_read_gs_base(", out)
+        if n_g:
+            n_rw += n_g
+            if "declare x86_64_sysvcc i64 @flex_sysv_read_gs_base(" not in out:
+                out = out + "\ndeclare x86_64_sysvcc i64 @flex_sysv_read_gs_base()\n"
+    return out, n_rw
+
+
 def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
     """Whole-kernel interprocedural dead call-site arg scrubber and dead `Mem` store eliminator.
 
-    Replaces non-constant internal call arguments targeting provably dead `i64 %arg_1..4` slots
-    with `0` (preserving every function signature and alias), then runs an exact backward
+    Replaces internal call arguments targeting provably dead `i64 %arg_1..4` slots
+    with `undef` (preserving every function signature and alias), then runs an exact backward
     may-liveness least fixpoint over `Mem` shadow offsets `{8, 16, 24, 32, 40, 48}` (treating
     entry-thunk exits as dead, `mem_bridge` as reading `{8, 16, 48}`, `flex_memset_6c3a40` as
     killing `{8, 24, 48}`, and conservatively pinning any unknown pointer escape).
@@ -4083,6 +6362,8 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
         all_defs_body[name] = (params, body)
         if not name.startswith('"blood$fear_out_fear_out.'):
             continue
+        if "personality " in hdr or "weak " in hdr or "invoke " in body:
+            continue
         p0_s = params.split(",", 1)[0].strip()
         if not p0_s.startswith("ptr ") or "dereferenceable(32)" in p0_s or "sret(" in p0_s:
             continue
@@ -4095,7 +6376,7 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
         fn_p0[name] = p0
         fn_hdr[name] = p0_s
         ps = [p.strip() for p in params.split(",")]
-        if len(ps) == 5 and all(ps[i].startswith("i64 ") and ps[i].endswith(f" %arg_{i}") for i in range(1, 5)):
+        if len(ps) == 5 and all(ps[i].startswith("i64 ") and "noundef" not in ps[i] and ps[i].endswith(f" %arg_{i}") for i in range(1, 5)):
             eligible_callees.add(name)
 
     if not fns:
@@ -4190,13 +6471,10 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
                                 if ps.startswith("i64 "):
                                     val_s = ps[4:].strip()
                                     if val_s.startswith("noundef "):
-                                        ty_pfx = "i64 noundef"
                                         val_s = val_s[8:].strip()
-                                    else:
-                                        ty_pfx = "i64"
-                                    if val_s not in ("0", "undef", "poison") and not val_s.lstrip("-").isdigit():
+                                    if val_s not in ("undef", "poison"):
                                         lead = parts[ci][: len(parts[ci]) - len(parts[ci].lstrip())]
-                                        parts[ci] = f"{lead}{ty_pfx} 0"
+                                        parts[ci] = f"{lead}i64 undef"
                                         n_dead_args += 1
                                         pc = True
                         if pc:
@@ -4369,10 +6647,13 @@ def _eliminate_dead_mem_and_args(text: str) -> tuple[str, int, int]:
                     if val.startswith("%"):
                         uses_of.setdefault(val, []).append(("st", f, sid))
                     continue
-            if "call " in s and p0 in s:
-                cm = call_re.match(ln)
-                if cm and (cm.group(2) in ext_reads or cm.group(2) in fns):
-                    cur_events.append((2, cm.group(2), 0))
+            if ("call " in s or "invoke " in s) and p0 in s:
+                if "invoke " in s:
+                    cur_events.append((2, "__seh_unknown_invoke", 0))
+                else:
+                    cm = call_re.match(ln)
+                    if cm and (cm.group(2) in ext_reads or cm.group(2) in fns):
+                        cur_events.append((2, cm.group(2), 0))
             if s.startswith("ret "):
                 cur_is_ret = True
             elif s.startswith(("br ", "switch ", "indirectbr ")):
@@ -4717,6 +6998,445 @@ def _eliminate_dead_lkf_sp_pairs(text: str, lkf_names: frozenset[str] | set[str]
     return _LKF_FN_DEF_RE.sub(_proc_fn, text), tot_del
 
 
+_SEH_LD_CALL_RE = re.compile(
+    r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?(?:tail\s+)?call\s+fastcc\s+(?:noundef\s+)?i64\s+@"?blood\$fear_out_fear_out\.fear_load_u(8|16|32|64)\$[0-9a-f]+"?\(\s*ptr\s+%arg_0\s*,\s*i64\s+(?:noundef\s+)?([^)]+?)\s*\)\s*$'
+)
+_SEH_ST_CALL_RE = re.compile(
+    r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?(?:tail\s+)?call\s+fastcc\s+(?:noundef\s+)?(?:i8|void)\s+@"?blood\$fear_out_fear_out\.fear_store_u(8|16|32|64)\$[0-9a-f]+"?\(\s*ptr\s+%arg_0\s*,\s*i64\s+(?:noundef\s+)?([^,]+?)\s*,\s*i64\s+(?:noundef\s+)?([^)]+?)\s*\)\s*$'
+)
+_SEH_PURE_PFX = (
+    "fear_add", "fear_sub", "fear_mul", "fear_and", "fear_or", "fear_xor", "fear_not", "fear_neg",
+    "fear_shl", "fear_shr", "fear_sar", "fear_rol", "fear_ror", "fear_trunc", "fear_zext", "fear_sext",
+    "fear_mask", "fear_eq", "fear_ne", "fear_ult", "fear_ule", "fear_ugt", "fear_uge", "fear_slt",
+    "fear_sle", "fear_sgt", "fear_sge", "fear_select", "fear_undef", "fear_img_va", "fear_bswap",
+    "fear_popcnt", "fear_parity", "fear_gs_load", "fear_ctz", "fear_clz", "fear_seh_",
+    "llvm.",
+)
+_SEH_ANY_CALL_RE = re.compile(
+    r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?(?:tail |musttail )?call\s+(?:(fastcc|x86_64_sysvcc|ccc|win64cc)\s+)?((?:(?:noundef|zeroext|signext|noalias|nonnull|readonly|writeonly|inreg|align \d+|dereferenceable\(\d+\))\s+)*)(\S+)\s+@("[^"]+"|[\w.$]+)\((.*)\)(\s*(?:#\d+)?[^\n]*)$'
+)
+_SEH_INVOKE_CALLEE_RE = re.compile(r'\binvoke\b[^\n]*?@("[^"]+"|[\w.$]+)\(')
+_SEH_LABEL_RE = re.compile(r'^("[^"]+"|[\w.$-]+):(?:\s*;.*)?$')
+_SEH_PHI_LBL_RE = re.compile(r'(,\s*%("[^"]+"|[\w.$-]+))(\s*\])')
+_SEH_ATTR_DEF_RE = re.compile(r'^attributes #(\d+) = \{([^}]*)\}', re.MULTILINE)
+
+
+def _protect_seh_mem_ops_ir(text: str) -> tuple[str, int]:
+    """Pre-inline rewrite: replace `fear_load_u*`/`fear_store_u*` inside `fear_seh_enter..leave`
+    with direct calls to external 2-insn Win64 leaf helpers `@flex_seh_ld*`/`@flex_seh_st*`.
+    """
+    if "fear_seh_enter$" not in text:
+        return text, 0
+    used_lds: set[str] = set()
+    used_sts: set[str] = set()
+    n_rw = 0
+
+    def _proc_fn(m: re.Match[str]) -> str:
+        nonlocal n_rw
+        body = m.group(2)
+        if "fear_seh_enter$" not in body:
+            return m.group(0)
+        lines = body.splitlines()
+        out_l: list[str] = []
+        in_seh = False
+        for ln in lines:
+            if "fear_seh_enter$" in ln:
+                in_seh = True
+                out_l.append(ln)
+                continue
+            if "fear_seh_leave$" in ln:
+                in_seh = False
+                out_l.append(ln)
+                continue
+            if in_seh:
+                lm = _SEH_LD_CALL_RE.match(ln)
+                if lm is not None:
+                    ind, lhs, bits, addr = lm.group(1), lm.group(2), lm.group(3), lm.group(4)
+                    used_lds.add(bits)
+                    lhs_s = f"{lhs} = " if lhs else ""
+                    out_l.append(f"{ind}{lhs_s}call x86_64_sysvcc i64 @flex_seh_ld{bits}(i64 {addr})")
+                    n_rw += 1
+                    continue
+                sm = _SEH_ST_CALL_RE.match(ln)
+                if sm is not None:
+                    ind, lhs, bits, addr, val = sm.group(1), sm.group(2), sm.group(3), sm.group(4), sm.group(5)
+                    used_sts.add(bits)
+                    out_l.append(f"{ind}call x86_64_sysvcc void @flex_seh_st{bits}(i64 {addr}, i64 {val})")
+                    if lhs:
+                        out_l.append(f"{ind}{lhs} = add i8 0, 0")
+                    n_rw += 1
+                    continue
+            out_l.append(ln)
+        return m.group(1) + "\n".join(out_l) + "\n" + m.group(3)
+
+    fn_re = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
+    out = fn_re.sub(_proc_fn, text)
+    decls: list[str] = []
+    for b in sorted(used_lds, key=int):
+        if f"@flex_seh_ld{b}(" not in text or f"declare x86_64_sysvcc i64 @flex_seh_ld{b}(" not in out:
+            decls.append(f"declare x86_64_sysvcc i64 @flex_seh_ld{b}(i64)")
+    for b in sorted(used_sts, key=int):
+        if f"@flex_seh_st{b}(" not in text or f"declare x86_64_sysvcc void @flex_seh_st{b}(" not in out:
+            decls.append(f"declare x86_64_sysvcc void @flex_seh_st{b}(i64, i64)")
+    if decls:
+        out = out + "\n" + "\n".join(decls) + "\n"
+    return out, n_rw
+
+
+def _lower_seh_except1_ir(text: str) -> tuple[str, int]:
+    """Lower `fear_seh_{enter,leave,hit,code}` regions into real LLVM Win64 SEH `invoke`/
+    `catchswitch`/`catchpad`/`llvm.eh.exceptioncode`/`catchret` using `personality ptr @__C_specific_handler`.
+    """
+    if "fear_seh_enter$" not in text:
+        return text, 0
+    attr_map: dict[str, str] = {m.group(1): m.group(2) for m in _SEH_ATTR_DEF_RE.finditer(text)}
+    next_attr_id = max((int(k) for k in attr_map), default=0) + 1
+    cloned_attr_cache: dict[str, str] = {}
+    extra_attrs: list[str] = []
+
+    def _unwind_attr_ref(aid: str) -> str:
+        nonlocal next_attr_id
+        if aid in cloned_attr_cache:
+            return cloned_attr_cache[aid]
+        body_a = attr_map.get(aid, "")
+        cleaned_a = re.sub(r'\bnounwind\b', '', body_a)
+        if not re.search(r'\buwtable\b', cleaned_a):
+            cleaned_a = " uwtable " + cleaned_a
+        cleaned_a = re.sub(r'\s+', ' ', cleaned_a).strip()
+        nid = str(next_attr_id)
+        next_attr_id += 1
+        cloned_attr_cache[aid] = nid
+        extra_attrs.append(f"attributes #{nid} = {{ {cleaned_a} }}")
+        return nid
+
+    n_scopes = 0
+    fn_re = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
+
+    def _is_faulting_call(sym_raw: str) -> bool:
+        sn = sym_raw.strip('"')
+        tail = sn.rsplit(".", 1)[-1].split("$", 1)[0]
+        if tail.startswith(_SEH_PURE_PFX) or sn.startswith("llvm."):
+            return False
+        return True
+
+    def _proc_fn(m: re.Match[str]) -> str:
+        nonlocal n_scopes
+        hdr, body, end_b = m.group(1), m.group(2), m.group(3)
+        if "fear_seh_enter$" not in body:
+            return m.group(0)
+        # Update function header: strip nounwind via cloned attr group, add uwtable + personality.
+        if "personality ptr @__C_specific_handler" not in hdr:
+            hdr_s = hdr.rstrip("\n")
+            am = re.search(r'#(\d+)(\s*\{[ \t]*)$', hdr_s)
+            if am is not None:
+                new_aid = _unwind_attr_ref(am.group(1))
+                hdr_s = hdr_s[: am.start()] + f"#{new_aid} personality ptr @__C_specific_handler" + am.group(2)
+            else:
+                hdr_s = re.sub(r'\bnounwind\b\s*', '', hdr_s)
+                hdr_s = re.sub(r'(\s*\{[ \t]*)$', r' uwtable personality ptr @__C_specific_handler\1', hdr_s)
+            hdr = hdr_s + "\n"
+
+        lines = body.splitlines()
+        # First pass: locate balanced enter..leave spans and decide faulting calls.
+        spans: list[tuple[int, int, list[int]]] = []
+        in_s = False
+        s_beg = -1
+        s_calls: list[int] = []
+        for idx, ln in enumerate(lines):
+            if "fear_seh_enter$" in ln:
+                in_s = True
+                s_beg = idx
+                s_calls = []
+            elif "fear_seh_leave$" in ln and in_s:
+                spans.append((s_beg, idx, s_calls))
+                in_s = False
+                s_beg = -1
+                s_calls = []
+            elif in_s and "call " in ln:
+                cm = _SEH_ANY_CALL_RE.match(ln)
+                if cm is not None and _is_faulting_call(cm.group(6)):
+                    s_calls.append(idx)
+
+        call_to_scope: dict[int, int] = {}
+        scope_leave_idx: dict[int, int] = {}
+        scope_enter_idx: dict[int, int] = {}
+        scope_has_calls: dict[int, bool] = {}
+        spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
+        extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
+        extra_inits: list[str] = ["  store i64 0, ptr %__seh_hit, align 8", "  store i64 0, ptr %__seh_ec, align 8"]
+        active_sids: list[int] = []
+        call_seq = 0
+        for sid, (bi, li, cidxs) in enumerate(spans):
+            scope_enter_idx[bi] = sid
+            scope_leave_idx[li] = sid
+            scope_has_calls[sid] = len(cidxs) > 0
+            if cidxs:
+                n_scopes += 1
+                active_sids.append(sid)
+                post_text = "\n".join(lines[li + 1 :])
+                for ci in cidxs:
+                    call_to_scope[ci] = sid
+                    cm = _SEH_ANY_CALL_RE.match(lines[ci])
+                    assert cm is not None
+                    lhs, ty = cm.group(2), cm.group(5)
+                    if lhs and ty != "void":
+                        if re.search(rf"{re.escape(lhs)}(?![\w.$-])", post_text):
+                            an = f"%__seh_v_{call_seq}"
+                            zlit = "null" if ty == "ptr" else "0"
+                            extra_allocas.append(f"  {an} = alloca {ty}, align 8")
+                            extra_inits.append(f"  store {ty} {zlit}, ptr {an}, align 8")
+                            spill_calls[ci] = (lhs, ty, an)
+                    call_seq += 1
+        # Disabled: `seh_switch_shared` caused LLVM WinEHPrepare to clone continuations (+1.06 MB .btext).
+        coalesce_seh = False
+
+        # Second pass: emit rewritten body tracking `bb_tail[orig_bb]`.
+        out_l: list[str] = []
+        cur_orig_bb = ""
+        cur_bb = ""
+        bb_tail: dict[str, str] = {}
+        entry_done = False
+        in_entry_allocas = False
+        active_sid: int | None = None
+        active_rename: dict[str, str] = {}
+        pending_after_leave: list[str] = []
+        inv_seq = 0
+
+        def _apply_renames(s_ln: str) -> str:
+            for old_r, new_r in active_rename.items():
+                s_ln = re.sub(rf"{re.escape(old_r)}(?![\w.$-])", new_r, s_ln)
+            return s_ln
+
+        for idx, ln in enumerate(lines):
+            lm = _SEH_LABEL_RE.match(ln)
+            if lm is not None:
+                if cur_orig_bb:
+                    bb_tail[cur_orig_bb] = cur_bb
+                if in_entry_allocas and not entry_done:
+                    out_l.extend(extra_inits)
+                    entry_done = True
+                    in_entry_allocas = False
+                cur_orig_bb = lm.group(1)
+                cur_bb = cur_orig_bb
+                out_l.append(ln)
+                if not entry_done:
+                    out_l.extend(extra_allocas)
+                    in_entry_allocas = True
+                continue
+            if in_entry_allocas and not entry_done and not ln.strip().startswith("%") and " = alloca " not in ln:
+                out_l.extend(extra_inits)
+                entry_done = True
+                in_entry_allocas = False
+            elif in_entry_allocas and not entry_done and " = alloca " not in ln:
+                out_l.extend(extra_inits)
+                entry_done = True
+                in_entry_allocas = False
+
+            if idx in scope_enter_idx:
+                sid = scope_enter_idx[idx]
+                active_sid = sid
+                active_rename = {}
+                pending_after_leave = []
+                cm = _SEH_ANY_CALL_RE.match(ln)
+                ind = cm.group(1) if cm else "  "
+                out_l.append(f"{ind}store i64 0, ptr %__seh_hit, align 8")
+                if coalesce_seh and scope_has_calls[sid]:
+                    out_l.append(f"{ind}store volatile i32 {sid}, ptr %__seh_site, align 4")
+                if cm and cm.group(2):
+                    out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
+                continue
+
+            if idx in scope_leave_idx:
+                sid = scope_leave_idx[idx]
+                cm = _SEH_ANY_CALL_RE.match(ln)
+                ind = cm.group(1) if cm else "  "
+                if cm and cm.group(2):
+                    out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
+                if scope_has_calls[sid]:
+                    out_l.append(f"{ind}br label %seh_leave_{sid}")
+                    if not coalesce_seh:
+                        out_l.append(f"seh_disp_{sid}:")
+                        out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind to caller")
+                        out_l.append(f"seh_catch_{sid}:")
+                        out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr null]")
+                        out_l.append(f"  %__seh_ec_{sid} = call i32 @llvm.eh.exceptioncode(token %__seh_cp_{sid})")
+                        out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
+                        out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
+                        out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
+                        out_l.append(f"  catchret from %__seh_cp_{sid} to label %seh_leave_{sid}")
+                    out_l.append(f"seh_leave_{sid}:")
+                    cur_bb = f"seh_leave_{sid}"
+                    out_l.extend(pending_after_leave)
+                active_sid = None
+                active_rename = {}
+                pending_after_leave = []
+                continue
+
+            if idx in call_to_scope:
+                sid = call_to_scope[idx]
+                disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
+                cm = _SEH_ANY_CALL_RE.match(ln)
+                assert cm is not None
+                ind, lhs, cc, ty_attrs, ty, sym, args_s, tail_s = (
+                    cm.group(1), cm.group(2), cm.group(3), cm.group(4),
+                    cm.group(5), cm.group(6), cm.group(7), cm.group(8),
+                )
+                if active_rename:
+                    args_s = _apply_renames(args_s)
+                tail_s = re.sub(r'\bnounwind\b', '', tail_s).rstrip()
+                ok_lbl = f"seh_ok_{inv_seq}"
+                inv_seq += 1
+                cc_s = f"{cc} " if cc else ""
+                if idx in spill_calls:
+                    orig_lhs, spill_ty, an = spill_calls[idx]
+                    tmp_r = f"%__seh_r_{inv_seq}"
+                    active_rename[orig_lhs] = tmp_r
+                    out_l.append(
+                        f"{ind}{tmp_r} = invoke {cc_s}{ty_attrs}{ty} @{sym}({args_s}){tail_s}\n"
+                        f"{ind}        to label %{ok_lbl} unwind label %{disp_tgt}"
+                    )
+                    out_l.append(f"{ok_lbl}:")
+                    out_l.append(f"{ind}store {spill_ty} {tmp_r}, ptr {an}, align 8")
+                    pending_after_leave.append(f"{ind}{orig_lhs} = load {spill_ty}, ptr {an}, align 8")
+                else:
+                    lhs_s = f"{lhs} = " if lhs else ""
+                    out_l.append(
+                        f"{ind}{lhs_s}invoke {cc_s}{ty_attrs}{ty} @{sym}({args_s}){tail_s}\n"
+                        f"{ind}        to label %{ok_lbl} unwind label %{disp_tgt}"
+                    )
+                    out_l.append(f"{ok_lbl}:")
+                cur_bb = ok_lbl
+                continue
+
+            if "fear_seh_hit$" in ln:
+                cm = _SEH_ANY_CALL_RE.match(ln)
+                if cm and cm.group(2):
+                    out_l.append(f"{cm.group(1)}{cm.group(2)} = load i64, ptr %__seh_hit, align 8")
+                    continue
+            if "fear_seh_code$" in ln:
+                cm = _SEH_ANY_CALL_RE.match(ln)
+                if cm and cm.group(2):
+                    out_l.append(f"{cm.group(1)}{cm.group(2)} = load i64, ptr %__seh_ec, align 8")
+                    continue
+
+            if active_sid is not None and active_rename:
+                ln = _apply_renames(ln)
+            out_l.append(ln)
+
+        if cur_orig_bb:
+            bb_tail[cur_orig_bb] = cur_bb
+        if in_entry_allocas and not entry_done:
+            out_l.extend(extra_inits)
+        if coalesce_seh:
+            out_l.append("seh_disp_shared:")
+            out_l.append("  %__seh_cs_s = catchswitch within none [label %seh_catch_shared] unwind to caller")
+            out_l.append("seh_catch_shared:")
+            out_l.append("  %__seh_cp_s = catchpad within %__seh_cs_s [ptr null]")
+            out_l.append("  %__seh_ec_s = call i32 @llvm.eh.exceptioncode(token %__seh_cp_s)")
+            out_l.append("  %__seh_ec64_s = zext i32 %__seh_ec_s to i64")
+            out_l.append("  store i64 %__seh_ec64_s, ptr %__seh_ec, align 8")
+            out_l.append("  store i64 1, ptr %__seh_hit, align 8")
+            out_l.append("  catchret from %__seh_cp_s to label %seh_switch_shared")
+            out_l.append("seh_switch_shared:")
+            out_l.append("  %__seh_site_v = load i32, ptr %__seh_site, align 4")
+            sw_cases = " ".join(f"i32 {s}, label %seh_leave_{s}" for s in active_sids[1:])
+            out_l.append(f"  switch i32 %__seh_site_v, label %seh_leave_{active_sids[0]} [ {sw_cases} ]")
+
+        # Rewrite any `phi` incoming labels whose predecessor block was split.
+        moved_bbs = {k: v for k, v in bb_tail.items() if k != v}
+        if moved_bbs:
+            for i_l, ln in enumerate(out_l):
+                if " = phi " in ln:
+                    out_l[i_l] = _SEH_PHI_LBL_RE.sub(
+                        lambda pm: f", %{moved_bbs[pm.group(2)]}{pm.group(3)}" if pm.group(2) in moved_bbs else pm.group(0),
+                        ln,
+                    )
+        return hdr + "\n".join(out_l) + "\n" + end_b
+
+    out = fn_re.sub(_proc_fn, text)
+    if n_scopes == 0 and extra_attrs == []:
+        return out, 0
+    decls: list[str] = []
+    if "declare i32 @__C_specific_handler(" not in out:
+        decls.append("declare i32 @__C_specific_handler(...)")
+    if "declare i32 @llvm.eh.exceptioncode(" not in out:
+        decls.append("declare i32 @llvm.eh.exceptioncode(token)")
+    if decls or extra_attrs:
+        out = out + "\n" + "\n".join(decls + extra_attrs) + "\n"
+    return out, n_scopes
+
+
+def _find_seh_invoked_syms(text: str) -> set[str]:
+    """Return all symbols targeted by `invoke` excluding external `flex_seh_*` leaf helpers."""
+    if "invoke " not in text:
+        return set()
+    return {
+        s.strip('"')
+        for s in _SEH_INVOKE_CALLEE_RE.findall(text)
+        if not s.strip('"').startswith("flex_seh_")
+    }
+
+
+def _mark_seh_invoked_weak(text: str, syms: frozenset[str] | set[str]) -> tuple[str, int]:
+    """Mark internal definitions targeted by SEH `invoke` as `weak` without `nounwind` so
+    LLVM `FunctionAttrs`/inliner never prove them `nounwind` and delete the `__except(1)` edge.
+    """
+    if not syms or "define " not in text:
+        return text, 0
+    attr_map: dict[str, str] = {m.group(1): m.group(2) for m in _SEH_ATTR_DEF_RE.finditer(text)}
+    next_attr_id = max((int(k) for k in attr_map), default=0) + 1
+    cloned_attr_cache: dict[str, str] = {}
+    extra_attrs: list[str] = []
+    cnt = 0
+
+    def _unwind_attr_ref(aid: str) -> str:
+        nonlocal next_attr_id
+        if aid in cloned_attr_cache:
+            return cloned_attr_cache[aid]
+        body_a = attr_map.get(aid, "")
+        cleaned_a = re.sub(r'\bnounwind\b', '', body_a)
+        if not re.search(r'\buwtable\b', cleaned_a):
+            cleaned_a = " uwtable " + cleaned_a
+        cleaned_a = re.sub(r'\s+', ' ', cleaned_a).strip()
+        nid = str(next_attr_id)
+        next_attr_id += 1
+        cloned_attr_cache[aid] = nid
+        extra_attrs.append(f"attributes #{nid} = {{ {cleaned_a} }}")
+        return nid
+
+    def _repl_def_hdr(m: re.Match[str]) -> str:
+        nonlocal cnt
+        line = m.group(0)
+        sn = m.group(1).strip('"')
+        if sn not in syms:
+            return line
+        if re.match(r'^define\s+(?:weak|available_externally)\b', line):
+            return line
+        nl = re.sub(r'^define\s+(?:hidden\s+|internal\s+|dso_local\s+|private\s+|linkonce_odr\s+)*', 'define weak ', line)
+        nl = re.sub(r'\binlinehint\b\s*', '', nl)
+        am = re.search(r'#(\d+)(\s*(?:personality [^{]+)?\{[ \t]*)$', nl)
+        if am is not None:
+            new_aid = _unwind_attr_ref(am.group(1))
+            nl = nl[: am.start()] + f"#{new_aid}" + am.group(2)
+        else:
+            nl = re.sub(r'\bnounwind\b\s*', '', nl)
+        cnt += 1
+        return nl
+
+    out = re.sub(r'^define [^\n]*?@("[^"]+"|[\w.$]+)\([^\n]*$', _repl_def_hdr, text, flags=re.MULTILINE)
+    if extra_attrs:
+        out = out + "\n" + "\n".join(extra_attrs) + "\n"
+    return out, cnt
+
+
+def _rewrite_seh_handler_asm(asm_text: str) -> str:
+    """Redirect LLVM's required `@__C_specific_handler` personality symbol to our KASLR-safe tramp."""
+    if ".seh_handler __C_specific_handler," not in asm_text:
+        return asm_text
+    out = asm_text.replace(".seh_handler __C_specific_handler,", ".seh_handler flex_c_specific_handler_tramp,")
+    return "\n".join(ln for ln in out.splitlines() if ".addrsig_sym __C_specific_handler" not in ln) + "\n"
+
+
 def _inject_direct_enter_aliases(
     text: str,
     direct_targets: dict[str, list[tuple[int, int]]],
@@ -4768,6 +7488,480 @@ def _inject_direct_enter_aliases(
     return out + "\n" + "\n".join(alias_lines) + "\n", aliases
 
 
+_CALLER_SP_BRIDGE_DEF_RE = re.compile(
+    r"define (?:hidden|internal|available_externally) fastcc (?:noundef )?i64 "
+    r"@(blood\$fear_out_fear_out\.f_[A-Za-z0-9_]+\$[0-9a-f]+)\("
+    r"ptr noalias nonnull align 8 dereferenceable\(64\) %arg_0,[^\n]+\n.*?\n\}",
+    re.DOTALL,
+)
+_CALLER_SP_ANY_CALL_RE = re.compile(r"\bcall\s+[^\n]*@([^\s(]+)\(")
+_CALLER_SP_LKF_ALLOCA_RE = re.compile(r"%__lkf_\d+\s*=\s*alloca\s+\[(\d+)\s+x\s+i8\],\s*align\s+16")
+
+
+def _scan_sp_bridge_syms(
+    raw_ll_files: list[pathlib.Path],
+    mem_bridge_rvas: frozenset[int],
+    compact_rvas: frozenset[int],
+) -> dict[str, tuple[int, bool]]:
+    """Map full LLVM bridge symbol -> `(rva, is_mem)` for pure `flex_native_call_x64_sp` bridges
+    that are not already lowered to callee-side `sp0`/`sp8`/`sp14` tiers.
+    """
+    out: dict[str, tuple[int, bool]] = {}
+    for ll in raw_ll_files:
+        if "-shard_" not in ll.name:
+            continue
+        txt = ll.read_text(encoding="utf-8", errors="ignore")
+        if "@flex_native_call_x64_sp(" not in txt:
+            continue
+        for m in _CALLER_SP_BRIDGE_DEF_RE.finditer(txt):
+            body = m.group(0)
+            if len(body) >= 2500 or "@flex_native_call_x64_sp(" not in body or "fear_img_va$" not in body:
+                continue
+            vas = _BRIDGE_IMG_VA_RE.findall(body)
+            if len(vas) != 1:
+                continue
+            rva_v = int(vas[0])
+            if rva_v <= 0 or rva_v >= 0x80000000 or rva_v in compact_rvas:
+                continue
+            callees = _CALLER_SP_ANY_CALL_RE.findall(body)
+            if callees.count("flex_native_call_x64_sp") != 1:
+                continue
+            if any(
+                c != "flex_native_call_x64_sp" and "fear_img_va$" not in c
+                for c in callees
+            ):
+                continue
+            out[m.group(1)] = (rva_v, rva_v in mem_bridge_rvas)
+    return out
+
+
+def _scan_dispatch_rax_syms(raw_ll_files: list[pathlib.Path]) -> frozenset[str]:
+    """Return full LLVM symbols for `dispatch_rax_stub` wrappers (e.g. `_guard_dispatch_icall`)
+    whose entire body loads `mem.rax` (`+16`) and forwards `(mem, mem.rax, a0..a5)` to `fear_dispatch`.
+    """
+    out: set[str] = set()
+    for ll in raw_ll_files:
+        if "-shard_" not in ll.name:
+            continue
+        txt = ll.read_text(encoding="utf-8", errors="ignore")
+        if "fear_dispatch$" not in txt:
+            continue
+        for m in _CALLER_SP_BRIDGE_DEF_RE.finditer(txt):
+            body = m.group(0)
+            if len(body) >= 2500 or "fear_dispatch$" not in body:
+                continue
+            if "getelementptr inbounds i8, ptr %arg_0, i64 16" not in body:
+                continue
+            callees = _CALLER_SP_ANY_CALL_RE.findall(body)
+            if len(callees) == 1 and "fear_dispatch$" in callees[0]:
+                out.add(m.group(1))
+    return frozenset(out)
+
+
+_CSP_ANY_CALL_RE = re.compile(
+    r"^\s*(?:(%[^\s=]+)\s*=\s*)?(?:tail |musttail )?call [^\n]*@([^(]+)\(([^)]*)\)"
+)
+_CSP_OP_RE = re.compile(
+    r"^\s*(%[^\s=]+)\s*=\s*call fastcc (?:noundef )?i64 @blood\$fear_out_fear_out\.fear_(add|sub)\$[0-9a-f]+\(i64 (%[^\s,]+),\s*i64 (\d+)\)$"
+)
+_CSP_STORE_RE = re.compile(
+    r"fear_store_u(\d+)\$[0-9a-f]+\(ptr %arg_0,\s*i64 (%[^\s,]+),\s*([^)]+)\)"
+)
+_CSP_LD_SP_RE = re.compile(r"^\s*(%[^\s=]+)\s*=\s*load i64, ptr %arg_0, align 8")
+_CSP_ST_SLOT_RE = re.compile(r"^\s*store i64 (%[^\s,]+),\s*ptr (%slot_\d+), align 8")
+_CSP_LD_SLOT_RE = re.compile(r"^\s*(%[^\s=]+)\s*=\s*load i64,\s*ptr (%slot_\d+), align 8")
+_CSP_ST_ARG0_RE = re.compile(r"^\s*store i64 (%[^\s,]+),\s*ptr %arg_0, align 8")
+_CSP_RAW_ST_RE = re.compile(r"^\s*store\s+[^,]+,\s*ptr\s+(%[^\s,]+)")
+_CSP_TOK_RE = re.compile(r"%[A-Za-z0-9_.$]+")
+_CSP_PURE_PFX = (
+    "fear_add$", "fear_sub$", "fear_load_u", "fear_store_u", "fear_mask$", "fear_trunc$",
+    "fear_eq$", "fear_ne$", "fear_and$", "fear_or$", "fear_xor$", "fear_shl$", "fear_shr$",
+    "fear_sar$", "fear_not$", "fear_lt", "fear_gt", "fear_le", "fear_ge", "fear_slt",
+    "fear_sgt", "fear_sle", "fear_sge", "fear_zext", "fear_sext", "fear_select",
+    "fear_img_va", "fear_undef", "fear_seh_", "flex_lkf_enter",
+)
+
+
+def _analyze_big_caller_sp_tiers(
+    body: str,
+    target_syms: set[str],
+) -> dict[int, int]:
+    """Conservatively prove per-line caller SP tier (`0`, `8`, or `14`) for `nosargs` `local_kf`
+    functions with `alloc_sz > 0x78`.
+
+    Tracks exact `entry_sp`-relative offsets (`int`) and conservatively taints unknown derivations
+    (`SAVED_SP`/`TAINT`), rejecting any function with tainted stack-pointer escapes, raw non-slot
+    stores of stack pointers, or calls escaping a stack pointer inside `[call_sp, call_sp+0x108)`.
+    Returns `{line_index: tier}` for lines proven safe below `sp28`.
+    """
+    lines = body.splitlines()
+    vals: dict[str, int | str] = {}
+    for _ in range(6):
+        changed = False
+        saw_lkf = False
+        first_sp_ld = True
+        cur_sp: int | None = None
+        for ln in lines:
+            if "flex_lkf_enter" in ln or "__lkf_nsp_" in ln:
+                saw_lkf = True
+                cur_sp = 0
+                continue
+            if not saw_lkf:
+                continue
+            if re.match(r"^[A-Za-z0-9_.$]+:", ln):
+                cur_sp = None
+                continue
+            if (lm := _CSP_LD_SP_RE.match(ln)):
+                v = lm.group(1)
+                if first_sp_ld:
+                    nv: int | str = 0
+                    first_sp_ld = False
+                elif cur_sp is not None:
+                    nv = cur_sp
+                else:
+                    nv = "SAVED_SP"
+                prev = vals.get(v)
+                if prev != nv and prev != "TAINT":
+                    vals[v] = nv if prev is None else "TAINT"
+                    changed = True
+            elif (sa := _CSP_ST_ARG0_RE.match(ln)):
+                sv_nm = sa.group(1)
+                if "__lkf_orig_" not in sv_nm:
+                    sv = vals.get(sv_nm)
+                    cur_sp = sv if isinstance(sv, int) else None
+            elif (sm := _CSP_ST_SLOT_RE.match(ln)):
+                src, dst = sm.group(1), sm.group(2)
+                if src in vals:
+                    nv = vals[src]
+                    prev = vals.get(dst)
+                    if prev is None:
+                        vals[dst] = nv
+                        changed = True
+                    elif prev != nv and prev != "TAINT":
+                        if {prev, nv} <= {0, "SAVED_SP"}:
+                            vals[dst] = "SAVED_SP"
+                        else:
+                            vals[dst] = "TAINT"
+                        changed = True
+            elif (lm := _CSP_LD_SLOT_RE.match(ln)):
+                dst, src = lm.group(1), lm.group(2)
+                if src in vals and vals.get(dst) != vals[src]:
+                    vals[dst] = vals[src]
+                    changed = True
+            elif (om := _CSP_OP_RE.match(ln)):
+                dst, op, src, imm_s = om.group(1), om.group(2), om.group(3), om.group(4)
+                if src in vals:
+                    sv = vals[src]
+                    nv = sv if isinstance(sv, str) else sv + (int(imm_s) if op == "add" else -int(imm_s))
+                    if vals.get(dst) != nv:
+                        vals[dst] = nv
+                        changed = True
+            elif (acm := _CSP_ANY_CALL_RE.match(ln)):
+                dst_o, sym_c, args_c = acm.group(1), acm.group(2), acm.group(3)
+                if dst_o and any(t != "%arg_0" and t in vals for t in _CSP_TOK_RE.findall(args_c)):
+                    if not ("fear_load_u" in sym_c or "fear_store_u" in sym_c or "fear_eq$" in sym_c or "fear_ne$" in sym_c or "fear_lt" in sym_c or "fear_gt" in sym_c or "fear_le" in sym_c or "fear_ge" in sym_c or "fear_slt" in sym_c or "fear_sgt" in sym_c or "fear_sle" in sym_c or "fear_sge" in sym_c):
+                        if vals.get(dst_o) != "TAINT":
+                            vals[dst_o] = "TAINT"
+                            changed = True
+            elif " = " in ln and (" phi " in ln or " select " in ln or " add " in ln or " sub " in ln or " and " in ln or " or " in ln or " xor " in ln or " inttoptr " in ln or " ptrtoint " in ln or " getelementptr " in ln or " bitcast " in ln):
+                lhs_s, rhs_s = ln.split(" = ", 1)
+                lhs_t = lhs_s.strip()
+                if lhs_t.startswith("%") and not lhs_t.startswith("%__lkf_"):
+                    if any(t != "%arg_0" and t in vals for t in _CSP_TOK_RE.findall(rhs_s)):
+                        if vals.get(lhs_t) != "TAINT":
+                            vals[lhs_t] = "TAINT"
+                            changed = True
+        if not changed:
+            break
+
+    store_ranges: list[tuple[int, int]] = []
+    escaped_offs: list[int] = []
+    for ln in lines:
+        if (stm := _CSP_STORE_RE.search(ln)):
+            sz = int(stm.group(1)) // 8
+            addr, val_s = stm.group(2), stm.group(3).strip()
+            if addr in vals:
+                av = vals[addr]
+                if not isinstance(av, int):
+                    return {}
+                store_ranges.append((av, av + sz))
+            if any(t in vals for t in _CSP_TOK_RE.findall(val_s)):
+                return {}
+        elif (rm := _CSP_RAW_ST_RE.match(ln)):
+            dst_p = rm.group(1)
+            if dst_p != "%arg_0" and not dst_p.startswith("%slot_") and not dst_p.startswith("%__seh_"):
+                if any(t != "%arg_0" and t != dst_p and t in vals for t in _CSP_TOK_RE.findall(ln)):
+                    return {}
+                if dst_p in vals:
+                    return {}
+        elif (acm := _CSP_ANY_CALL_RE.match(ln)):
+            sym_c, args_c = acm.group(2), acm.group(3)
+            if any(k in sym_c for k in _CSP_PURE_PFX):
+                continue
+            if any(k in sym_c for k in ("fear_cmpxchg", "fear_xadd", "fear_xchg", "fear_lock_")):
+                if any(t in vals for t in _CSP_TOK_RE.findall(args_c)):
+                    return {}
+                continue
+            for tok in _CSP_TOK_RE.findall(args_c):
+                if tok == "%arg_0":
+                    continue
+                if tok in vals:
+                    tv = vals[tok]
+                    if not isinstance(tv, int):
+                        return {}
+                    escaped_offs.append(tv)
+
+    proven: dict[int, int] = {}
+    saw_lkf = False
+    cur_sp = None
+    for idx, ln in enumerate(lines):
+        if "flex_lkf_enter" in ln or "__lkf_nsp_" in ln:
+            saw_lkf = True
+            cur_sp = 0
+            continue
+        if not saw_lkf:
+            continue
+        if re.match(r"^[A-Za-z0-9_.$]+:", ln):
+            cur_sp = None
+            continue
+        if (sa := _CSP_ST_ARG0_RE.match(ln)):
+            sv_nm = sa.group(1)
+            if "__lkf_orig_" not in sv_nm:
+                nv = vals.get(sv_nm)
+                cur_sp = nv if isinstance(nv, int) else None
+            continue
+        if cur_sp is None or cur_sp >= 0:
+            continue
+        if not any(s in ln for s in target_syms) and "fear_indirect_call$" not in ln and "fear_dispatch$" not in ln:
+            continue
+        if any(cur_sp <= eo < cur_sp + 0x108 for eo in escaped_offs):
+            continue
+        mx = max(
+            (hi - cur_sp for lo, hi in store_ranges if hi > cur_sp + 0x28 and lo < cur_sp + 0x108),
+            default=0,
+        )
+        if mx == 0:
+            proven[idx] = 0
+        elif mx <= 0x48:
+            proven[idx] = 8
+        elif mx <= 0x78:
+            proven[idx] = 14
+    return proven
+
+
+def _rewrite_caller_sp_bridges(
+    text: str,
+    sp_bridge_syms: dict[str, tuple[int, bool]],
+    dispatch_rax_syms: frozenset[str] = frozenset(),
+) -> tuple[str, list[str]]:
+    """Rewrite `nosargs` `local_kf` caller sites invoking pure `sp`/`sp_mem` bridges,
+    `dispatch_rax_stub` (`_guard_dispatch_icall`), or direct `fear_{indirect_call,dispatch}`
+    to compact caller-frame-bounded `sp0`/`sp8`/`sp14` dispatchers.
+
+    When `alloc_sz <= 0x78`, `alloc_sz` itself bounds outgoing args (`sp0`/`sp8`/`sp14`).
+    When `alloc_sz > 0x78`, falls back to `_analyze_big_caller_sp_tiers` for a conservative
+    per-call-site proof over whole-function `entry_sp`-relative stores and escapes.
+    Callers with `sargs`, `s2`, `s16`, or no `local_kf` stay on `sp28`.
+    """
+    if (
+        (not sp_bridge_syms and not dispatch_rax_syms and "fear_indirect_call$" not in text and "fear_dispatch$" not in text)
+        or "%__lkf_" not in text
+        or "@blood$fear_out_fear_out.f_" not in text
+    ):
+        return text, []
+    used: set[str] = set()
+    used_icall_rax: set[str] = set()
+    used_sysv_sp: set[str] = set()
+    icall_seq = 0
+    call_re = re.compile(
+        r"\b(?<!musttail )(?:tail )?call x86_64_sysvcc (noundef )?i64 @(blood\$fear_out_fear_out\.f_[A-Za-z0-9_]+\$[0-9a-f]+)\("
+    )
+    direct_ic_re = re.compile(
+        r"^(?P<ind>[ \t]+)(?:(?P<lhs>%[^\s=]+)\s*=\s*)?(?:tail )?call fastcc (?:noundef )?i64 "
+        r"@blood\$fear_out_fear_out\.fear_(?:indirect_call|dispatch)\$[0-9a-f]+"
+        r"\(ptr %arg_0, i64 (?P<tgt>[^,]+), i64 (?P<a0>[^,]+), i64 (?P<a1>[^,]+), "
+        r"i64 (?P<a2>[^,]+), i64 (?P<a3>[^,]+), i64 [^,]+, i64 [^)]+\)$",
+        re.MULTILINE,
+    )
+    fn_re = re.compile(
+        r"define (?:hidden|internal|available_externally) x86_64_sysvcc (?:noundef )?i64 @blood\$fear_out_fear_out\.f_[^\n]+\n.*?\n\}",
+        re.DOTALL,
+    )
+
+    def _repl_fn(m: re.Match[str]) -> str:
+        nonlocal icall_seq
+        body = m.group(0)
+        if "%__lkf_" not in body:
+            return body
+        if (
+            "flex_lkf_enter_s16" in body
+            or "flex_lkf_enter_ra_s16" in body
+            or "flex_lkf_enter_s2" in body
+            or "flex_lkf_enter_ra_s2" in body
+            or '"call flex_lkf_enter"' in body
+            or '"call flex_lkf_enter_ra"' in body
+            or "call flex_lkf_enter\"" in body
+            or "call flex_lkf_enter_ra\"" in body
+            or "call flex_lkf_enter," in body
+            or "call flex_lkf_enter_ra," in body
+        ):
+            return body
+        am = _CALLER_SP_LKF_ALLOCA_RE.search(body)
+        if am is None:
+            return body
+        alloc_sz = int(am.group(1))
+        if alloc_sz <= 0x28:
+            fixed_tier: int | None = 0
+        elif alloc_sz <= 0x48:
+            fixed_tier = 8
+        elif alloc_sz <= 0x78:
+            fixed_tier = 14
+        else:
+            fixed_tier = None
+
+        if fixed_tier is not None:
+            tier = fixed_tier
+
+            def _repl_call(cm: re.Match[str]) -> str:
+                sym = cm.group(2)
+                nu = cm.group(1) or ""
+                if sym in dispatch_rax_syms:
+                    ic_sym = f"flex_icall_rax_sp{tier}"
+                    used_icall_rax.add(ic_sym)
+                    return f"call x86_64_sysvcc {nu}i64 @{ic_sym}("
+                info = sp_bridge_syms.get(sym)
+                if info is None:
+                    return cm.group(0)
+                rva_v, is_mem = info
+                thunk = f"flex_sp{tier}{'m' if is_mem else ''}_b_{rva_v:x}"
+                used.add(thunk)
+                return f"call x86_64_sysvcc {nu}i64 @{thunk}("
+
+            out_fn = call_re.sub(_repl_call, body)
+            if "fear_seh_enter$" not in out_fn and ("fear_indirect_call$" in out_fn or "fear_dispatch$" in out_fn):
+                sp_sym = f"flex_sysv_call_x64_sp{tier}"
+
+                def _repl_dic(dm: re.Match[str]) -> str:
+                    nonlocal icall_seq
+                    used_sysv_sp.add(sp_sym)
+                    ind = dm.group("ind")
+                    lhs_s = f"{dm.group('lhs')} = " if dm.group("lhs") else ""
+                    if tier == 0:
+                        return (
+                            f"{ind}{lhs_s}call x86_64_sysvcc i64 @{sp_sym}("
+                            f"i64 {dm.group('tgt')}, i64 {dm.group('a0')}, i64 {dm.group('a1')}, "
+                            f"i64 {dm.group('a2')}, i64 {dm.group('a3')}, i64 0)"
+                        )
+                    sp_v = f"%__csp_{icall_seq}"
+                    icall_seq += 1
+                    return (
+                        f"{ind}{sp_v} = load i64, ptr %arg_0, align 8\n"
+                        f"{ind}{lhs_s}call x86_64_sysvcc i64 @{sp_sym}("
+                        f"i64 {dm.group('tgt')}, i64 {dm.group('a0')}, i64 {dm.group('a1')}, "
+                        f"i64 {dm.group('a2')}, i64 {dm.group('a3')}, i64 {sp_v})"
+                    )
+
+                out_fn = direct_ic_re.sub(_repl_dic, out_fn)
+            return out_fn
+
+        # Large `nosargs` `local_kf` caller (`alloc_sz > 0x78`): prove per-call-site tier soundly.
+        target_syms = set(sp_bridge_syms.keys()) | set(dispatch_rax_syms)
+        if not any(s in body for s in target_syms) and "fear_indirect_call$" not in body and "fear_dispatch$" not in body:
+            return body
+        proven = _analyze_big_caller_sp_tiers(body, target_syms)
+        if not proven:
+            return body
+        allow_dic = "fear_seh_enter$" not in body
+        fn_lines = body.splitlines()
+        for lidx, p_tier in proven.items():
+            ln = fn_lines[lidx]
+
+            def _repl_big_call(cm: re.Match[str]) -> str:
+                sym = cm.group(2)
+                nu = cm.group(1) or ""
+                if sym in dispatch_rax_syms:
+                    ic_sym = f"flex_icall_rax_sp{p_tier}"
+                    used_icall_rax.add(ic_sym)
+                    return f"call x86_64_sysvcc {nu}i64 @{ic_sym}("
+                info = sp_bridge_syms.get(sym)
+                if info is None:
+                    return cm.group(0)
+                rva_v, is_mem = info
+                thunk = f"flex_sp{p_tier}{'m' if is_mem else ''}_b_{rva_v:x}"
+                used.add(thunk)
+                return f"call x86_64_sysvcc {nu}i64 @{thunk}("
+
+            new_ln = call_re.sub(_repl_big_call, ln)
+            if allow_dic and new_ln == ln and ("fear_indirect_call$" in ln or "fear_dispatch$" in ln):
+                dm = direct_ic_re.match(ln)
+                if dm is not None:
+                    sp_sym = f"flex_sysv_call_x64_sp{p_tier}"
+                    used_sysv_sp.add(sp_sym)
+                    ind = dm.group("ind")
+                    lhs_s = f"{dm.group('lhs')} = " if dm.group("lhs") else ""
+                    if p_tier == 0:
+                        new_ln = (
+                            f"{ind}{lhs_s}call x86_64_sysvcc i64 @{sp_sym}("
+                            f"i64 {dm.group('tgt')}, i64 {dm.group('a0')}, i64 {dm.group('a1')}, "
+                            f"i64 {dm.group('a2')}, i64 {dm.group('a3')}, i64 0)"
+                        )
+                    else:
+                        sp_v = f"%__csp_{icall_seq}"
+                        icall_seq += 1
+                        new_ln = (
+                            f"{ind}{sp_v} = load i64, ptr %arg_0, align 8\n"
+                            f"{ind}{lhs_s}call x86_64_sysvcc i64 @{sp_sym}("
+                            f"i64 {dm.group('tgt')}, i64 {dm.group('a0')}, i64 {dm.group('a1')}, "
+                            f"i64 {dm.group('a2')}, i64 {dm.group('a3')}, i64 {sp_v})"
+                        )
+            fn_lines[lidx] = new_ln
+        return "\n".join(fn_lines)
+
+    out = fn_re.sub(_repl_fn, text)
+    if not used and not used_icall_rax and not used_sysv_sp:
+        return text, []
+    # Omit `nounwind` so `_lower_seh_except1_ir` keeps `invoke ... unwind label %seh_disp_N` edges.
+    decls = [
+        f"declare x86_64_sysvcc i64 @{th}(ptr, i64, i64, i64, i64)"
+        for th in sorted(used | used_icall_rax)
+        if f"declare x86_64_sysvcc i64 @{th}(" not in out
+    ] + [
+        f"declare x86_64_sysvcc i64 @{sp_s}(i64, i64, i64, i64, i64, i64)"
+        for sp_s in sorted(used_sysv_sp)
+        if f"declare x86_64_sysvcc i64 @{sp_s}(" not in out
+    ]
+    if decls:
+        out = out.replace(
+            f'target triple = "{TARGET_TRIPLE}"',
+            f'target triple = "{TARGET_TRIPLE}"\n' + "\n".join(decls),
+            1,
+        )
+    return out, sorted(used)
+
+
+def _emit_caller_sp_thunks_asm(thunk_syms: list[str]) -> str:
+    """Emit packed 10-byte `push $rva; jmp flex_sp{tier}{m}_rva_common` thunks."""
+    lines = [
+        '.section .text$flex_sp_thunks,"xr"',
+    ]
+    for th in sorted(set(thunk_syms)):
+        # flex_sp{0|8|14}[m]_b_{hex_rva}
+        tm = re.fullmatch(r"flex_sp(0|8|14)(m?)_b_([0-9a-f]+)", th)
+        if tm is None:
+            raise ValueError(f"invalid caller-sp thunk symbol: {th}")
+        tier, m_flag, rva_hex = tm.group(1), tm.group(2), tm.group(3)
+        rva_v = int(rva_hex, 16)
+        if not (0 < rva_v < 0x80000000):
+            raise ValueError(f"caller-sp thunk rva out of imm32 range: 0x{rva_v:x}")
+        common = f"flex_sp{tier}{m_flag}_rva_common"
+        lines.append(f".global {th}")
+        lines.append(f".def {th}; .scl 2; .type 32; .endef")
+        lines.append(f"{th}:")
+        lines.append(f"    pushq $0x{rva_v:x}")
+        lines.append(f"    jmp {common}")
+    return "\n".join(lines) + "\n"
+
+
 def _process_native_ll(
     ll: pathlib.Path,
     dst_dir: pathlib.Path,
@@ -4792,10 +7986,12 @@ def _process_native_ll(
     lazy_xmm: bool = True,
     xmm_livein_writers: set[str] | None = None,
     dvrt_imm_rvas: frozenset[int] = frozenset(),
-) -> tuple[str, str | None, int, int, str, list[str]]:
+    sp_bridge_syms: dict[str, tuple[int, bool]] | None = None,
+    dispatch_rax_syms: frozenset[str] = frozenset(),
+) -> tuple[str, str | None, int, int, str, list[str], list[str]]:
     name = ll.name
     if name.endswith("-rt.ll") or "-glue_shard_" in name:
-        return ("skip", None, 0, 0, "", [])
+        return ("skip", None, 0, 0, "", [], [])
     if name.endswith("-entry.ll"):
         text = ll.read_text(encoding="utf-8", errors="strict")
         out_text, n_consts = bbe.extract_entry_consts_text(
@@ -4805,11 +8001,11 @@ def _process_native_ll(
             out_name = f"{ll.stem}_consts.ll"
             out_bytes = out_text.encode("utf-8")
             (dst_dir / out_name).write_bytes(out_bytes)
-            return ("entry", out_name, len(out_bytes), 0, hashlib.sha256(out_bytes).hexdigest(), [])
-        return ("skip", None, 0, 0, "", [])
+            return ("entry", out_name, len(out_bytes), 0, hashlib.sha256(out_bytes).hexdigest(), [], [])
+        return ("skip", None, 0, 0, "", [], [])
     text = ll.read_text(encoding="utf-8", errors="strict")
     if bbe.is_std_only_shard(ll, text):
-        return ("skip", None, 0, 0, "", [])
+        return ("skip", None, 0, 0, "", [], [])
     mem_sz = mem_init_spec[1] if mem_init_spec is not None else 280
     is_v15_mem = mem_sz <= 64
     gs_off: int | None = None if is_v15_mem else 160
@@ -4835,6 +8031,7 @@ def _process_native_ll(
         stripped, _ = _rewrite_mem_bridges(stripped, mem_bridge_rvas, sp8_mem_rvas, sp0_mem_rvas, sp14_mem_rvas)
     if dvrt_imm_rvas and is_v15_mem and mem_sz == 64:
         stripped, _ = _rewrite_dvrt_invariant_loads(stripped, dvrt_imm_rvas)
+    stripped, _ = _protect_seh_mem_ops_ir(stripped)
     if inline_ops:
         stripped, _ = _inline_native_hal_ops(
             stripped,
@@ -4882,11 +8079,15 @@ def _process_native_ll(
             stripped, _ = _inject_local_xmm_buf(stripped, xmm_livein_writers)
         if local_kf:
             stripped, _ = _inject_local_kframe(stripped, local_kf, local_kf_sargs, local_kf_slack, local_kf_ra, local_kf_s16)
+    caller_sp_thunks: list[str] = []
+    if local_kf and (sp_bridge_syms or dispatch_rax_syms or "fear_indirect_call$" in stripped or "fear_dispatch$" in stripped):
+        stripped, caller_sp_thunks = _rewrite_caller_sp_bridges(stripped, sp_bridge_syms or {}, dispatch_rax_syms)
     stripped, _ = _mark_invariant_image_base(stripped)
+    stripped, _ = _lower_seh_except1_ir(stripped)
     stripped, _, _ = _annotate_disjoint_tbaa(stripped)
     out_bytes = stripped.encode("utf-8")
     (dst_dir / name).write_bytes(out_bytes)
-    return ("keep", name, len(out_bytes), tl_c, hashlib.sha256(out_bytes).hexdigest(), de_aliases)
+    return ("keep", name, len(out_bytes), tl_c, hashlib.sha256(out_bytes).hexdigest(), de_aliases, caller_sp_thunks)
 
 
 _STRIP_CTX: dict[str, object] = {}
@@ -4897,7 +8098,7 @@ def _init_strip_worker(ctx: dict[str, object]) -> None:
     _STRIP_CTX = ctx
 
 
-def _process_native_ll_worker(ll: pathlib.Path) -> tuple[str, str | None, int, int, str, list[str]]:
+def _process_native_ll_worker(ll: pathlib.Path) -> tuple[str, str | None, int, int, str, list[str], list[str]]:
     ctx = _STRIP_CTX
     return _process_native_ll(ll, ctx["dst_dir"], **ctx["kw"])  # type: ignore[arg-type]
 
@@ -5206,6 +8407,27 @@ def _emit_seh_helpers_asm(cspec_rva: int, *, rip_rel_nt_base: bool = False) -> s
         "    .text",
         ".seh_endproc",
     ])
+    # Leaf 2-instruction x86_64_sysvcc load/store helpers for LLVM Win64 SEH `invoke`
+    # (no `.pdata`/stack adjustment, exact Win64 leaf unwind straight to caller landing pad).
+    for nm, ins in (
+        ("flex_seh_ld8", "movzbq  (%rdi), %rax"),
+        ("flex_seh_ld16", "movzwq  (%rdi), %rax"),
+        ("flex_seh_ld32", "movl    (%rdi), %eax"),
+        ("flex_seh_ld64", "movq    (%rdi), %rax"),
+        ("flex_seh_st8", "movb    %sil, (%rdi)"),
+        ("flex_seh_st16", "movw    %si, (%rdi)"),
+        ("flex_seh_st32", "movl    %esi, (%rdi)"),
+        ("flex_seh_st64", "movq    %rsi, (%rdi)"),
+    ):
+        lines.extend([
+            "",
+            ".p2align 1",
+            f".global {nm}",
+            f".def {nm}; .scl 2; .type 32; .endef",
+            f"{nm}:",
+            f"    {ins}",
+            "    ret",
+        ])
     return "\n".join(lines) + "\n"
 
 
@@ -5291,6 +8513,7 @@ def build_payload_dll(
     seh_cspec_rva: int = 0,
     rip_rel_delta_rva: int = 0,
     nt_size_of_image: int = 0,
+    regcall_internal: bool = False,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -5347,56 +8570,24 @@ def build_payload_dll(
         )
     rt_objs = [j[2] for j in rt_jobs]
     # Emit sorted `g_flex_sp28_rvas` table consumed by `flex_native_call_x64_sp{,_mem}` tail-dispatchers.
-    unsafe_sp8_reasons = (
-        "stack_args",
-        "raw_priv",
-        "tail_to_raw_priv",
-        "custom_abi_livein",
-        "unknown",
-        "special_abi",
-        "import_thunk",
-        "dvrt_in_first5",
-        "calls_custom_abi",
-        "cfg_helper",
-        "cfg_dispatch",
-        "data_not_code",
-        "pdata_interior",
-        "mid_target",
-        "gap_scan",
-        "size<5",
-        "reloc_in_first5",
-        "xmm_abi_livein",
-        "invalid_insn",
-        "int29_stub",
-        "retpoline_rax",
-        "sec_cookie_helper",
-        "overlap_func",
-        "dangling_edge",
-        "unresolved_jump",
-        "kframe_overflow",
-        "sect:",
-    )
+    # Every `safe=0` RVA starts in `sp28_rvas`; only positively proven <=8-arg targets drop out.
     proven_arg_off: dict[int, int] = {}
+    leaf_sp8: set[int] = set()
     if native_rt_s.is_file():
         eff_m_sp = manifest_entries
         if eff_m_sp is None and flex_native_dir is not None and (flex_native_dir / "fear_native_manifest.tsv").is_file():
             eff_m_sp = parse_native_manifest(flex_native_dir / "fear_native_manifest.tsv")
-        sp28_rvas = sorted({
-            e.rva for e in (eff_m_sp or [])
-            if not e.safe and any(b in e.reason for b in unsafe_sp8_reasons)
-        })
+        all_unsafe_rvas = sorted({e.rva for e in (eff_m_sp or []) if not e.safe})
         if eff_m_sp and base_ntoskrnl is not None:
             proven_arg_off = _scan_safe_sp_tiers(base_ntoskrnl, eff_m_sp)
-            leaf_sp8 = _scan_leaf_sp8_rvas(base_ntoskrnl, eff_m_sp, sp28_rvas)
-            proved_sp8 = {r for r, mx in proven_arg_off.items() if mx <= 0x40}
-            drop_sp28 = leaf_sp8 | proved_sp8
-            if drop_sp28:
-                before_sp28 = len(sp28_rvas)
-                sp28_rvas = [r for r in sp28_rvas if r not in drop_sp28]
-                print(
-                    f"[flex-pe-link] sp28_shrink={before_sp28}->{len(sp28_rvas)} "
-                    f"(leaf_sp8={len(leaf_sp8)}, cfg_sp8={len(proved_sp8)}, dropped={before_sp28 - len(sp28_rvas)})"
-                )
+            leaf_sp8 = _scan_leaf_sp8_rvas(base_ntoskrnl, eff_m_sp, all_unsafe_rvas)
+        sp_tiers_tbl = _classify_sp_tiers(eff_m_sp or [], proven_arg_off, leaf_sp8=leaf_sp8)
+        sp28_rvas = sorted(sp_tiers_tbl["sp28_rvas"])
+        if all_unsafe_rvas and len(sp28_rvas) < len(all_unsafe_rvas):
+            print(
+                f"[flex-pe-link] sp28_shrink={len(all_unsafe_rvas)}->{len(sp28_rvas)} "
+                f"(leaf_sp8={len(leaf_sp8)}, cfg_sp8={len(all_unsafe_rvas) - len(sp28_rvas) - len(leaf_sp8 & set(all_unsafe_rvas) - {r for r in proven_arg_off if proven_arg_off[r] <= 0x40})}, dropped={len(all_unsafe_rvas) - len(sp28_rvas)})"
+            )
         tbl_lines = [
             '.section .rdata,"dr"',
             ".p2align 2",
@@ -5463,101 +8654,15 @@ def build_payload_dll(
             eff_manifest = parse_native_manifest(flex_native_dir / "fear_native_manifest.tsv")
         # Route all safe=0 bridges that preserve/read entry RAX, XMM, or custom ABI (e.g. `0x6c3b80` ERMS memset!)
         # through `flex_native_call_x64_sp_mem` so `mem.rax` & 128-bit `mem.xmm0` are forwarded and `rdx`/`xmm0` written back.
-        mem_bridge_rvas = frozenset(
-            e.rva for e in (eff_manifest or [])
-            if not e.safe and (
-                e.preserve_rax in (1, 2)
-                or "custom_abi" in e.reason
-                or "xmm" in e.reason
-            )
-        )
         # Reuse CFG+chained `.pdata` proof already computed for `g_flex_sp28_rvas`.
-        bad_tier_reasons = (
-            "data_not_code",
-            "custom_abi_livein",
-            "import_thunk",
-            "dvrt_in_first5",
-            "unknown",
-            "special_abi",
-            "invalid_insn",
-            "int29_stub",
-            "retpoline_rax",
-            "xmm_abi_livein",
-            "cfg_helper",
-            "cfg_dispatch",
-        )
-        # Compact 40-byte `flex_native_call_x64_sp0` (-32 B vs `sp8`, -224 B vs `sp`) for proven <=4-arg bridges.
-        sp0_rvas = frozenset(
-            e.rva for e in (eff_manifest or [])
-            if not e.safe
-            and e.rva not in mem_bridge_rvas
-            and not any(b in e.reason for b in bad_tier_reasons)
-            and e.rva in proven_arg_off
-            and proven_arg_off[e.rva] <= 0x20
-        )
-        # Compact 72-byte `flex_native_call_x64_sp8` (-192 B/call!) for safe=0 bridges proven <= 8 args.
-        sp8_rvas = frozenset(
-            e.rva for e in (eff_manifest or [])
-            if not e.safe
-            and e.rva not in mem_bridge_rvas
-            and e.rva not in sp0_rvas
-            and (
-                (
-                    not any(b in e.reason for b in bad_tier_reasons)
-                    and e.rva in proven_arg_off
-                    and proven_arg_off[e.rva] <= 0x40
-                )
-                or not any(bad in e.reason for bad in unsafe_sp8_reasons)
-            )
-        )
-        # Compact 56-byte `flex_native_call_x64_sp0_mem` (-32 B vs `sp8_mem`, -224 B vs `sp_mem`).
-        sp0_mem_rvas = frozenset(
-            e.rva for e in (eff_manifest or [])
-            if e.rva in mem_bridge_rvas
-            and not any(b in e.reason for b in bad_tier_reasons)
-            and e.rva in proven_arg_off
-            and proven_arg_off[e.rva] <= 0x20
-        )
-        # Compact 88-byte `flex_native_call_x64_sp8_mem` (-192 B/call!) for `mem_bridge` targets <= 8 args.
-        sp8_mem_rvas = frozenset(
-            e.rva for e in (eff_manifest or [])
-            if e.rva in mem_bridge_rvas
-            and e.rva not in sp0_mem_rvas
-            and (
-                (
-                    not any(b in e.reason for b in bad_tier_reasons)
-                    and e.rva in proven_arg_off
-                    and proven_arg_off[e.rva] <= 0x40
-                )
-                or not any(bad in e.reason for bad in unsafe_sp8_reasons)
-            )
-        )
-        # Compact 136-byte `flex_native_call_x64_sp14_mem` (-144 B/call!) for `mem_bridge` targets <= 14 args.
-        sp14_mem_rvas = frozenset(
-            e.rva for e in (eff_manifest or [])
-            if e.rva in mem_bridge_rvas
-            and e.rva not in sp0_mem_rvas
-            and e.rva not in sp8_mem_rvas
-            and not any(b in e.reason for b in bad_tier_reasons)
-            and e.rva in proven_arg_off
-            and proven_arg_off[e.rva] <= 0x70
-        )
-        # Compact 120-byte `flex_native_call_x64_sp14` (-144 B/call!) for `Zw*` stubs or proven <= 14-arg targets.
-        sp14_rvas = frozenset(
-            e.rva for e in (eff_manifest or [])
-            if not e.safe
-            and e.rva not in mem_bridge_rvas
-            and e.rva not in sp0_rvas
-            and e.rva not in sp8_rvas
-            and (
-                (e.name.startswith("Zw") and e.size <= 40 and "stack_args" not in e.reason)
-                or (
-                    not any(b in e.reason for b in bad_tier_reasons)
-                    and e.rva in proven_arg_off
-                    and proven_arg_off[e.rva] <= 0x70
-                )
-            )
-        )
+        tiers = _classify_sp_tiers(eff_manifest or [], proven_arg_off, leaf_sp8=leaf_sp8)
+        mem_bridge_rvas = tiers["mem_bridge_rvas"]
+        sp0_rvas = tiers["sp0_rvas"]
+        sp8_rvas = tiers["sp8_rvas"]
+        sp0_mem_rvas = tiers["sp0_mem_rvas"]
+        sp8_mem_rvas = tiers["sp8_mem_rvas"]
+        sp14_mem_rvas = tiers["sp14_mem_rvas"]
+        sp14_rvas = tiers["sp14_rvas"]
         if proven_arg_off:
             print(
                 f"[flex-pe-link] sp-tiers proven={len(proven_arg_off)} "
@@ -5600,15 +8705,32 @@ def build_payload_dll(
                     f"[flex-pe-link] exact_own_lkf={len(exact_lkf)} "
                     f"(avg={sum(exact_lkf.values())/len(exact_lkf):.1f} B vs old {len(local_kf)} avg={sum(local_kf.values())/max(1,len(local_kf)):.1f} B)"
                 )
+                s16_added = _ensure_sargs16_in_local_kf(flex_native_dir, exact_lkf, local_kf_s16)
+                if s16_added:
+                    print(f"[flex-pe-link] sargs16_lkf_promoted={s16_added} (direct_enter bucket 0)")
+                exact_lkf, sh_n, sh_b = _shrink_lkf_dead_shadow(
+                    flex_native_dir, exact_lkf, local_kf_ra, local_kf_sargs, local_kf_s16
+                )
+                if sh_n:
+                    print(
+                        f"[flex-pe-link] dead_shadow_shrink: shrunk={sh_n}/{len(exact_lkf)} "
+                        f"saved={sh_b:,} B (avg_saved={sh_b/sh_n:.1f} B, new_avg={sum(exact_lkf.values())/len(exact_lkf):.1f} B)"
+                    )
                 local_kf = exact_lkf
+        if local_kf_s16:
+            s16_added = _ensure_sargs16_in_local_kf(flex_native_dir, local_kf, local_kf_s16)
+            if s16_added:
+                print(f"[flex-pe-link] sargs16_lkf_promoted={s16_added} (direct_enter bucket 0)")
         local_kf_slack: dict[str, int] = {}
         if local_kf:
-            non_sargs = set(local_kf.keys()) - local_kf_sargs - local_kf_s16
-            local_kf_slack = _scan_local_kframe_home_slack(flex_native_dir, non_sargs)
+            slack_targets = set(local_kf.keys()) - local_kf_s16
+            local_kf_slack = _scan_local_kframe_home_slack(flex_native_dir, slack_targets, local_kf_sargs)
             h16 = sum(1 for v in local_kf_slack.values() if v == 16)
             h32 = sum(1 for v in local_kf_slack.values() if v == 32)
             h48 = sum(1 for v in local_kf_slack.values() if v == 48)
-            print(f"[flex-pe-link] local_kf_slack: 16B={h16} 32B={h32} 48B={h48}")
+            h64 = sum(1 for v in local_kf_slack.values() if v == 64)
+            h80 = sum(1 for v in local_kf_slack.values() if v == 80)
+            print(f"[flex-pe-link] local_kf_slack: 16B={h16} 32B={h32} 48B={h48} s2_64B={h64} s_80B={h80}")
         no_xmm_rvas = _scan_direct_enter_no_xmm_rvas(flex_native_dir)
         xmm_livein_writers = _scan_xmm_livein_writers(flex_native_dir)
         print(f"[flex-pe-link] xmm_livein_writers={len(xmm_livein_writers)} (rest use scalar mem2reg slots)")
@@ -5617,7 +8739,7 @@ def build_payload_dll(
             if local_kf
             else "off"
         )
-        direct_targets = _scan_direct_enter_targets(flex_native_dir, local_kf)
+        direct_targets = _scan_direct_enter_targets(flex_native_dir, local_kf, local_kf_s16)
         de_digest = (
             "de:" + hashlib.sha256(json.dumps([sorted(direct_targets.items()), sorted(no_xmm_rvas)]).encode("utf-8")).hexdigest()[:12]
             if direct_targets
@@ -5636,14 +8758,16 @@ def build_payload_dll(
         manifest_path = pe_cache / "manifest.json"
 
         kept_hashes: dict[pathlib.Path, bytes] = {}
+        caller_sp_thunks: list[str] = []
         loaded = None if no_ir_cache else bbe._load_ir_cache_manifest(manifest_path, pe_cache, NATIVE_IR_POSTPASS_VERSION)
         if loaded is not None:
             man_data = json.loads(manifest_path.read_text(encoding="utf-8"))
             for aname in man_data.get("direct_aliases", []):
                 direct_alias_by_rva[int(aname.split("_")[3], 16)] = aname
+            caller_sp_thunks = list(man_data.get("caller_sp_thunks", []))
         if loaded is not None:
             kept_ir, kept_hashes, _ = loaded
-            print(f"[flex-pe-link] native Blood IR cache HIT ({pe_key[:12]}, {len(kept_ir)} shards)")
+            print(f"[flex-pe-link] native Blood IR cache HIT ({pe_key[:12]}, {len(kept_ir)} shards, caller_sp_thunks={len(caller_sp_thunks)})")
         else:
             raw_sentinel = ".complete.json"
             if not no_ir_cache and (raw_cache / raw_sentinel).is_file():
@@ -5698,6 +8822,11 @@ def build_payload_dll(
                         for k in drop_keys:
                             del direct_targets[k]
                         print(f"  direct_enter skipped {len(drop_keys)} ambiguous symbol(s): {drop_keys[:5]}")
+            compact_sp_rvas = sp0_rvas | sp8_rvas | sp14_rvas | sp0_mem_rvas | sp8_mem_rvas | sp14_mem_rvas
+            sp_bridge_syms = _scan_sp_bridge_syms(ll_files, mem_bridge_rvas, compact_sp_rvas) if (local_kf and native_rt_s.is_file()) else {}
+            dispatch_rax_syms = _scan_dispatch_rax_syms(ll_files) if (local_kf and native_rt_s.is_file()) else frozenset()
+            if sp_bridge_syms or dispatch_rax_syms:
+                print(f"  caller-sp candidate bridges: {len(sp_bridge_syms)} (non-compact sp/sp_mem), dispatch_rax={len(dispatch_rax_syms)}")
             pe_tmp = ir_pe_root / f".{pe_key}.{os.getpid()}.{threading.get_ident()}.tmp"
             if pe_tmp.exists():
                 shutil.rmtree(pe_tmp)
@@ -5724,6 +8853,8 @@ def build_payload_dll(
                     "sp14_mem_rvas": sp14_mem_rvas,
                     "xmm_livein_writers": xmm_livein_writers,
                     "dvrt_imm_rvas": dvrt_imm_rvas,
+                    "sp_bridge_syms": sp_bridge_syms,
+                    "dispatch_rax_syms": dispatch_rax_syms,
                 },
             }
             with ProcessPoolExecutor(
@@ -5736,16 +8867,20 @@ def build_payload_dll(
             man_ents: list[dict[str, object]] = []
             tl_tot = 0
             all_de_aliases: list[str] = []
-            for status, out_name, out_sz, tl_c, sha_hex, de_aliases in post_res:
+            all_sp_thunks: set[str] = set()
+            for status, out_name, out_sz, tl_c, sha_hex, de_aliases, sp_thunks in post_res:
                 tl_tot += tl_c
                 if de_aliases:
                     all_de_aliases.extend(de_aliases)
                     for aname in de_aliases:
                         direct_alias_by_rva[int(aname.split("_")[3], 16)] = aname
+                if sp_thunks:
+                    all_sp_thunks.update(sp_thunks)
                 if status != "skip":
                     assert out_name is not None
                     bbe._dedup_cache_file(pe_tmp / out_name, sha_hex, cache_dir)
                     man_ents.append({"name": out_name, "size": out_sz, "sha256": sha_hex})
+            caller_sp_thunks = sorted(all_sp_thunks)
             (pe_tmp / "manifest.json").write_text(
                 json.dumps({
                     "version": NATIVE_IR_POSTPASS_VERSION,
@@ -5753,6 +8888,7 @@ def build_payload_dll(
                     "tl_stripped": tl_tot,
                     "kept_files": man_ents,
                     "direct_aliases": sorted(set(all_de_aliases)),
+                    "caller_sp_thunks": caller_sp_thunks,
                 }),
                 encoding="utf-8",
             )
@@ -5763,8 +8899,15 @@ def build_payload_dll(
                 kept_hashes[p] = bytes.fromhex(str(it["sha256"]))
             print(
                 f"  parallel strip done in {(time.perf_counter() - t_p)*1000:.0f} ms "
-                f"({len(kept_ir)} shards, tl_stripped={tl_tot}, direct_enter={len(direct_alias_by_rva)})"
+                f"({len(kept_ir)} shards, tl_stripped={tl_tot}, direct_enter={len(direct_alias_by_rva)}, caller_sp_thunks={len(caller_sp_thunks)})"
             )
+        if caller_sp_thunks:
+            csp_s = obj_dir / "rt_caller_sp_thunks.S"
+            csp_o = obj_dir / "rt_caller_sp_thunks.obj"
+            csp_s.write_text(_emit_caller_sp_thunks_asm(caller_sp_thunks), encoding="utf-8")
+            bbe._compile_cached(asm_flags, csp_s, csp_o, cache_dir, extra_hash=b"")
+            rt_objs.append(csp_o)
+            print(f"[flex-pe-link] caller_sp_thunks={len(caller_sp_thunks)} (est={len(caller_sp_thunks)*10:,} B)")
 
     # Compute mapped export list early so 2-stage whole-kernel outlining can internalize dead roots/wrappers.
     mapped_exports: list[str] = []
@@ -5841,6 +8984,11 @@ def build_payload_dll(
                         if n_el > 0:
                             mod_txt = el_txt
                             n_lkf_del += n_el
+                    if seh_invoked_syms:
+                        base_txt = mod_txt if mod_txt is not None else (src_txt if src_txt is not None else llp.read_text(encoding="utf-8"))
+                        wk_txt, n_wk = _mark_seh_invoked_weak(base_txt, seh_invoked_syms)
+                        if n_wk > 0:
+                            mod_txt = wk_txt
                     if mod_txt is not None:
                         tll = sup_dir / f"rr_{idx}_{llp.name}"
                         tll.write_text(mod_txt, encoding="utf-8")
@@ -5861,14 +9009,25 @@ def build_payload_dll(
                 return bc_opt, n_lkf_del
 
             lkf_preserves_arg0: frozenset[str] = frozenset()
+            seh_invoked_syms: frozenset[str] = frozenset()
+            de_renames: dict[str, str] = {}
 
             if whole_kernel_mode:
-                api_file = sup_dir / "exports.txt"
-                api_syms = sorted(
+                api_set: set[str] = {
                     s for s in (set(REQUIRED_RT_EXPORTS) | set(uniq_exports))
                     if not s.startswith(("nb_fast_", "flex_zw_", "flex_seh_"))
                     and s != "flex_c_specific_handler_tramp"
-                )
+                }
+                _inv_found: set[str] = set()
+                for _lp in kept_ir:
+                    if "-shard_" in _lp.name:
+                        _txt_i = _lp.read_text(encoding="utf-8", errors="ignore")
+                        if "invoke " in _txt_i:
+                            _inv_found.update(_find_seh_invoked_syms(_txt_i))
+                seh_invoked_syms = frozenset(_inv_found)
+                api_set.update(seh_invoked_syms)
+                api_file = sup_dir / "exports.txt"
+                api_syms = sorted(api_set)
                 api_file.write_text("\n".join(api_syms) + "\n", encoding="utf-8")
                 full_bc = sup_dir / "full.bc"
                 full_ll = sup_dir / "full.ll"
@@ -5881,12 +9040,11 @@ def build_payload_dll(
                 sup_opt_passes = (
                     f"internalize,globaldce,default<O{flex_opt}>,"
                     "function(gvn-hoist,gvn-sink,dse,instcombine<no-verify-fixpoint>,simplifycfg),"
-                    "iroutliner,iroutliner,iroutliner,iroutliner,iroutliner,"
                     "mergefunc,globaldce,function(adce),mergefunc,globaldce"
                 )
                 sh_key = hashlib.sha256()
                 sh_key.update(
-                    f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|rr={int(rip_rel_nt)}:{nt_size_of_image}|".encode("utf-8")
+                    f"{SUP_OBJ_CACHE_VERSION}|{flex_opt}|{sup_opt_passes}|rr={int(rip_rel_nt)}:{nt_size_of_image}|rc={int(regcall_internal)}|".encode("utf-8")
                 )
                 sh_key.update("|".join(sup_cflags).encode("utf-8"))
                 sh_key.update(b"\0TOOLS\0")
@@ -5899,8 +9057,20 @@ def build_payload_dll(
                         sh_key.update(f"{_tp}:missing|".encode("utf-8"))
                 sh_key.update(b"\0CODE\0")
                 sh_key.update(inspect.getsource(_eliminate_dead_mem_and_args).encode("utf-8"))
+                sh_key.update(inspect.getsource(_hoist_sargs_from_lkf_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_promote_lkf_slots_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_emit_fear_vec_swar_helper).encode("utf-8"))
+                sh_key.update(inspect.getsource(_specialize_fear_vec_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_downgrade_de_mem_modes_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_scrub_zero_p0_calls_ir).encode("utf-8"))
+                if regcall_internal:
+                    sh_key.update(inspect.getsource(_convert_internal_sysv_to_regcall_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_convert_internal_fastcc_to_sysv).encode("utf-8"))
                 sh_key.update(inspect.getsource(_find_lkf_preserves_arg0).encode("utf-8"))
                 sh_key.update(inspect.getsource(_eliminate_dead_lkf_sp_pairs).encode("utf-8"))
+                sh_key.update(inspect.getsource(_find_seh_invoked_syms).encode("utf-8"))
+                sh_key.update(inspect.getsource(_mark_seh_invoked_weak).encode("utf-8"))
+                sh_key.update(inspect.getsource(_rewrite_seh_handler_asm).encode("utf-8"))
                 sh_key.update(inspect.getsource(_rewrite_img_va_to_rip_rel).encode("utf-8"))
                 sh_key.update(inspect.getsource(_outline_seh_safe_asm).encode("utf-8"))
                 sh_key.update(b"\0API\0")
@@ -5930,10 +9100,12 @@ def build_payload_dll(
                     except OSError:
                         shutil.copy2(sup_cached_obj, full_obj)
                     sup_meta = json.loads(sup_meta_path.read_text(encoding="utf-8"))
+                    de_renames = dict(sup_meta.get("de_renames") or {})
                     sup_cache_hit = True
                     print(
                         f"  sup_1 whole-kernel obj cache HIT ({sup_key[:12]}): "
                         f"scrubbed_args={sup_meta.get('n_da', 0):,} dead_mem_stores={sup_meta.get('n_ds', 0):,} "
+                        f"de_nm={sup_meta.get('n_de_nm', 0)} de_ns={sup_meta.get('n_de_ns', 0)} de_nr={sup_meta.get('n_de_nr', 0)} "
                         f"ol_helpers={sup_meta.get('ol_helpers', 0)} est_saved={sup_meta.get('ol_saved', 0):,} B"
                     )
                 else:
@@ -5957,25 +9129,58 @@ def build_payload_dll(
                     if pathlib.Path(llvm_dis_exe).is_file():
                         bbe.run([llvm_dis_exe, str(full_bc), "-o", str(full_ll)])
                         dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
+                        dm_txt, n_hs_fn, n_hs_ops, n_hs_b = _hoist_sargs_from_lkf_ir(dm_txt)
+                        dm_txt, n_lp_fn, n_lp_ops = _promote_lkf_slots_ir(dm_txt, lkf_preserves_arg0)
+                        dm_txt, n_vw_ops, n_vw_hlp = _specialize_fear_vec_ir(dm_txt)
+                        dm_txt, n_sv = _convert_internal_fastcc_to_sysv(dm_txt, api_syms=api_set)
                         full_dm_ll.write_text(dm_txt, encoding="utf-8")
                         opt_in = full_dm_ll
-                        print(f"  dead-mem/arg pass: scrubbed_args={n_da:,} dead_mem_stores={n_ds:,}")
+                        print(
+                            f"  dead-mem/arg pass: scrubbed_args={n_da:,} dead_mem_stores={n_ds:,} "
+                            f"sargs_hoist={n_hs_fn:,} fns / {n_hs_ops:,} ops / -{n_hs_b:,} B "
+                            f"lkf_promoted={n_lp_fn:,} fns / {n_lp_ops:,} ops "
+                            f"vec_swar={n_vw_ops:,} ops / {n_vw_hlp} hlp sysv_rw={n_sv:,}"
+                        )
                     bbe.run([
                         opt_exe,
                         f"-internalize-public-api-file={api_file}",
                         "-inlinehint-threshold=0",
                         "-inline-threshold=0",
                         "-mergefunc-use-aliases",
-                        "-outliner-leaf-descendants",
-                        "-enable-linkonceodr-ir-outlining",
-                        "-outliner-benefit-threshold=1",
                         f"-passes={sup_opt_passes}",
                         str(opt_in), "-o", str(full_opt_bc),
                     ])
+                    opt_cg_in = full_opt_bc
+                    if pathlib.Path(llvm_dis_exe).is_file():
+                        full_opt_ll = sup_dir / "full_opt.ll"
+                        bbe.run([llvm_dis_exe, str(full_opt_bc), "-o", str(full_opt_ll)])
+                        ol_ir_txt, n_ol_sv = _convert_internal_fastcc_to_sysv(
+                            full_opt_ll.read_text(encoding="utf-8"),
+                            api_syms=api_set,
+                            include_outlined=True,
+                        )
+                        ol_ir_txt, de_renames, n_de_nm, n_de_ns, n_de_nr = _downgrade_de_mem_modes_ir(ol_ir_txt)
+                        ol_ir_txt, n_zp_def, n_zp_call = _scrub_zero_p0_calls_ir(ol_ir_txt)
+                        n_rc_d = n_rc_c = 0
+                        if regcall_internal:
+                            ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
+                        if n_ol_sv or de_renames or n_zp_call or n_rc_d or n_rc_c:
+                            full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
+                            opt_cg_in = full_opt_ll
+                            if n_ol_sv:
+                                print(f"  outlined->sysvcc pass: rewrote {n_ol_sv:,} defs/calls")
+                            if de_renames:
+                                print(f"  de mem-mode pass: no_mem={n_de_nm:,} sp_only={n_de_ns:,} low32={n_de_nr:,}")
+                            if n_zp_call:
+                                print(f"  zero-p0 pass: defs={n_zp_def:,} scrubbed_calls={n_zp_call:,}")
+                            if n_rc_d or n_rc_c:
+                                print(f"  regcall pass: defs={n_rc_d:,} calls={n_rc_c:,}")
+                    else:
+                        n_de_nm = n_de_ns = n_de_nr = 0
                     sup_asm_flags = [f for f in sup_cflags if f != "-c"]
-                    bbe.run([*sup_asm_flags, "-S", str(full_opt_bc), "-o", str(full_s)])
+                    bbe.run([*sup_asm_flags, "-S", str(opt_cg_in), "-o", str(full_s)])
                     ol_txt, ol_helpers, ol_saved = _outline_seh_safe_asm(
-                        full_s.read_text(encoding="utf-8"),
+                        _rewrite_seh_handler_asm(full_s.read_text(encoding="utf-8")),
                         clang_exe=clang_exe,
                     )
                     full_ol_s.write_text(ol_txt, encoding="utf-8")
@@ -5999,6 +9204,10 @@ def build_payload_dll(
                                 "sup_key": sup_key,
                                 "n_da": n_da,
                                 "n_ds": n_ds,
+                                "n_de_nm": n_de_nm,
+                                "n_de_ns": n_de_ns,
+                                "n_de_nr": n_de_nr,
+                                "de_renames": de_renames,
                                 "ol_helpers": ol_helpers,
                                 "ol_saved": ol_saved,
                             }),
@@ -6015,6 +9224,8 @@ def build_payload_dll(
                         full_s.unlink(missing_ok=True)
                         full_ol_s.unlink(missing_ok=True)
                 ir_objs = [full_obj]
+                if de_renames:
+                    uniq_exports = [de_renames.get(s, s) for s in uniq_exports]
             else:
                 with ThreadPoolExecutor(max_workers=min(workers, n_stage1)) as pool:
                     s1_bcs = [p for p, _ in pool.map(_opt_stage1, list(enumerate(bins)))]
@@ -6034,7 +9245,7 @@ def build_payload_dll(
                 shim_obj = obj_dir / "nb_native_blood_shim.obj"
                 bbe._compile_cached(ir_cflags, shim_ll, shim_obj, cache_dir)
                 ir_objs.append(shim_obj)
-            mode_lbl = "8->1 whole-kernel (iroutliner+mergefunc+seh-ol)" if whole_kernel_mode else f"{n_stage1} super-shard(s)"
+            mode_lbl = "8->1 whole-kernel (mergefunc+seh-ol)" if whole_kernel_mode else f"{n_stage1} super-shard(s)"
             print(
                 f"[flex-pe-link] outlined {len(kept_ir)} Blood IR shards into {mode_lbl}"
                 f"{' (+drop_shim)' if shim_ll else ''} in {(time.perf_counter()-t_cc)*1000:.0f} ms"
@@ -6280,6 +9491,9 @@ def _emit_compact_common_trampoline(common_rva: int, anchor_rva: int, *, preserv
 _OL_UNSAFE_MN_RE = re.compile(
     r"^(?:j[a-z]+|call|lcall|ret|lret|iret|loop|jecxz|jrcxz|push|pop|enter|leave|"
     r"int|sys|ud|hlt|nop|endbr|rep|lock|xchg|xadd|cmpxchg|lfence|mfence|sfence|pause|cli|sti|xgetbv|cpuid|rdtsc|rdmsr|wrmsr)"
+)
+_OL_SEH_UNSAFE_MN_RE = re.compile(
+    r"^(?:i?div|movs|stos|scas|cmps|lods|ins|outs|xlat|bound|ldmxcsr|stmxcsr|fxsave|fxrstor|xsave|xrstor)"
 )
 _OL_SP_RE = re.compile(r"%(?:r|e)?sp\b")
 _OL_RSP_MEM_RE = re.compile(r"(-?(?:0x[0-9a-fA-F]+|\d+))?\(%rsp\)")
@@ -6535,6 +9749,24 @@ def _outline_seh_safe_asm(
     out_lines = list(lines)
     est_saved = 0
 
+    # Never outline or rewrite epilogues inside `.seh_proc` blocks that carry a `.seh_handler`.
+    skip_seh_lines: set[int] = set()
+    _sp_start: int | None = None
+    _sp_has_handler = False
+    for _li, _ln in enumerate(out_lines):
+        _st = _ln.strip()
+        if _st.startswith(".seh_proc"):
+            _sp_start = _li
+            _sp_has_handler = False
+        elif _sp_start is not None:
+            if _st.startswith(".seh_handler"):
+                _sp_has_handler = True
+            elif _st.startswith(".seh_endproc"):
+                if _sp_has_handler:
+                    skip_seh_lines.update(range(_sp_start, _li + 1))
+                _sp_start = None
+                _sp_has_handler = False
+
     # Pass 1 (tail-call setup outliner): outline repeated `<setup insns>; callq <sym>`
     # BEFORE pure-body outlining because folding `callq <sym>` -> `jmp <sym>` saves an extra
     # 5 B/site with zero extra stack depth and exact `%rsp % 16 == 8` alignment at `<sym>`.
@@ -6560,6 +9792,8 @@ def _outline_seh_safe_asm(
             continue
         if in_app:
             continue
+        if idx in skip_seh_lines:
+            cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         if st.startswith(".seh_proc"):
             in_fn = True; in_body = False; cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         if st.startswith(".seh_endproc"):
@@ -6695,6 +9929,7 @@ def _outline_seh_safe_asm(
             continue
         if in_app:
             continue
+        in_seh_proc_p2 = idx in skip_seh_lines
         if st.startswith(".seh_proc"):
             in_fn = True
             in_body = False
@@ -6740,6 +9975,19 @@ def _outline_seh_safe_asm(
             or _OL_SYM_IMM_RE.search(norm)
             or "lock " in norm
             or ":" in norm
+        ):
+            _flush()
+            continue
+        # Inside `.seh_handler` procs, Pass 2 only outlines pure non-faulting
+        # register-to-register, `lea`, or stack-only (`%rsp`) ops so `.xdata`
+        # SCOPE_TABLE ranges stay unwind-exact.
+        if in_seh_proc_p2 and (
+            _OL_SEH_UNSAFE_MN_RE.match(mn)
+            or (
+                not mn.startswith("lea")
+                and "(" in norm
+                and not (norm.count("(") == 1 and "%rsp" in norm)
+            )
         ):
             _flush()
             continue
@@ -6956,6 +10204,8 @@ def _outline_seh_safe_asm(
         st = rln.strip()
         if not st or st.startswith("#") or st.startswith("//"):
             continue
+        if ridx in skip_seh_lines:
+            continue
         if st.startswith(".seh_proc"):
             in_fn = True; in_body = False; continue
         if st.startswith(".seh_endproc"):
@@ -7094,27 +10344,45 @@ def _outline_seh_safe_asm(
     return "\n".join(out_lines) + "\n", len(helpers) + len(t_helpers) + len(p2_helpers) + len(epi_helpers), est_saved
 
 
-def _encode_de_mode(rax_mode: int, bkt: int, has_xmm: bool) -> int:
+def _encode_de_mode(rax_mode: int, bkt: int, has_xmm: bool, mem_kind: int = 0) -> int:
     n = len(DE_KFRAME_BUCKETS)
+    if mem_kind in (1, 2, 3):
+        assert bkt == 0 and not has_xmm
+        return 10 + 6 * n + (mem_kind - 1) * 3 + rax_mode
     base = 10 if has_xmm else (10 + 3 * n)
     return base + rax_mode * n + bkt
 
 
-def _decode_de_mode(mode: int) -> tuple[int, int, bool]:
+def _decode_de_mode_ex(mode: int) -> tuple[int, int, bool, int]:
+    """Return `(rax_mode, bkt, has_xmm, mem_kind)` where `mem_kind`: 0=full, 1=sp_only, 2=no_mem, 3=low32."""
     n = len(DE_KFRAME_BUCKETS)
+    if mode >= 10 + 6 * n:
+        off = mode - (10 + 6 * n)
+        return off % 3, 0, False, 1 + (off // 3)
     if mode >= 10 + 3 * n:
         off = mode - (10 + 3 * n)
-        return off // n, off % n, False
+        return off // n, off % n, False, 0
     off = mode - 10
-    return off // n, off % n, True
+    return off // n, off % n, True, 0
 
 
-def _de_frame_size(kframe_bytes: int, has_xmm: bool, rax_mode: int = 0) -> int:
+def _decode_de_mode(mode: int) -> tuple[int, int, bool]:
+    rax_m, bkt, has_xmm, _mk = _decode_de_mode_ex(mode)
+    return rax_m, bkt, has_xmm
+
+
+def _de_frame_size(kframe_bytes: int, has_xmm: bool, rax_mode: int = 0, mem_kind: int = 0) -> int:
     # `rax_mode == 0` pushes 8 regs `rdi,rsi,rcx,rdx,r8,r9,r10,r11` (64 B -> rsp%16==0, frame%16==0).
     # `rax_mode != 0` also pushes `rax` (72 B -> rsp%16==8, frame%16==8).
     # Preserving all 6 MS-x64 volatile GPRs is required because Win11 26H2 `/LTCG` internal callers
     # (including callers of PE exports) assume `rcx..r11` survive across calls.
     pad = 8 if rax_mode != 0 else 0
+    if mem_kind == 2:
+        return pad
+    if mem_kind == 1:
+        return 0x10 + pad
+    if mem_kind == 3:
+        return 0x20 + pad
     if has_xmm:
         return 0x90 + pad + kframe_bytes
     return (0x40 + pad) if kframe_bytes == 0 else (0x50 + pad + kframe_bytes)
@@ -7127,52 +10395,74 @@ def _emit_direct_enter_trampoline(
     rax_mode: int,
     *,
     has_xmm: bool = True,
+    mem_kind: int = 0,
+    regcall: bool = False,
 ) -> bytes:
     """Emit shared compact `.bthnk` dispatcher that saves `rdi, rsi, rcx, rdx, r8, r9, r10, r11`
     (plus `rax` when `rax_mode != 0`), builds `Mem`, optional `xmm_buf`, and optional `kframe`,
-    forwards `a0..a3` in registers, and calls 5-arg `x86_64_sysvcc` Blood `f_<name>` directly.
+    forwards `a0..a3` in registers, and calls 5-arg `x86_64_sysvcc` (or `x86_regcallcc` when
+    `regcall=True`) Blood `f_<name>` directly.
+    `mem_kind=1` (`sp_only`, `frame=0x10`) writes only `mem.sp`; `mem_kind=2` (`no_mem`, `frame=0`)
+    skips `Mem` allocation and passes `0`; `mem_kind=3` (`low32`, `frame=0x20`) writes `mem.sp`
+    and zeroes `[0x08..0x20)` (`xmm0_hi`, `rax`, `rdx`).
     """
     keep_rax = rax_mode != 0
     push_bytes = 0x48 if keep_rax else 0x40
-    frame = _de_frame_size(kframe_bytes, has_xmm, rax_mode)
+    frame = _de_frame_size(kframe_bytes, has_xmm, rax_mode, mem_kind)
     assert ((frame + push_bytes) % 16 == 0) and (frame // 8) <= 0xFFFF
     out = bytearray()
-    # Prolog: [push rax]; push rdi, rsi, rcx, rdx, r8, r9, r10, r11; sub rsp, frame
+    # Prolog: [push rax]; push rdi, rsi, rcx, rdx, r8, r9, r10, r11; [sub rsp, frame]
     if keep_rax:
         out += b"\x50"
     out += b"\x57\x56\x51\x52\x41\x50\x41\x51\x41\x52\x41\x53"
-    out += b"\x48\x81\xEC" + struct.pack("<I", frame)
+    if frame > 0:
+        out += b"\x48\x81\xEC" + struct.pack("<I", frame)
     # Probe intermediate 4 KiB page(s) before touching [rsp] if frame >= 0x1000.
     p_off = frame - 0x1000
     while p_off > 0:
         out += b"\x85\x84\x24" + struct.pack("<I", p_off)
         p_off -= 0x1000
-    # Forward MS-x64 a0..a3 (rcx, rdx, r8, r9) -> SysV (rsi, rdx, rcx, r8) in registers.
-    out += b"\x48\x89\xCE\x4C\x89\xC1\x4D\x89\xC8"
-    # Zero Mem (64 B = 8 qwords) + optional xmm_buf (72 B = 9 qwords -> 17 total).
-    zq = 17 if has_xmm else 8
-    out += b"\x31\xC0\x4C\x8D\x14\x24\x41\xBB" + struct.pack("<I", zq) + b"\x49\x89\x02\x49\x83\xC2\x08\x41\xFF\xCB\x75\xF4"
-    if has_xmm:
-        out += b"\x4C\x8D\x54\x24\x40\x4C\x89\x54\x24\x38"
-    if rax_mode == 2:
-        # mem.rax = entry_rax ([rsp+frame+0x40] -> [rsp+0x10])
-        out += b"\x4C\x8B\x94\x24" + struct.pack("<I", frame + 0x40) + b"\x4C\x89\x54\x24\x10"
+    # Forward MS-x64 a0..a3 (rcx, rdx, r8, r9) -> SysV (rsi, rdx, rcx, r8) or regcall (rcx, rdx, rdi, rsi).
+    out += b"\x4C\x89\xC7\x4C\x89\xCE" if regcall else b"\x48\x89\xCE\x4C\x89\xC1\x4D\x89\xC8"
     orig_sp_off = frame + push_bytes + 0x08  # past pushed regs + stub's delta32
-    if kframe_bytes > 0:
-        out += b"\x4C\x8D\x94\x24" + struct.pack("<I", frame - 0x50) + b"\x4C\x89\x14\x24"
-        for rel_d, dst_d in ((0x28, 0x28), (0x30, 0x30), (0x38, 0x38), (0x40, 0x40)):
-            out += b"\x4C\x8B\x9C\x24" + struct.pack("<I", orig_sp_off + rel_d)
-            out += b"\x4D\x89\x5A" + bytes([dst_d])
-    else:
+    zero_mem_reg = b"\x31\xC0" if regcall else b"\x31\xFF"  # xor eax,eax | xor edi,edi
+    lea_mem_reg = b"\x48\x8D\x04\x24" if regcall else b"\x48\x8D\x3C\x24"  # lea (%rsp),%rax | %rdi
+    if mem_kind == 2:
+        out += zero_mem_reg
+    elif mem_kind == 1:
         out += b"\x4C\x8D\x94\x24" + struct.pack("<I", orig_sp_off) + b"\x4C\x89\x14\x24"
-    out += b"\x48\x8D\x3C\x24"
+        out += lea_mem_reg
+    elif mem_kind == 3:
+        # Write mem.sp ([rsp+0x00]) and zero [rsp+0x08..0x20) (xmm0_hi, rax, rdx).
+        out += b"\x4C\x8D\x94\x24" + struct.pack("<I", orig_sp_off) + b"\x4C\x89\x14\x24"
+        out += b"\x31\xC0\x48\x89\x44\x24\x08\x48\x89\x44\x24\x10\x48\x89\x44\x24\x18"
+        out += lea_mem_reg
+    else:
+        # Zero Mem (64 B = 8 qwords) + optional xmm_buf (72 B = 9 qwords -> 17 total).
+        zq = 17 if has_xmm else 8
+        out += b"\x31\xC0\x4C\x8D\x14\x24\x41\xBB" + struct.pack("<I", zq) + b"\x49\x89\x02\x49\x83\xC2\x08\x41\xFF\xCB\x75\xF4"
+        if has_xmm:
+            out += b"\x4C\x8D\x54\x24\x40\x4C\x89\x54\x24\x38"
+        if rax_mode == 2:
+            # mem.rax = entry_rax ([rsp+frame+0x40] -> [rsp+0x10])
+            out += b"\x4C\x8B\x94\x24" + struct.pack("<I", frame + 0x40) + b"\x4C\x89\x54\x24\x10"
+        if kframe_bytes > 0:
+            out += b"\x4C\x8D\x94\x24" + struct.pack("<I", frame - 0x50) + b"\x4C\x89\x14\x24"
+            for rel_d, dst_d in ((0x00, 0x00), (0x28, 0x28), (0x30, 0x30), (0x38, 0x38), (0x40, 0x40)):
+                out += b"\x4C\x8B\x9C\x24" + struct.pack("<I", orig_sp_off + rel_d)
+                out += b"\x4D\x89\x5A" + bytes([dst_d])
+        else:
+            out += b"\x4C\x8D\x94\x24" + struct.pack("<I", orig_sp_off) + b"\x4C\x89\x14\x24"
+        out += lea_mem_reg
     out += b"\x4C\x63\x9C\x24" + struct.pack("<I", frame + push_bytes)
     lea_rva = common_rva + len(out)
     disp32 = anchor_rva - (lea_rva + 7)
     if not (-0x80000000 <= disp32 <= 0x7FFFFFFF):
         raise SystemExit(f"ERROR: direct_enter .bthnk anchor disp32 out of range: 0x{lea_rva:x} -> 0x{anchor_rva:x}")
     out += b"\x4C\x8D\x15" + struct.pack("<i", disp32) + b"\x4D\x01\xD3\x41\xFF\xD3"
-    out += b"\x48\x81\xC4" + struct.pack("<I", frame) + b"\x41\x5B\x41\x5A\x41\x59\x41\x58\x5A\x59\x5E\x5F"
+    if frame > 0:
+        out += b"\x48\x81\xC4" + struct.pack("<I", frame)
+    out += b"\x41\x5B\x41\x5A\x41\x59\x41\x58\x5A\x59\x5E\x5F"
     if rax_mode == 1:
         out += b"\x58\x48\x83\xC4\x08\xC3"
     elif rax_mode == 2:
@@ -7182,16 +10472,22 @@ def _emit_direct_enter_trampoline(
     return bytes(out)
 
 
-def _direct_enter_unwind_info(kframe_bytes: int, *, has_xmm: bool = True, rax_mode: int = 0) -> bytes:
+def _direct_enter_unwind_info(
+    kframe_bytes: int,
+    *,
+    has_xmm: bool = True,
+    rax_mode: int = 0,
+    mem_kind: int = 0,
+) -> bytes:
     keep_rax = rax_mode != 0
-    frame = _de_frame_size(kframe_bytes, has_xmm, rax_mode)
+    frame = _de_frame_size(kframe_bytes, has_xmm, rax_mode, mem_kind)
     regs = (
         (1, 0), (2, 7), (3, 6), (4, 1), (5, 2), (7, 8), (9, 9), (11, 10), (13, 11)
     ) if keep_rax else (
         (1, 7), (2, 6), (3, 1), (4, 2), (6, 8), (8, 9), (10, 10), (12, 11)
     )
-    prolog = (13 if keep_rax else 12) + 7
-    codes = [_unwind_code(prolog, 1, 0), frame // 8]
+    prolog = (13 if keep_rax else 12) + (7 if frame > 0 else 0)
+    codes = [_unwind_code(prolog, 1, 0), frame // 8] if frame > 0 else []
     for ro, rid in reversed(regs):
         codes.append(_unwind_code(ro, 0, rid))
     codes.append(_unwind_code(0, 2, 0))
@@ -7295,8 +10591,10 @@ def _build_bmeta_payload(
         payload[BMETA_COMPACT_PRAX_OFF : BMETA_COMPACT_PRAX_OFF + len(uw_common_prax)] = uw_common_prax
         payload[BMETA_COMPACT_PASS_RAX_OFF : BMETA_COMPACT_PASS_RAX_OFF + len(uw_common_pass_rax)] = uw_common_pass_rax
         for idx, dm in enumerate(de_modes):
-            rax_m, bkt, has_xmm = _decode_de_mode(dm)
-            uw_de = _direct_enter_unwind_info(DE_KFRAME_BUCKETS[bkt], has_xmm=has_xmm, rax_mode=rax_m)
+            rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(dm)
+            uw_de = _direct_enter_unwind_info(
+                DE_KFRAME_BUCKETS[bkt], has_xmm=has_xmm, rax_mode=rax_m, mem_kind=mem_kind
+            )
             off = BMETA_COMPACT_SIZE + idx * DE_UNWIND_INFO_SIZE
             payload[off : off + len(uw_de)] = uw_de
     return bytes(payload)
@@ -7317,9 +10615,12 @@ def _plan_bthnk_stubs(
     for _foff, ent_rva, target_new_rva, ent_rax_mode in ltcg_patches:
         mode = int(ent_rax_mode)
         if mode >= 10:
-            rax_m, bkt, has_xmm = _decode_de_mode(mode)
+            rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(mode)
+            if rax_m == 2 and mem_kind != 0:
+                mem_kind = 0
+                mode = _encode_de_mode(rax_m, bkt, has_xmm, 0)
             if rax_m == 0 and ent_rva in rax_set:
-                mode = _encode_de_mode(1, bkt, has_xmm)
+                mode = _encode_de_mode(1, bkt, has_xmm, mem_kind)
         elif mode == 0 and ent_rva in rax_set:
             mode = 1
         key = (target_new_rva, mode)
@@ -7334,13 +10635,13 @@ def _plan_bthnk_stubs(
     return unique_stubs, patch_stub_map, folded
 
 
-def _estimate_bthnk_size(unique_stubs: list[tuple[int, int]], bthnk_mode: str) -> int:
+def _estimate_bthnk_size(unique_stubs: list[tuple[int, int]], bthnk_mode: str, *, regcall: bool = False) -> int:
     if bthnk_mode == "compact":
         de_modes = sorted({m for _, m in unique_stubs if m >= 10})
         de_bytes = sum(
-            len(_emit_direct_enter_trampoline(0, 0, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm))
+            len(_emit_direct_enter_trampoline(0, 0, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm, mem_kind=mem_kind, regcall=regcall))
             for m in de_modes
-            for rax_m, bkt, has_xmm in [_decode_de_mode(m)]
+            for rax_m, bkt, has_xmm, mem_kind in [_decode_de_mode_ex(m)]
         )
         return (
             BTHNK_COMPACT_COMMON_NO_RAX_SIZE
@@ -7358,6 +10659,7 @@ def _emit_bthnk_bytes(
     *,
     bthnk_mode: str,
     bmeta_rva: int,
+    regcall: bool = False,
 ) -> tuple[bytes, list[int], list[tuple[int, int, int]]]:
     """Emit `.bthnk` bytes, returning `(raw_bytes, stub_rvas, pdata_entries)`."""
     buf = bytearray()
@@ -7382,9 +10684,11 @@ def _emit_bthnk_bytes(
         de_modes = sorted({m for _, m in unique_stubs if m >= 10})
         de_common_rvas: dict[int, int] = {}
         for idx, dm in enumerate(de_modes):
-            rax_m, bkt, has_xmm = _decode_de_mode(dm)
+            rax_m, bkt, has_xmm, mem_kind = _decode_de_mode_ex(dm)
             dm_rva = bthnk_rva + len(buf)
-            dm_bytes = _emit_direct_enter_trampoline(dm_rva, bthnk_rva, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm)
+            dm_bytes = _emit_direct_enter_trampoline(
+                dm_rva, bthnk_rva, DE_KFRAME_BUCKETS[bkt], rax_m, has_xmm=has_xmm, mem_kind=mem_kind, regcall=regcall
+            )
             buf.extend(dm_bytes)
             de_common_rvas[dm] = dm_rva
             pdata.append((dm_rva, dm_rva + len(dm_bytes), bmeta_rva + BMETA_COMPACT_SIZE + idx * DE_UNWIND_INFO_SIZE))
@@ -7589,21 +10893,25 @@ def _patch_manifest_trampolines(
     patched_rvas: set[int] = set()
     ltcg_patches: list[tuple[int, int, int, bool]] = []
 
-    de_export_by_rva: dict[int, tuple[str, int, bool]] = {}
+    de_export_by_rva: dict[int, tuple[str, int, bool, int]] = {}
     for pname in pay_exports:
-        if pname.startswith("flex_ne_") or pname.startswith("flex_nx_"):
+        if pname.startswith(("flex_ne_", "flex_nx_", "flex_ns_", "flex_nm_", "flex_nr_")):
             parts = pname.split("_")
             if len(parts) == 4:
-                de_export_by_rva[int(parts[3], 16)] = (pname, int(parts[2]), parts[1] == "ne")
+                tag = parts[1]
+                bkt = int(parts[2])
+                mk = (2 if tag == "nm" else (1 if tag == "ns" else (3 if tag == "nr" else 0))) if bkt == 0 else 0
+                de_export_by_rva[int(parts[3], 16)] = (pname, bkt, tag == "ne", mk)
 
     for ent in selected_entries:
         de_info = de_export_by_rva.get(ent.rva) if (ltcg_preserve_regs and ent.size >= 5) else None
         if de_info is not None:
-            sym, de_bkt, de_has_xmm = de_info
+            sym, de_bkt, de_has_xmm, de_mem_kind = de_info
         else:
             sym = ent.native_sym if ent.native_sym in pay_exports else ent.export_sym
             de_bkt = -1
             de_has_xmm = True
+            de_mem_kind = 0
         if not sym or sym not in pay_exports:
             raise SystemExit(
                 f"ERROR: selected manifest symbol not found in payload.dll: "
@@ -7631,7 +10939,7 @@ def _patch_manifest_trampolines(
                     raise SystemExit(f"ERROR: Win11 DVRT entry overlaps 5-byte trampoline at RVA 0x{ent.rva:x} ({ent.name})")
             if ltcg_preserve_regs and not sym.startswith("flex_zw_"):
                 ent_mode = (
-                    _encode_de_mode(int(ent.preserve_rax), de_bkt, de_has_xmm)
+                    _encode_de_mode(int(ent.preserve_rax), de_bkt, de_has_xmm, de_mem_kind if int(ent.preserve_rax) != 2 else 0)
                     if de_bkt >= 0
                     else int(ent.preserve_rax)
                 )
@@ -7741,6 +11049,7 @@ def merge_pe_dropin(
     bthnk_mode: str = "inline",
     icf_thunks: bool = True,
     pack_bthnk: bool = True,
+    regcall_internal: bool = False,
 ) -> dict:
     """Merge relocatable payload.dll into base ntoskrnl.exe, patch E9 trampolines,
     merge/sort .bpdata and .breloc, write .bmeta, update headers, and recompute CheckSum."""
@@ -7868,7 +11177,7 @@ def merge_pe_dropin(
             ltcg_patches, ltcg_preserve_rax_rvas, icf_thunks=icf_thunks
         )
     used_de_modes: list[int] = sorted({m for _, m in unique_stubs if m >= 10}) if (want_bthnk and bthnk_mode == "compact") else []
-    bthnk_est_size = _estimate_bthnk_size(unique_stubs, bthnk_mode) if want_bthnk else 0
+    bthnk_est_size = _estimate_bthnk_size(unique_stubs, bthnk_mode, regcall=regcall_internal) if want_bthnk else 0
     bthnk_pdata_count = (
         len(unique_stubs) + (3 + len(used_de_modes) if bthnk_mode == "compact" else 0)
         if want_bthnk
@@ -7944,7 +11253,7 @@ def merge_pe_dropin(
             if (chars & RWX_MASK) == (bthnk_chars & RWX_MASK) and align_up(cur_rva + bthnk_est_size, sec_align) <= next_va:
                 bthnk_rva = cur_rva
                 bthnk_raw, stub_rvas, bthnk_pdata_entries = _emit_bthnk_bytes(
-                    bthnk_rva, unique_stubs, bthnk_mode=bthnk_mode, bmeta_rva=bmeta_rva_est
+                    bthnk_rva, unique_stubs, bthnk_mode=bthnk_mode, bmeta_rva=bmeta_rva_est, regcall=regcall_internal
                 )
                 for (foff, ent_rva, _tgt, _prax), sidx in zip(ltcg_patches, patch_stub_map):
                     srva = stub_rvas[sidx]
@@ -8041,7 +11350,7 @@ def merge_pe_dropin(
             )
             cur_rva = bthnk_rva
         bthnk_raw, stub_rvas, bthnk_pdata_entries = _emit_bthnk_bytes(
-            bthnk_rva, unique_stubs, bthnk_mode=bthnk_mode, bmeta_rva=bmeta_rva
+            bthnk_rva, unique_stubs, bthnk_mode=bthnk_mode, bmeta_rva=bmeta_rva, regcall=regcall_internal
         )
         for (foff, ent_rva, _tgt, _prax), sidx in zip(ltcg_patches, patch_stub_map):
             srva = stub_rvas[sidx]
@@ -8373,6 +11682,7 @@ def main() -> int:
     parser.add_argument("--flex-opt", default=None, help="Clang -O level for Blood IR shards (default: 1, or z with --size-opt)")
     parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z --strip-fn-names)")
     parser.add_argument("--outline-super-shards", type=int, default=0, help="Merge Blood IR into N balanced super-shards with opt mergefunc + x86 machine outliner (keeps Win64 uwtable)")
+    parser.add_argument("--regcall-internal", action="store_true", help="Experimental (default off; v44_regcall saved -280 KB raw but regressed +40 KB post-outliner and hit 0xA): convert internal/direct-enter x86_64_sysvcc Blood defs and .bthnk direct_enter dispatchers to x86_regcallcc")
     parser.add_argument("--noname-exports", action="store_true", help="Emit NONAME ordinal-only exports in payload.dll with <dll>.exports.json sidecar")
     parser.add_argument("--strip-fn-names", action="store_true", help="Fold @.fn_* reflection strings to a shared 1-byte NUL constant")
     parser.add_argument("--no-inline-ops", action="store_true", help="Disable LLVM IR inlining of flex_native_*/hal_flex_* CR3/atomic ops")
@@ -8529,6 +11839,7 @@ def main() -> int:
             seh_cspec_rva=seh_cspec_rva,
             rip_rel_delta_rva=rip_rel_delta_rva,
             nt_size_of_image=nt_size_of_image,
+            regcall_internal=args.regcall_internal,
         )
 
     ltcg_rax = set(parse_rva_set(args.ltcg_preserve_rax_rvas) or set())
@@ -8547,6 +11858,7 @@ def main() -> int:
         bthnk_mode=args.bthnk_mode,
         icf_thunks=not args.no_icf_thunks,
         pack_bthnk=not args.no_pack_bthnk,
+        regcall_internal=args.regcall_internal,
     )
     if not args.skip_validate:
         validate_dropin_pe(args.out.resolve(), info, base_ntoskrnl=base_ntos)

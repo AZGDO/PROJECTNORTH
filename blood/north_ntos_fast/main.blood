@@ -384,6 +384,17 @@ pub fn main() {
     let _ = nb_fast_fsrtl_oplock_is_fast_io_possible(0u64)
     nb_fast_io_remove_link_share_access_ex(0u64, 0u64, 0u64, 0u8)
     nb_fast_rtl_interlocked_set_bit_run_ex(0u64, 0u64, 0u64)
+    let _ = nb_fast_ke_get_current_processor_number_ex(0u64)
+    let _ = nb_fast_ke_are_apcs_disabled()
+    nb_fast_ke_initialize_timer_ex(0u64, 0u32)
+    nb_fast_ke_initialize_timer(0u64)
+    nb_fast_ke_initialize_mutex(0u64, 0u32)
+    let _ = nb_fast_io_get_requestor_process_id(0u64)
+    let _ = nb_fast_ex_acquire_rundown_ca(0u64)
+    let _ = nb_fast_ex_acquire_rundown_ca_ex(0u64, 1u32)
+    let _ = nb_fast_exp_interlocked_pop_entry_slist(0u64)
+    let _ = nb_fast_exp_interlocked_push_entry_slist(0u64, 0u64)
+    let _ = nb_fast_exp_interlocked_flush_slist(0u64)
     }
     }
 }

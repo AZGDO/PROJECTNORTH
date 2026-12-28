@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-17 hot WDK leaf exports (zero global RVAs):
+//   - ExAcquireRundownProtectionCacheAware      (0x2f6170, ntddk.h)
+//   - ExAcquireRundownProtectionCacheAwareEx    (0x4181a0, ntddk.h)
+//   - ExpInterlockedPopEntrySList               (0x6b7290, wdm.h)
+//   - ExpInterlockedPushEntrySList              (0x6b72d0, wdm.h)
+//   - ExpInterlockedFlushSList                  (0x6b7310, wdm.h)
+// (Official Microsoft WDK wdm.h / ntddk.h contracts; target-build opaque
+//  offsets apply to Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const KPCR_CURRENT_PROC_NUM_U32_OFFSET: u64 = 0x1A4u64
+pub const RUNDOWN_CA_RUNREFS_OFFSET: u64 = 0x00u64
+pub const RUNDOWN_CA_SIZE_OFFSET: u64 = 0x10u64
+pub const RUNDOWN_CA_NUMBER_OFFSET: u64 = 0x14u64
+
+pub const SLIST_PTR_MASK: u64 = 0xFFFF_FFFF_FFFF_FFF0u64
+pub const SLIST_DEPTH_MASK: u64 = 0x0000_0000_0000_FFFFu64
+pub const SLIST_SEQ_MASK: u64 = 0xFFFF_FFFF_FFFF_0000u64
+pub const SLIST_SEQ_INC: u64 = 0x0000_0000_0002_0000u64
+
+@overflow(wrap)
+pub fn slist_align_pop(align: u64) -> u64 {
+    (align & SLIST_SEQ_MASK) | ((align - 1u64) & SLIST_DEPTH_MASK)
+}
+
+@overflow(wrap)
+pub fn slist_align_push(align: u64) -> u64 {
+    ((align + SLIST_SEQ_INC) & SLIST_SEQ_MASK) | ((align + 1u64) & SLIST_DEPTH_MASK)
+}
+
+@overflow(wrap)
+pub fn slist_align_flush(align: u64) -> u64 {
+    align & SLIST_SEQ_MASK
+}
+
+@overflow(wrap)
+priv fn rundown_ca_slot(ref_ptr: u64) -> u64 needs { Hal } {
+    let proc = Hal.gs_load_u32(KPCR_CURRENT_PROC_NUM_U32_OFFSET)
+    let count = Hal.raw_load_u32(ref_ptr + RUNDOWN_CA_NUMBER_OFFSET)
+    let stride = Hal.raw_load_u32(ref_ptr + RUNDOWN_CA_SIZE_OFFSET)
+    let base = Hal.raw_load_u64(ref_ptr + RUNDOWN_CA_RUNREFS_OFFSET)
+    let idx = proc % count
+    base + (idx * stride).to_u64()
+}
+
+@export("nb_fast_ExAcquireRundownProtectionCacheAware")
+@overflow(wrap)
+pub fn nb_fast_ex_acquire_rundown_ca(ref_ptr: u64) -> u8 needs { Hal } {
+    let slot = rundown_ca_slot(ref_ptr)
+    let old = Hal.raw_load_u64(slot) & 0xFFFF_FFFF_FFFF_FFFEu64
+    let prev = Hal.atomic_cmpxchg_u64(slot, old, old + 2u64)
+    if prev == old { 1u8 } else { nb_fast_ex_acquire_rundown(slot) }
+}
+
+@export("nb_fast_ExAcquireRundownProtectionCacheAwareEx")
+@overflow(wrap)
+pub fn nb_fast_ex_acquire_rundown_ca_ex(ref_ptr: u64, count: u32) -> u8 needs { Hal } {
+    let slot = rundown_ca_slot(ref_ptr)
+    let delta = (count + count).to_u64()
+    while true {
+        let old = Hal.raw_load_u64(slot)
+        if (old & 1u64) != 0u64 { return 0u8 }
+        let prev = Hal.atomic_cmpxchg_u64(slot, old, old + delta)
+        if prev == old { return 1u8 }
+    }
+    0u8
+}
+
+@export("nb_fast_ExpInterlockedPopEntrySList")
+@overflow(wrap)
+pub fn nb_fast_exp_interlocked_pop_entry_slist(head: u64) -> u64 needs { Hal } {
+    while true {
+        let a = Hal.raw_load_u64(head)
+        let d = Hal.raw_load_u64(head + 8u64)
+        let entry = d & SLIST_PTR_MASK
+        if entry == 0u64 {
+            Hal.atomic_mfence()
+            return 0u64
+        }
+        let next = Hal.raw_load_u64(entry)
+        let new_a = slist_align_pop(a)
+        if Hal.atomic_cmpxchg16b(head, a, d, new_a, next) != 0u8 {
+            return entry
+        }
+    }
+    0u64
+}
+
+@export("nb_fast_ExpInterlockedPushEntrySList")
+@overflow(wrap)
+pub fn nb_fast_exp_interlocked_push_entry_slist(head: u64, entry: u64) -> u64 needs { Hal } {
+    while true {
+        let a = Hal.raw_load_u64(head)
+        let d = Hal.raw_load_u64(head + 8u64)
+        let prev = d & SLIST_PTR_MASK
+        Hal.raw_store_u64(entry, prev)
+        let new_a = slist_align_push(a)
+        if Hal.atomic_cmpxchg16b(head, a, d, new_a, entry) != 0u8 {
+            return prev
+        }
+    }
+    0u64
+}
+
+@export("nb_fast_ExpInterlockedFlushSList")
+@overflow(wrap)
+pub fn nb_fast_exp_interlocked_flush_slist(head: u64) -> u64 needs { Hal } {
+    while true {
+        let a = Hal.raw_load_u64(head)
+        let d = Hal.raw_load_u64(head + 8u64)
+        let new_a = slist_align_flush(a)
+        if Hal.atomic_cmpxchg16b(head, a, d, new_a, 0u64) != 0u8 {
+            return d & SLIST_PTR_MASK
+        }
+    }
+    0u64
+}

@@ -1,0 +1,94 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-16 hot WDK leaf exports (zero global RVAs):
+//   - KeGetCurrentProcessorNumberEx (0x40e5e0, ntddk.h)
+//   - KeAreApcsDisabled             (0x4628f0, wdm.h)
+//   - KeInitializeTimer             (0x45b9d0, wdm.h)
+//   - KeInitializeTimerEx           (0x456020, wdm.h)
+//   - KeInitializeMutex             (0x483290, wdm.h)
+//   - IoGetRequestorProcessId       (0x415260, ntifs.h)
+// (Official Microsoft WDK wdm.h / ntddk.h / ntifs.h contracts; target-build
+//  opaque offsets apply to Win11 26H2 10.0.26100.9457.)
+
+namespace north_ntos_fast
+
+pub const KPCR_PRCB_OFFSET: u64 = 0x20u64
+pub const KPRCB_NUMBER_U32_OFFSET: u64 = 0x24u64
+pub const KPRCB_GROUP_U8_OFFSET: u64 = 0xD0u64
+pub const KPRCB_GROUP_IDX_U8_OFFSET: u64 = 0xD1u64
+
+pub const KTIMER_TYPE_BASE: u8 = 8u8
+pub const KTIMER_LIST_OFFSET: u64 = 0x08u64
+pub const KTIMER_DUE_TIME_OFFSET: u64 = 0x18u64
+pub const KTIMER_PERIOD_OFFSET: u64 = 0x3Cu64
+pub const KTIMER_PROCESSOR_OFFSET: u64 = 0x38u64
+
+pub const KMUTEX_TYPE_MUTANT: u8 = 2u8
+pub const KMUTEX_SIGNAL_OFFSET: u64 = 0x04u64
+pub const KMUTEX_LIST_OFFSET: u64 = 0x08u64
+pub const KMUTEX_APC_DISABLE_OFFSET: u64 = 0x31u64
+
+pub const EPROCESS_UNIQUE_PROCESS_ID_OFFSET: u64 = 0x1D0u64
+
+@export("nb_fast_KeGetCurrentProcessorNumberEx")
+@overflow(wrap)
+pub fn nb_fast_ke_get_current_processor_number_ex(proc_number: u64) -> u32 needs { Hal } {
+    let prcb = Hal.gs_load_u64(KPCR_PRCB_OFFSET)
+    if proc_number != 0u64 {
+        let grp = Hal.raw_load_u8(prcb + KPRCB_GROUP_U8_OFFSET)
+        Hal.raw_store_u16(proc_number, grp.to_u16())
+        Hal.raw_store_u8(proc_number + 2u64, Hal.raw_load_u8(prcb + KPRCB_GROUP_IDX_U8_OFFSET))
+        Hal.raw_store_u8(proc_number + 3u64, 0u8)
+    }
+    Hal.raw_load_u32(prcb + KPRCB_NUMBER_U32_OFFSET)
+}
+
+@export("nb_fast_KeAreApcsDisabled")
+@overflow(wrap)
+pub fn nb_fast_ke_are_apcs_disabled() -> u8 needs { Hal } {
+    let thr = Hal.gs_load_u64(KPCR_CURRENT_THREAD_OFFSET)
+    if Hal.raw_load_u32(thr + KTHREAD_KERNEL_APC_DISABLE_OFFSET) != 0u32 { 1u8 } else { 0u8 }
+}
+
+@export("nb_fast_KeInitializeTimerEx")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_timer_ex(timer: u64, timer_type: u32) needs { Hal } {
+    let head = timer + KTIMER_LIST_OFFSET
+    Hal.raw_store_u64(timer, 0u64)
+    Hal.raw_store_u8(timer, (timer_type.to_u8()) + KTIMER_TYPE_BASE)
+    Hal.raw_store_u64(head + 8u64, head)
+    Hal.raw_store_u64(head, head)
+    Hal.raw_store_u64(timer + KTIMER_DUE_TIME_OFFSET, 0u64)
+    Hal.raw_store_u32(timer + KTIMER_PERIOD_OFFSET, 0u32)
+    Hal.raw_store_u16(timer + KTIMER_PROCESSOR_OFFSET, 0u16)
+}
+
+@export("nb_fast_KeInitializeTimer")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_timer(timer: u64) needs { Hal } {
+    nb_fast_ke_initialize_timer_ex(timer, 0u32)
+}
+
+@export("nb_fast_KeInitializeMutex")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_mutex(mutex: u64, _level: u32) needs { Hal } {
+    Hal.raw_store_u64(mutex, 0u64)
+    Hal.raw_store_u64(mutex + 8u64, 0u64)
+    Hal.raw_store_u64(mutex + 16u64, 0u64)
+    Hal.raw_store_u64(mutex + 24u64, 0u64)
+    Hal.raw_store_u64(mutex + 32u64, 0u64)
+    Hal.raw_store_u64(mutex + 40u64, 0u64)
+    Hal.raw_store_u64(mutex + 48u64, 0u64)
+    let head = mutex + KMUTEX_LIST_OFFSET
+    Hal.raw_store_u8(mutex, KMUTEX_TYPE_MUTANT)
+    Hal.raw_store_u32(mutex + KMUTEX_SIGNAL_OFFSET, 1u32)
+    Hal.raw_store_u64(head + 8u64, head)
+    Hal.raw_store_u64(head, head)
+    Hal.raw_store_u8(mutex + KMUTEX_APC_DISABLE_OFFSET, 1u8)
+}
+
+@export("nb_fast_IoGetRequestorProcessId")
+@overflow(wrap)
+pub fn nb_fast_io_get_requestor_process_id(irp: u64) -> u32 needs { Hal } {
+    let proc = nb_fast_io_get_requestor_process(irp)
+    if proc == 0u64 { 0u32 } else { Hal.raw_load_u32(proc + EPROCESS_UNIQUE_PROCESS_ID_OFFSET) }
+}
