@@ -769,3 +769,52 @@ test "batch54 sha256 fips180-4 vectors and va_upgrade_align_b54" {
     let (a3, u3) = va_upgrade_align_b54(0x2040_0000u32, 0x4000_0000u64, 0x20_0000u64, 0x4u32)
     assert a3 == 0x20_0000u64 && !u3
 }
+
+test "batch56 mul_u64_wide and sha512/sha1/md5 official vectors" {
+    // 1. Wide multiply max * max = (2^64-1)^2 = (2^64-2, 1)
+    let (h0, l0) = mul_u64_wide_b56(0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert h0 == 0xFFFF_FFFF_FFFF_FFFEu64 && l0 == 1u64
+    let (h1, l1) = mul_u64_wide_b56(0x1_0000_0000u64, 0x1_0000_0000u64)
+    assert h1 == 1u64 && l1 == 0u64
+    let (h2, l2) = mul_u64_wide_b56(0x1234_5678_9ABC_DEF0u64, 0xFEDC_BA98_7654_3210u64)
+    assert h2 == 0x121F_A00A_D77D_7422u64 && l2 == 0x236D_88FE_5618_CF00u64
+
+    // 2. SHA-512("abc") FIPS 180-4
+    let iv512: [u64; 8] = [
+        0x6a09e667f3bcc908u64, 0xbb67ae8584caa73bu64, 0x3c6ef372fe94f82bu64, 0xa54ff53a5f1d36f1u64,
+        0x510e527fade682d1u64, 0x9b05688c2b3e6c1fu64, 0x1f83d9abfb41bd6bu64, 0x5be0cd19137e2179u64,
+    ]
+    let w512: [u64; 16] = [
+        0x6162638000000000u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+        0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0x0000000000000018u64,
+    ]
+    let d512 = sha512_compress_block_b56(iv512, w512)
+    assert d512[0] == 0xddaf35a193617abau64
+    assert d512[1] == 0xcc417349ae204131u64
+    assert d512[7] == 0x2a9ac94fa54ca49fu64
+
+    // 3. SHA-1("abc") FIPS 180-4: a9993e36 4706816a ba3e2571 7850c26c 9cd0d89d
+    let iv1: [u32; 5] = [0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32, 0xc3d2e1f0u32]
+    let w1: [u32; 16] = [
+        0x61626380u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0x00000018u32,
+    ]
+    let d1 = sha1_compress_block_b56(iv1, w1)
+    assert d1[0] == 0xa9993e36u32
+    assert d1[1] == 0x4706816au32
+    assert d1[2] == 0xba3e2571u32
+    assert d1[3] == 0x7850c26cu32
+    assert d1[4] == 0x9cd0d89du32
+
+    // 4. MD5("abc") RFC 1321: 90015098 3cd24fb0 d6963f7d 28e17f72 (LE words)
+    let ivm: [u32; 4] = [0x67452301u32, 0xefcdab89u32, 0x98badcfeu32, 0x10325476u32]
+    let wm: [u32; 16] = [
+        0x80636261u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0x00000018u32, 0u32,
+    ]
+    let dm = md5_compress_block_b56(ivm, wm)
+    assert dm[0] == 0x98500190u32
+    assert dm[1] == 0xb04fd23cu32
+    assert dm[2] == 0x7d3f96d6u32
+    assert dm[3] == 0x727fe128u32
+}

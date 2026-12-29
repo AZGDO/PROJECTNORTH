@@ -1,0 +1,487 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-56 (per analysis/specs/NT-SYMCRYPT-CLUSTER-0001.md):
+//   Groups G1-G4: 11 zero-SEH, zero-DVRT, zero-reloc, zero-RW-global SymCrypt crypto & bignum kernels
+//   (34,455 B native .pdata / ~37 KB payload.dll bloat -> 5 tiny scalar helpers, ~2 KB compiled):
+//     G1: sub_14051cb60 (0x51cb60 — 4,642 B nat, SHA-256 scalar append-blocks -> reuses batch54)
+//     G2: sub_14051e018 (0x51e018 — 2,388 B nat, SHA-256 4-way SSSE3 multi-buffer -> reuses batch54)
+//     G3: sub_14052dcc0 (0x52dcc0 — 1,583 B nat, FdefRawMul var, argc=5 GT4)
+//         sub_140536100 (0x536100 —   539 B nat, FdefRawMul var non-ADX, argc=5 GT4)
+//         sub_140530790 (0x530790 — 5,775 B nat, FdefRawMul fixed 16x16)
+//         sub_14052e300 (0x52e300 — 2,729 B nat, FdefRawSquare var)
+//         sub_140536330 (0x536330 —   952 B nat, FdefRawSquare var non-ADX)
+//         sub_140531e30 (0x531e30 — 3,729 B nat, FdefRawSquare fixed 16^2)
+//     G4: sub_1405270f4 (0x5270f4 — 5,319 B nat, SHA-512 FIPS 180-4)
+//         sub_140528770 (0x528770 — 4,553 B nat, SHA-1 FIPS 180-4)
+//         sub_140529a90 (0x529a90 — 2,246 B nat, MD5 RFC 1321)
+
+namespace north_ntos_fast
+
+// ============================================================================
+// Group G1: sub_14051cb60 (SHA-256 scalar append-blocks)
+// ============================================================================
+
+@export("nb_fast_sub_14051cb60")
+@overflow(wrap)
+pub fn nb_fast_sub_14051cb60(state_ptr: u64, data_ptr: u64, len: u64, out_rem_ptr: u64) -> u64 needs { Hal } {
+    nb_fast_sub_14051c79c(state_ptr, data_ptr, len, out_rem_ptr)
+    0u64
+}
+
+// ============================================================================
+// Group G2: sub_14051e018 (4-way SHA-256 multi-buffer, aliasing-safe)
+// ============================================================================
+
+@export("nb_fast_sub_14051e018")
+@overflow(wrap)
+pub fn nb_fast_sub_14051e018(state_ptrs: u64, data_ptrs: u64, len: u64, scratch: u64) needs { Hal } {
+    let _ = scratch
+    let nblocks = len >> 6u64
+    if nblocks == 0u64 {
+        return
+    }
+    let advance = nblocks * 64u64
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let sp_i = Hal.raw_load_u64(state_ptrs + i * 8u64)
+        let dp_i = Hal.raw_load_u64(data_ptrs + i * 8u64)
+        let shadowed = false
+        let j = i + 1u64
+        while j < 4u64 {
+            if Hal.raw_load_u64(state_ptrs + j * 8u64) == sp_i {
+                shadowed = true
+                break
+            }
+            j = j + 1u64
+        }
+        if !shadowed {
+            sha256_compress_blocks_b54(sp_i, dp_i, nblocks)
+        }
+        Hal.raw_store_u64(data_ptrs + i * 8u64, dp_i + advance)
+        i = i + 1u64
+    }
+}
+
+// ============================================================================
+// Group G3: SymCrypt Fdef raw little-endian u64 multiplication / squaring
+// ============================================================================
+
+@overflow(wrap)
+pub fn mul_u64_wide_b56(a: u64, b: u64) -> (u64, u64) {
+    let a0 = a & 0xFFFF_FFFFu64
+    let a1 = a >> 32u64
+    let b0 = b & 0xFFFF_FFFFu64
+    let b1 = b >> 32u64
+    let p00 = a0 * b0
+    let p01 = a0 * b1
+    let p10 = a1 * b0
+    let p11 = a1 * b1
+    let mid = (p00 >> 32u64) + (p01 & 0xFFFF_FFFFu64) + (p10 & 0xFFFF_FFFFu64)
+    let lo = (p00 & 0xFFFF_FFFFu64) | (mid << 32u64)
+    let hi = p11 + (p01 >> 32u64) + (p10 >> 32u64) + (mid >> 32u64)
+    (hi, lo)
+}
+
+@overflow(wrap)
+fn fdef_raw_mul_u64_b56(src1: u64, n1_q: u64, src2: u64, n2_q: u64, dst: u64) needs { Hal } {
+    let total_q = n1_q + n2_q
+    let z: u64 = 0u64
+    while z < total_q {
+        Hal.raw_store_u64(dst + z * 8u64, 0u64)
+        z = z + 1u64
+    }
+    let i: u64 = 0u64
+    while i < n1_q {
+        let a = Hal.raw_load_u64(src1 + i * 8u64)
+        let carry: u64 = 0u64
+        let j: u64 = 0u64
+        while j < n2_q {
+            let b = Hal.raw_load_u64(src2 + j * 8u64)
+            let (hi, lo) = mul_u64_wide_b56(a, b)
+            let addr = dst + (i + j) * 8u64
+            let cur = Hal.raw_load_u64(addr)
+            let s0 = cur + lo
+            let c0: u64 = if s0 < cur { 1u64 } else { 0u64 }
+            let s1 = s0 + carry
+            let c1: u64 = if s1 < s0 { 1u64 } else { 0u64 }
+            Hal.raw_store_u64(addr, s1)
+            carry = hi + c0 + c1
+            j = j + 1u64
+        }
+        Hal.raw_store_u64(dst + (i + n2_q) * 8u64, carry)
+        i = i + 1u64
+    }
+}
+
+@export("nb_fast_sub_14052dcc0")
+@overflow(wrap)
+pub fn nb_fast_sub_14052dcc0(src1: u64, n_digits1: u32, src2: u64, n_digits2: u32, dst: u64) needs { Hal } {
+    fdef_raw_mul_u64_b56(src1, n_digits1.to_u64() * 8u64, src2, n_digits2.to_u64() * 8u64, dst)
+}
+
+@export("nb_fast_sub_140536100")
+@overflow(wrap)
+pub fn nb_fast_sub_140536100(src1: u64, n_digits1: u32, src2: u64, n_digits2: u32, dst: u64) needs { Hal } {
+    fdef_raw_mul_u64_b56(src1, n_digits1.to_u64() * 8u64, src2, n_digits2.to_u64() * 8u64, dst)
+}
+
+@export("nb_fast_sub_140530790")
+@overflow(wrap)
+pub fn nb_fast_sub_140530790(src1: u64, src2: u64, n_digits_ignored: u32, dst: u64) needs { Hal } {
+    let _ = n_digits_ignored
+    fdef_raw_mul_u64_b56(src1, 16u64, src2, 16u64, dst)
+}
+
+@export("nb_fast_sub_14052e300")
+@overflow(wrap)
+pub fn nb_fast_sub_14052e300(src: u64, n_digits: u32, dst: u64) needs { Hal } {
+    let nq = n_digits.to_u64() * 8u64
+    fdef_raw_mul_u64_b56(src, nq, src, nq, dst)
+}
+
+@export("nb_fast_sub_140536330")
+@overflow(wrap)
+pub fn nb_fast_sub_140536330(src: u64, n_digits: u32, dst: u64) needs { Hal } {
+    let nq = n_digits.to_u64() * 8u64
+    fdef_raw_mul_u64_b56(src, nq, src, nq, dst)
+}
+
+@export("nb_fast_sub_140531e30")
+@overflow(wrap)
+pub fn nb_fast_sub_140531e30(src: u64, n_digits_ignored: u32, dst: u64) needs { Hal } {
+    let _ = n_digits_ignored
+    fdef_raw_mul_u64_b56(src, 16u64, src, 16u64, dst)
+}
+
+// ============================================================================
+// Group G4a: SHA-512 (FIPS 180-4) — sub_1405270f4
+// ============================================================================
+
+const SHA512_K_B56: [u64; 80] = [
+    0x428a2f98d728ae22u64, 0x7137449123ef65cdu64, 0xb5c0fbcfec4d3b2fu64, 0xe9b5dba58189dbbcu64,
+    0x3956c25bf348b538u64, 0x59f111f1b605d019u64, 0x923f82a4af194f9bu64, 0xab1c5ed5da6d8118u64,
+    0xd807aa98a3030242u64, 0x12835b0145706fbeu64, 0x243185be4ee4b28cu64, 0x550c7dc3d5ffb4e2u64,
+    0x72be5d74f27b896fu64, 0x80deb1fe3b1696b1u64, 0x9bdc06a725c71235u64, 0xc19bf174cf692694u64,
+    0xe49b69c19ef14ad2u64, 0xefbe4786384f25e3u64, 0x0fc19dc68b8cd5b5u64, 0x240ca1cc77ac9c65u64,
+    0x2de92c6f592b0275u64, 0x4a7484aa6ea6e483u64, 0x5cb0a9dcbd41fbd4u64, 0x76f988da831153b5u64,
+    0x983e5152ee66dfabu64, 0xa831c66d2db43210u64, 0xb00327c898fb213fu64, 0xbf597fc7beef0ee4u64,
+    0xc6e00bf33da88fc2u64, 0xd5a79147930aa725u64, 0x06ca6351e003826fu64, 0x142929670a0e6e70u64,
+    0x27b70a8546d22ffcu64, 0x2e1b21385c26c926u64, 0x4d2c6dfc5ac42aedu64, 0x53380d139d95b3dfu64,
+    0x650a73548baf63deu64, 0x766a0abb3c77b2a8u64, 0x81c2c92e47edaee6u64, 0x92722c851482353bu64,
+    0xa2bfe8a14cf10364u64, 0xa81a664bbc423001u64, 0xc24b8b70d0f89791u64, 0xc76c51a30654be30u64,
+    0xd192e819d6ef5218u64, 0xd69906245565a910u64, 0xf40e35855771202au64, 0x106aa07032bbd1b8u64,
+    0x19a4c116b8d2d0c8u64, 0x1e376c085141ab53u64, 0x2748774cdf8eeb99u64, 0x34b0bcb5e19b48a8u64,
+    0x391c0cb3c5c95a63u64, 0x4ed8aa4ae3418acbu64, 0x5b9cca4f7763e373u64, 0x682e6ff3d6b2b8a3u64,
+    0x748f82ee5defb2fcu64, 0x78a5636f43172f60u64, 0x84c87814a1f0ab72u64, 0x8cc702081a6439ecu64,
+    0x90befffa23631e28u64, 0xa4506cebde82bde9u64, 0xbef9a3f7b2c67915u64, 0xc67178f2e372532bu64,
+    0xca273eceea26619cu64, 0xd186b8c721c0c207u64, 0xeada7dd6cde0eb1eu64, 0xf57d4f7fee6ed178u64,
+    0x06f067aa72176fbau64, 0x0a637dc5a2c898a6u64, 0x113f9804bef90daeu64, 0x1b710b35131c471bu64,
+    0x28db77f523047d84u64, 0x32caab7b40c72493u64, 0x3c9ebe0a15c9bebcu64, 0x431d67c49c100d4cu64,
+    0x4cc5d4becb3e42b6u64, 0x597f299cfc657e2au64, 0x5fcb6fab3ad6faecu64, 0x6c44198c4a475817u64,
+]
+
+@overflow(wrap)
+fn rotr64_b56(x: u64, n: u64) -> u64 {
+    (x >> n) | (x << (64u64 - n))
+}
+
+@overflow(wrap)
+fn rotl32_b56(x: u32, n: u32) -> u32 {
+    (x << n) | (x >> (32u32 - n))
+}
+
+@overflow(wrap)
+pub fn sha512_compress_block_b56(h_in: [u64; 8], w_in: [u64; 16]) -> [u64; 8] {
+    let w: [u64; 16] = w_in
+    let a = h_in[0]
+    let b = h_in[1]
+    let c = h_in[2]
+    let d = h_in[3]
+    let e = h_in[4]
+    let f = h_in[5]
+    let g = h_in[6]
+    let h = h_in[7]
+    let i: u64 = 0u64
+    while i < 80u64 {
+        let wi: u64 = 0u64
+        if i < 16u64 {
+            wi = w[i]
+        } else {
+            let slot = i & 15u64
+            let w_m15 = w[(i + 1u64) & 15u64]
+            let w_m2 = w[(i + 14u64) & 15u64]
+            let w_m7 = w[(i + 9u64) & 15u64]
+            let s0 = rotr64_b56(w_m15, 1u64) ^ rotr64_b56(w_m15, 8u64) ^ (w_m15 >> 7u64)
+            let s1 = rotr64_b56(w_m2, 19u64) ^ rotr64_b56(w_m2, 61u64) ^ (w_m2 >> 6u64)
+            wi = w[slot] + s0 + w_m7 + s1
+            w[slot] = wi
+        }
+        let s1e = rotr64_b56(e, 14u64) ^ rotr64_b56(e, 18u64) ^ rotr64_b56(e, 41u64)
+        let ch = (e & f) ^ ((e ^ 0xFFFF_FFFF_FFFF_FFFFu64) & g)
+        let t1 = h + s1e + ch + SHA512_K_B56[i] + wi
+        let s0a = rotr64_b56(a, 28u64) ^ rotr64_b56(a, 34u64) ^ rotr64_b56(a, 39u64)
+        let maj = (a & b) ^ (a & c) ^ (b & c)
+        let t2 = s0a + maj
+        h = g
+        g = f
+        f = e
+        e = d + t1
+        d = c
+        c = b
+        b = a
+        a = t1 + t2
+        i = i + 1u64
+    }
+    [
+        h_in[0] + a,
+        h_in[1] + b,
+        h_in[2] + c,
+        h_in[3] + d,
+        h_in[4] + e,
+        h_in[5] + f,
+        h_in[6] + g,
+        h_in[7] + h,
+    ]
+}
+
+@export("nb_fast_sub_1405270f4")
+@overflow(wrap)
+pub fn nb_fast_sub_1405270f4(state_ptr: u64, data_ptr: u64, len: u64, out_rem_ptr: u64) -> u64 needs { Hal } {
+    let nblocks = len >> 7u64
+    let rem = len & 0x7Fu64
+    if nblocks > 0u64 {
+        let st: [u64; 8] = [
+            Hal.raw_load_u64(state_ptr),
+            Hal.raw_load_u64(state_ptr + 8u64),
+            Hal.raw_load_u64(state_ptr + 16u64),
+            Hal.raw_load_u64(state_ptr + 24u64),
+            Hal.raw_load_u64(state_ptr + 32u64),
+            Hal.raw_load_u64(state_ptr + 40u64),
+            Hal.raw_load_u64(state_ptr + 48u64),
+            Hal.raw_load_u64(state_ptr + 56u64),
+        ]
+        let cur = data_ptr
+        let b: u64 = 0u64
+        while b < nblocks {
+            let w: [u64; 16] = [0u64; 16]
+            let k: u64 = 0u64
+            while k < 16u64 {
+                let p = cur + k * 8u64
+                let v: u64 = 0u64
+                let bi: u64 = 0u64
+                while bi < 8u64 {
+                    v = (v << 8u64) | Hal.raw_load_u8(p + bi).to_u64()
+                    bi = bi + 1u64
+                }
+                w[k] = v
+                k = k + 1u64
+            }
+            st = sha512_compress_block_b56(st, w)
+            cur = cur + 128u64
+            b = b + 1u64
+        }
+        let s: u64 = 0u64
+        while s < 8u64 {
+            Hal.raw_store_u64(state_ptr + s * 8u64, st[s])
+            s = s + 1u64
+        }
+    }
+    Hal.raw_store_u64(out_rem_ptr, rem)
+    0u64
+}
+
+// ============================================================================
+// Group G4b: SHA-1 (FIPS 180-4) — sub_140528770
+// ============================================================================
+
+@overflow(wrap)
+pub fn sha1_compress_block_b56(h_in: [u32; 5], w_in: [u32; 16]) -> [u32; 5] {
+    let w: [u32; 16] = w_in
+    let a = h_in[0]
+    let b = h_in[1]
+    let c = h_in[2]
+    let d = h_in[3]
+    let e = h_in[4]
+    let i: u64 = 0u64
+    while i < 80u64 {
+        let wi: u32 = 0u32
+        if i < 16u64 {
+            wi = w[i]
+        } else {
+            let slot = i & 15u64
+            let x = w[(i + 13u64) & 15u64] ^ w[(i + 8u64) & 15u64] ^ w[(i + 2u64) & 15u64] ^ w[slot]
+            wi = rotl32_b56(x, 1u32)
+            w[slot] = wi
+        }
+        let f: u32 = 0u32
+        let k: u32 = 0u32
+        if i < 20u64 {
+            f = (b & c) | ((b ^ 0xFFFF_FFFFu32) & d)
+            k = 0x5A82_7999u32
+        } else if i < 40u64 {
+            f = b ^ c ^ d
+            k = 0x6ED9_EBA1u32
+        } else if i < 60u64 {
+            f = (b & c) | (b & d) | (c & d)
+            k = 0x8F1B_BCDCu32
+        } else {
+            f = b ^ c ^ d
+            k = 0xCA62_C1D6u32
+        }
+        let temp = rotl32_b56(a, 5u32) + f + e + k + wi
+        e = d
+        d = c
+        c = rotl32_b56(b, 30u32)
+        b = a
+        a = temp
+        i = i + 1u64
+    }
+    [
+        h_in[0] + a,
+        h_in[1] + b,
+        h_in[2] + c,
+        h_in[3] + d,
+        h_in[4] + e,
+    ]
+}
+
+@export("nb_fast_sub_140528770")
+@overflow(wrap)
+pub fn nb_fast_sub_140528770(state_ptr: u64, data_ptr: u64, len: u64, out_rem_ptr: u64) -> u64 needs { Hal } {
+    let nblocks = len >> 6u64
+    let rem = len & 0x3Fu64
+    if nblocks > 0u64 {
+        let st: [u32; 5] = [
+            Hal.raw_load_u32(state_ptr),
+            Hal.raw_load_u32(state_ptr + 4u64),
+            Hal.raw_load_u32(state_ptr + 8u64),
+            Hal.raw_load_u32(state_ptr + 12u64),
+            Hal.raw_load_u32(state_ptr + 16u64),
+        ]
+        let cur = data_ptr
+        let b: u64 = 0u64
+        while b < nblocks {
+            let w: [u32; 16] = [0u32; 16]
+            let k: u64 = 0u64
+            while k < 16u64 {
+                let p = cur + k * 4u64
+                w[k] = (Hal.raw_load_u8(p).to_u32() << 24u32)
+                    | (Hal.raw_load_u8(p + 1u64).to_u32() << 16u32)
+                    | (Hal.raw_load_u8(p + 2u64).to_u32() << 8u32)
+                    | Hal.raw_load_u8(p + 3u64).to_u32()
+                k = k + 1u64
+            }
+            st = sha1_compress_block_b56(st, w)
+            cur = cur + 64u64
+            b = b + 1u64
+        }
+        let s: u64 = 0u64
+        while s < 5u64 {
+            Hal.raw_store_u32(state_ptr + s * 4u64, st[s])
+            s = s + 1u64
+        }
+    }
+    Hal.raw_store_u64(out_rem_ptr, rem)
+    0u64
+}
+
+// ============================================================================
+// Group G4c: MD5 (RFC 1321) — sub_140529a90
+// ============================================================================
+
+const MD5_T_B56: [u32; 64] = [
+    0xd76aa478u32, 0xe8c7b756u32, 0x242070dbu32, 0xc1bdceeeu32,
+    0xf57c0fafu32, 0x4787c62au32, 0xa8304613u32, 0xfd469501u32,
+    0x698098d8u32, 0x8b44f7afu32, 0xffff5bb1u32, 0x895cd7beu32,
+    0x6b901122u32, 0xfd987193u32, 0xa679438eu32, 0x49b40821u32,
+    0xf61e2562u32, 0xc040b340u32, 0x265e5a51u32, 0xe9b6c7aau32,
+    0xd62f105du32, 0x02441453u32, 0xd8a1e681u32, 0xe7d3fbc8u32,
+    0x21e1cde6u32, 0xc33707d6u32, 0xf4d50d87u32, 0x455a14edu32,
+    0xa9e3e905u32, 0xfcefa3f8u32, 0x676f02d9u32, 0x8d2a4c8au32,
+    0xfffa3942u32, 0x8771f681u32, 0x6d9d6122u32, 0xfde5380cu32,
+    0xa4beea44u32, 0x4bdecfa9u32, 0xf6bb4b60u32, 0xbebfbc70u32,
+    0x289b7ec6u32, 0xeaa127fau32, 0xd4ef3085u32, 0x04881d05u32,
+    0xd9d4d039u32, 0xe6db99e5u32, 0x1fa27cf8u32, 0xc4ac5665u32,
+    0xf4292244u32, 0x432aff97u32, 0xab9423a7u32, 0xfc93a039u32,
+    0x655b59c3u32, 0x8f0ccc92u32, 0xffeff47du32, 0x85845dd1u32,
+    0x6fa87e4fu32, 0xfe2ce6e0u32, 0xa3014314u32, 0x4e0811a1u32,
+    0xf7537e82u32, 0xbd3af235u32, 0x2ad7d2bbu32, 0xeb86d391u32,
+]
+
+const MD5_S_B56: [u32; 64] = [
+    7u32, 12u32, 17u32, 22u32, 7u32, 12u32, 17u32, 22u32,
+    7u32, 12u32, 17u32, 22u32, 7u32, 12u32, 17u32, 22u32,
+    5u32,  9u32, 14u32, 20u32, 5u32,  9u32, 14u32, 20u32,
+    5u32,  9u32, 14u32, 20u32, 5u32,  9u32, 14u32, 20u32,
+    4u32, 11u32, 16u32, 23u32, 4u32, 11u32, 16u32, 23u32,
+    4u32, 11u32, 16u32, 23u32, 4u32, 11u32, 16u32, 23u32,
+    6u32, 10u32, 15u32, 21u32, 6u32, 10u32, 15u32, 21u32,
+    6u32, 10u32, 15u32, 21u32, 6u32, 10u32, 15u32, 21u32,
+]
+
+@overflow(wrap)
+pub fn md5_compress_block_b56(h_in: [u32; 4], m_in: [u32; 16]) -> [u32; 4] {
+    let a = h_in[0]
+    let b = h_in[1]
+    let c = h_in[2]
+    let d = h_in[3]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        let f: u32 = 0u32
+        let g: u64 = 0u64
+        if i < 16u64 {
+            f = (b & c) | ((b ^ 0xFFFF_FFFFu32) & d)
+            g = i
+        } else if i < 32u64 {
+            f = (d & b) | ((d ^ 0xFFFF_FFFFu32) & c)
+            g = (5u64 * i + 1u64) & 15u64
+        } else if i < 48u64 {
+            f = b ^ c ^ d
+            g = (3u64 * i + 5u64) & 15u64
+        } else {
+            f = c ^ (b | (d ^ 0xFFFF_FFFFu32))
+            g = (7u64 * i) & 15u64
+        }
+        let next_b = b + rotl32_b56(a + f + MD5_T_B56[i] + m_in[g], MD5_S_B56[i])
+        a = d
+        d = c
+        c = b
+        b = next_b
+        i = i + 1u64
+    }
+    [h_in[0] + a, h_in[1] + b, h_in[2] + c, h_in[3] + d]
+}
+
+@export("nb_fast_sub_140529a90")
+@overflow(wrap)
+pub fn nb_fast_sub_140529a90(state_ptr: u64, data_ptr: u64, len: u64, out_rem_ptr: u64) -> u64 needs { Hal } {
+    let nblocks = len >> 6u64
+    let rem = len & 0x3Fu64
+    if nblocks > 0u64 {
+        let st: [u32; 4] = [
+            Hal.raw_load_u32(state_ptr),
+            Hal.raw_load_u32(state_ptr + 4u64),
+            Hal.raw_load_u32(state_ptr + 8u64),
+            Hal.raw_load_u32(state_ptr + 12u64),
+        ]
+        let cur = data_ptr
+        let b: u64 = 0u64
+        while b < nblocks {
+            let m: [u32; 16] = [0u32; 16]
+            let k: u64 = 0u64
+            while k < 16u64 {
+                m[k] = Hal.raw_load_u32(cur + k * 4u64)
+                k = k + 1u64
+            }
+            st = md5_compress_block_b56(st, m)
+            cur = cur + 64u64
+            b = b + 1u64
+        }
+        let s: u64 = 0u64
+        while s < 4u64 {
+            Hal.raw_store_u32(state_ptr + s * 4u64, st[s])
+            s = s + 1u64
+        }
+    }
+    Hal.raw_store_u64(out_rem_ptr, rem)
+    0u64
+}
