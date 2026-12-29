@@ -200,6 +200,10 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_140595a64",
     "nb_fast_sub_1404eee88",
     "nb_fast_sub_140662024",
+    "nb_fast_sub_140a31a58",
+    "nb_fast_sub_1403426b4",
+    "nb_fast_sub_1404498a8",
+    "nb_fast_sub_140a0b51c",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -9398,10 +9402,19 @@ _POST_LKF_TY_SZ = {
 
 
 _ZERO_STORE_RE = re.compile(
-    r"^(\s*)store\s+(i8|i16|i32|i64|ptr)\s+(0|null),\s*ptr\s+(%[A-Za-z0-9_.$]+)(?:,\s*align\s+\d+)?\s*$"
+    r"^(\s*)store\s+(i8|i16|i32|i64|ptr)\s+(0|null),\s*ptr\s+(%[A-Za-z0-9_.$-]+)(?:,\s*align\s+\d+)?(?:,\s*![A-Za-z0-9_.]+\s+!\d+)*\s*$"
 )
 _ZERO_STORE_GEP_RE = re.compile(
-    r"^\s*(%[A-Za-z0-9_.$]+)\s*=\s*getelementptr(?:\s+inbounds)?(?:\s+nuw)?(?:\s+nusw)?\s+i8,\s*ptr\s+(%[A-Za-z0-9_.$]+),\s*i(?:32|64)\s+(-?\d+)\s*$"
+    r"^\s*(%[A-Za-z0-9_.$-]+)\s*=\s*getelementptr(?:\s+inbounds)?(?:\s+nuw)?(?:\s+nusw)?\s+i8,\s*ptr\s+(%[A-Za-z0-9_.$-]+),\s*i(?:32|64)\s+(-?\d+)\s*$"
+)
+_ZERO_STORE_ADD_RE = re.compile(
+    r"^\s*(%[A-Za-z0-9_.$-]+)\s*=\s*add(?:\s+nuw|\s+nsw)*\s+i64\s+(%[A-Za-z0-9_.$-]+),\s*(-?\d+)\s*$"
+)
+_ZERO_STORE_I2P_RE = re.compile(
+    r"^\s*(%[A-Za-z0-9_.$-]+)\s*=\s*inttoptr\s+i64\s+(%[A-Za-z0-9_.$-]+)\s+to\s+ptr\s*$"
+)
+_ZERO_STORE_P2I_RE = re.compile(
+    r"^\s*(%[A-Za-z0-9_.$-]+)\s*=\s*ptrtoint\s+ptr\s+(%[A-Za-z0-9_.$-]+)\s+to\s+i64\s*$"
 )
 _ZERO_STORE_SZ = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "ptr": 8}
 
@@ -9451,9 +9464,9 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
             if b > cur_hi:
                 cur_hi = b
         total = cur_hi - cur_lo
-        if total < 16 or total > 128:
+        if total < 20 or total > 128:
             return
-        if len(sub) == 2 and total < 16:
+        if len(sub) < 3:
             return
         lo_ptr = ""
         for _, off, _, preg, _ in sub:
@@ -9462,36 +9475,47 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
                 break
         if not lo_ptr:
             return
-        # Conservative x86-64 byte size per zero store (movq/andq $0, disp(%rX) ~ 7 B; narrower ~ 5 B).
-        est_b = sum(7 if sz >= 4 else 5 for _, _, sz, _, _ in sub)
-        if len(sub) == 2 and est_b - 7 < 5:
-            return
+        # Conservative x86-64 byte size per zero store (andq/movq $0, disp(%rX) ~ 6-8 B; narrower ~ 5 B).
+        est_b = sum(6 if sz >= 4 else 5 for _, _, sz, _, _ in sub)
         # All store lines in this subrun are replaced at the position of the last store
-        # (keeping any skipped interleaved GEPs intact and earlier stores removed).
+        # (keeping any skipped interleaved GEPs/add/inttoptr intact and earlier stores removed).
         lidxs = tuple(x[0] for x in sub)
         all_sites.append((fn_idx, lidxs, lo_ptr, total, sub[0][4], len(sub), est_b))
 
     for fn_idx, (_, _, _, body) in enumerate(fn_spans):
         lines = body.splitlines()
         fn_lines_list.append(lines)
-        gep_map: dict[str, tuple[str, int]] = {}
+        p_map: dict[str, tuple[str, str, int]] = {}
+        i_map: dict[str, tuple[str, str, int]] = {}
         for ln in lines:
-            if "getelementptr" not in ln:
-                continue
-            gm = _ZERO_STORE_GEP_RE.match(ln)
-            if gm is not None:
-                gep_map[gm.group(1)] = (gm.group(2), int(gm.group(3)))
+            if "getelementptr" in ln:
+                gm = _ZERO_STORE_GEP_RE.match(ln)
+                if gm is not None:
+                    p_map[gm.group(1)] = ("p", gm.group(2), int(gm.group(3)))
+            elif "ptrtoint" in ln:
+                pm = _ZERO_STORE_P2I_RE.match(ln)
+                if pm is not None:
+                    i_map[pm.group(1)] = ("p", pm.group(2), 0)
+            elif " = add " in ln:
+                am = _ZERO_STORE_ADD_RE.match(ln)
+                if am is not None:
+                    i_map[am.group(1)] = ("i", am.group(2), int(am.group(3)))
+            elif "inttoptr" in ln:
+                im = _ZERO_STORE_I2P_RE.match(ln)
+                if im is not None:
+                    p_map[im.group(1)] = ("i", im.group(2), 0)
 
         def _resolve(reg: str) -> tuple[str, int]:
+            kind = "p"
             off = 0
             cur = reg
             for _ in range(16):
-                nxt = gep_map.get(cur)
+                nxt = p_map.get(cur) if kind == "p" else i_map.get(cur)
                 if nxt is None:
                     break
-                cur, d = nxt
+                kind, cur, d = nxt
                 off += d
-            return cur, off
+            return f"{kind}:{cur}", off
 
         cur_by_root: dict[str, list[tuple[int, int, int, str, str]]] = {}
 
@@ -9502,7 +9526,12 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
 
         for li, ln in enumerate(lines):
             if "store " not in ln:
-                if _ZERO_STORE_GEP_RE.match(ln) is not None:
+                if (
+                    _ZERO_STORE_GEP_RE.match(ln) is not None
+                    or _ZERO_STORE_ADD_RE.match(ln) is not None
+                    or _ZERO_STORE_I2P_RE.match(ln) is not None
+                    or _ZERO_STORE_P2I_RE.match(ln) is not None
+                ):
                     continue
                 if cur_by_root:
                     _flush_all()
