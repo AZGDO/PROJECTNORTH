@@ -11913,8 +11913,9 @@ def build_payload_dll(
         ir_raw_root.mkdir(parents=True, exist_ok=True)
         ir_pe_root.mkdir(parents=True, exist_ok=True)
         raw_cache = ir_raw_root / src_hash
+        seh_h = hashlib.sha256(inspect.getsource(_lower_seh_except1_ir).encode("utf-8")).hexdigest()[:12]
         pe_key = hashlib.sha256(
-            f"{NATIVE_IR_POSTPASS_VERSION}|{src_hash}|{TARGET_TRIPLE}|strip={int(strip_fn_names)}|inl={int(inline_ops)}|sp8={sp8_digest}|{mbr_digest}|{de_digest}|{lkf_digest}|xlw={len(xmm_livein_writers)}|dvrt={len(dvrt_imm_rvas)}".encode("utf-8")
+            f"{NATIVE_IR_POSTPASS_VERSION}|{src_hash}|{TARGET_TRIPLE}|strip={int(strip_fn_names)}|inl={int(inline_ops)}|sp8={sp8_digest}|{mbr_digest}|{de_digest}|{lkf_digest}|xlw={len(xmm_livein_writers)}|dvrt={len(dvrt_imm_rvas)}|seh={seh_h}".encode("utf-8")
         ).hexdigest()
         pe_cache = ir_pe_root / pe_key
         manifest_path = pe_cache / "manifest.json"
