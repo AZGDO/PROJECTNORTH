@@ -8305,3 +8305,124 @@ test "batch81 dir bounds (0x660c28), ACL pass1 (0x606f8c), bitmaps (0x670fb8/0x6
     let bmiss = b81_bsearch_unique_slice(ik, ir, rk, 5u16, 30u32, 11u32)
     assert bmiss.0 == 0u8 && bmiss.1 == 0xFFFFu16
 }
+
+// ===========================================================================
+// Batch-82 unit tests (NT-BATCH82-0001.md verified vectors)
+// ===========================================================================
+
+test "batch82 HalConvertDeviceIdtToIrql (0x706b30), H02 (0x44f7ec), H03 (0x462308), H04 (0x4269dc)" {
+    // 0x706b30 HalConvertDeviceIdtToIrql
+    assert nb_fast_hal_convert_device_idt_to_irql(0x00u32) == 3u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0x2Fu32) == 3u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0x30u32) == 3u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0x3Fu32) == 3u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0x40u32) == 4u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0x7Au32) == 7u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0xC0u32) == 12u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0xCFu32) == 12u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0xD0u32) == 12u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0xFFu32) == 12u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0x100u32) == 3u8
+    assert nb_fast_hal_convert_device_idt_to_irql(0x140u32) == 3u8
+
+    // H02 0x44f7ec 31-bit masked delta pair
+    let p1 = b82_masked_pair_pure(10u32, 0x8000_0005u32, 25u32, 0x8000_0009u32)
+    assert p1.0 == 25u32 && p1.1 == 4u32
+    let p2 = b82_masked_pair_pure(30u32, 0x8000_0005u32, 25u32, 0x0000_0003u32)
+    assert p2.0 == 30u32 && p2.1 == 0u32
+    let p3 = b82_masked_pair_pure(7u32, 0x0000_0005u32, 7u32, 0x8000_0005u32)
+    assert p3.0 == 7u32 && p3.1 == 0u32
+
+    // H03 0x462308 boundary-avoidance alignment
+    assert nb_fast_sub_140462308(0x10u64, 4u64, 0x100u64, 0u32) == 0x10u64
+    assert nb_fast_sub_140462308(0xFEu64, 4u64, 0x100u64, 0u32) == 0x100u64
+    assert nb_fast_sub_140462308(0xFEu64, 4u64, 0x100u64, 1u32) == 0xFCu64
+    assert nb_fast_sub_140462308(0x150u64, 0x100u64, 0x100u64, 0u32) == 0x200u64
+    assert nb_fast_sub_140462308(0x150u64, 0x100u64, 0x100u64, 1u32) == 0x100u64
+
+    // H04 0x4269dc overflow-safe muldiv64
+    assert b82_muldiv64_pure(0u64, 1_000_000u64, 10_000_000u64) == 0u64
+    assert b82_muldiv64_pure(5_000_000u64, 1_000_000u64, 0u64) == 5_000_000u64
+    assert b82_muldiv64_pure(12_345_678u64, 1_000_000u64, 1_000_000u64) == 12_345_678u64
+    assert b82_muldiv64_pure(12_345_678u64, 1_000_000u64, 10_000_000u64) == 1_234_567u64
+    assert b82_muldiv64_pure(100_000_000_000_000u64, 1_000_000u64, 3_579_545u64) == 27_936_511_484_001u64
+    assert b82_muldiv64_pure(0x8000_0000_0000_0000u64, 1_000_000u64, 10_000_000u64) == 922_337_203_685_477_580u64
+}
+
+test "batch82 GUID parser (0x9ecf98 / H01), emu ALU (0x472800), path counter (0x91c4b0)" {
+    // 0x9ecf98: "550e8400-e29b-41d4-a716-446655440000"
+    let gchars: [u16; 36] = [
+        0x35u16, 0x35u16, 0x30u16, 0x65u16, 0x38u16, 0x34u16, 0x30u16, 0x30u16, 0x2Du16,
+        0x65u16, 0x32u16, 0x39u16, 0x62u16, 0x2Du16,
+        0x34u16, 0x31u16, 0x64u16, 0x34u16, 0x2Du16,
+        0x61u16, 0x37u16, 0x31u16, 0x36u16, 0x2Du16,
+        0x34u16, 0x34u16, 0x36u16, 0x36u16, 0x35u16, 0x35u16, 0x34u16, 0x34u16,
+        0x30u16, 0x30u16, 0x30u16, 0x30u16,
+    ]
+    let gbytes: [u8; 16] = [0u8; 16]
+    assert b82_parse_guid_slice(gchars, mut gbytes) == STATUS_SUCCESS_B82
+    assert gbytes[0] == 0x00u8 && gbytes[1] == 0x84u8 && gbytes[2] == 0x0Eu8 && gbytes[3] == 0x55u8
+    assert gbytes[4] == 0x9Bu8 && gbytes[5] == 0xE2u8
+    assert gbytes[6] == 0xD4u8 && gbytes[7] == 0x41u8
+    assert gbytes[8] == 0xA7u8 && gbytes[9] == 0x16u8
+    assert gbytes[10] == 0x44u8 && gbytes[11] == 0x66u8 && gbytes[12] == 0x55u8
+    assert gbytes[13] == 0x44u8 && gbytes[14] == 0x00u8 && gbytes[15] == 0x00u8
+
+    // Bad delimiter leaves earlier data1 written
+    let bad_g: [u16; 36] = [
+        0x35u16, 0x35u16, 0x30u16, 0x45u16, 0x38u16, 0x34u16, 0x30u16, 0x30u16, 0x2Du16,
+        0x65u16, 0x32u16, 0x39u16, 0x62u16, 0x5Fu16,
+        0x34u16, 0x31u16, 0x64u16, 0x34u16, 0x2Du16,
+        0x61u16, 0x37u16, 0x31u16, 0x36u16, 0x2Du16,
+        0x34u16, 0x34u16, 0x36u16, 0x36u16, 0x35u16, 0x35u16, 0x34u16, 0x34u16,
+        0x30u16, 0x30u16, 0x30u16, 0x30u16,
+    ]
+    let gbytes2: [u8; 16] = [0xAAu8; 16]
+    assert b82_parse_guid_slice(bad_g, mut gbytes2) == STATUS_INVALID_PARAMETER_B82
+    assert gbytes2[0] == 0x00u8 && gbytes2[3] == 0x55u8 && gbytes2[4] == 0xAAu8
+
+    // Bad hex digit in data1 returns 0 without match
+    let bad_hex: [u16; 9] = [0x31u16, 0x47u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16, 0x2Du16]
+    assert b82_parse_hex_u16_slice(bad_hex, 0u64, 8u32, 0x2Du16).0 == 0u8
+
+    // 0x472800 x86 emulator SUB/CMP/SBB ALU & EFLAGS
+    let ptbl: [u8; 16] = [0u8, 1u8, 1u8, 2u8, 1u8, 2u8, 2u8, 3u8, 1u8, 2u8, 2u8, 3u8, 2u8, 3u8, 3u8, 4u8]
+    let e0 = b82_emu_sub_alu_pure(0u32, 0x05u32, 0x05u32, 0u32, 0u32, 0x29u32, ptbl)
+    assert e0.0 == 0x00u32 && e0.1 == 0x044u32
+    let e1 = b82_emu_sub_alu_pure(0u32, 0x00u32, 0x01u32, 0u32, 0u32, 0x29u32, ptbl)
+    assert e1.0 == 0xFFu32 && e1.1 == 0x095u32
+    let e2 = b82_emu_sub_alu_pure(0u32, 0x80u32, 0x01u32, 0u32, 0u32, 0x29u32, ptbl)
+    assert e2.0 == 0x7Fu32 && e2.1 == 0x810u32
+    let e3 = b82_emu_sub_alu_pure(0u32, 0x1000u32, 0x0001u32, 1u32, 1u32, 0x19u32, ptbl)
+    assert e3.0 == 0x0FFEu32 && e3.1 == 0x010u32
+    let e4 = b82_emu_sub_alu_pure(0u32, 0x0000_0000u32, 0xFFFF_FFFFu32, 0u32, 3u32, 0x39u32, ptbl)
+    assert e4.0 == 0x0000_0001u32 && e4.1 == 0x011u32
+    // opcode 0x1F preserves CF; opcode 0x57 preserves ZF
+    let e_cf = b82_emu_sub_alu_pure(0x0001u32, 0x05u32, 0x05u32, 0u32, 0u32, 0x1Fu32, ptbl)
+    assert (e_cf.1 & 0x0001u32) == 0x0001u32
+    let e_zf = b82_emu_sub_alu_pure(0x0040u32, 0x05u32, 0x04u32, 0u32, 0u32, 0x57u32, ptbl)
+    assert (e_zf.1 & 0x0040u32) == 0x0040u32
+
+    // 0x91c4b0 Unicode path component counter
+    let empty_p: [u16; 1] = [0u16]
+    assert b82_count_path_components_slice(empty_p, 0u64) == 0u16
+    let slashes: [u16; 3] = [0x5Cu16, 0x5Cu16, 0x5Cu16]
+    assert b82_count_path_components_slice(slashes, 2u64) == 0u16
+    assert b82_count_path_components_slice(slashes, 6u64) == 0u16
+    let p_a: [u16; 1] = [0x61u16]
+    assert b82_count_path_components_slice(p_a, 2u64) == 1u16
+    let p_sa: [u16; 3] = [0x5Cu16, 0x61u16, 0x5Cu16]
+    assert b82_count_path_components_slice(p_sa, 6u64) == 1u16
+    let p_3: [u16; 8] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x5Cu16, 0x62u16, 0x5Cu16, 0x63u16, 0x5Cu16]
+    assert b82_count_path_components_slice(p_3, 16u64) == 3u16
+
+    // 0x3bcb04 SMT-sibling-tier round-robin selector (2-way SMT, 4 cores)
+    assert b82_smt_next_bit_pure(0xFFu64, 0x55u64, 0xFFu64, 0u16) == 2u16
+    assert b82_smt_next_bit_pure(0xFFu64, 0x55u64, 0xFFu64, 6u16) == 1u16
+    assert b82_smt_next_bit_pure(0xFFu64, 0x55u64, 0xFFu64, 7u16) == 0u16
+    assert b82_smt_next_bit_pure(0xFFu64, 0x55u64, 0x02u64, 0u16) == 1u16
+    assert b82_smt_next_bit_pure(0xFFu64, 0x55u64, 0x05u64, 3u16) == 0u16
+    assert b82_smt_next_bit_pure(0xFFu64, 0x55u64, 0x25u64, 3u16) == 5u16
+    // Inactive cursor bit advances via rotate_right before tier selection
+    assert b82_smt_next_bit_pure(0x54u64, 0x55u64, 0x54u64, 0u16) == 4u16
+}
