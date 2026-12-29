@@ -1,0 +1,2048 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-64 (per analysis/specs/NT-BATCH64-0001.md):
+//   13 zero-SEH functions across G1, G2, G4, G5 (G3 RtlUnicodeStringToInteger
+//   0x98dbf0 deferred due to 5-byte __try/__except(1) around *Value store):
+//
+//   G1 — NLS String Wrappers (NT-BATCH64-0001..0003, argc=3):
+//     0x89b8f0  RtlUnicodeStringToCountedOemString
+//     0xa88300  RtlUpcaseUnicodeStringToOemString
+//     0x789470  RtlUpcaseUnicodeStringToAnsiString
+//
+//   G2 — SD / ACE Siblings (NT-BATCH64-0004..0007):
+//     0x78bbc0  RtlSelfRelativeToAbsoluteSD2  (argc=2, QUIRK-SD2-0001)
+//     0x8d1400  RtlAddAce                     (argc=5, GT4, QUIRK-ACE-0001)
+//     0x8d1fb0  RtlAddMandatoryAce            (argc=6, GT4)
+//     0x8d2460  RtlAddProcessTrustLabelAce    (argc=6, GT4)
+//
+//   G4 — Pure RTL_BALANCED_NODE AVL Tree (NT-BATCH64-0009..0010):
+//     0x27c390  RtlAvlInsertNodeEx            (argc=4)
+//     0x2ad370  RtlAvlRemoveNode              (argc=2)
+//
+//   G5 — Misc Rtl* Functions (NT-BATCH64-0011..0014):
+//     0x4bd5a0  RtlNormalizeSecurityDescriptor (argc=5, GT4, QUIRK-NSD-0001)
+//     0x9966d0  RtlFindUnicodePrefix           (argc=3)
+//     0xac8c10  RtlGenerateClass5Guid          (argc=4, pure SHA-1 via batch56)
+//     0x5eb340  RtlGetProductInfo              (argc=5, GT4, ZwQueryLicenseValue)
+
+namespace north_ntos_fast
+
+// External NT helper RVAs (Win11 26H2 10.0.26100.9457)
+pub const NT_RVA_B64_UPCASE_U2OEM_N: u64      = 0x0089_93C0u64
+pub const NT_RVA_B64_UPCASE_U2MB_N: u64       = 0x0089_9EB0u64
+pub const NT_RVA_B64_EX_FREE_POOL_TAG: u64    = 0x00B8_0870u64
+pub const NT_RVA_B64_SE_VALID_SD: u64         = 0x0088_33B0u64
+pub const NT_RVA_B64_RTL_SPLAY: u64           = 0x0039_8640u64
+pub const NT_RVA_B64_ZW_QUERY_LIC_VALUE: u64  = 0x006A_CA10u64
+
+pub const TAG_SESD_B64: u64 = 0x6453_6553u64 // 'SeSd'
+pub const MM_USER_PROBE_ADDR_B64: u64 = 0x0000_7FFF_FFFF_0000u64
+pub const FAST_FAIL_INVALID_BALANCED_TREE_B64: u32 = 0x1Du32
+
+// S-1-16-* IdentifierAuthority {0,0,0,0,0,16} in LE u64 bytes 2..7
+pub const SID_AUTH_MANDATORY_B64: u64 = 0x1000_0000_0000_0000u64
+
+pub const STATUS_INVALID_PARAMETER_1_B64: i32 = 0xC000_00EFu32.to_i32()
+pub const STATUS_INVALID_PARAMETER_2_B64: i32 = 0xC000_00F0u32.to_i32()
+pub const STATUS_INVALID_PARAMETER_3_B64: i32 = 0xC000_00F1u32.to_i32()
+pub const STATUS_INVALID_PARAMETER_4_B64: i32 = 0xC000_00F2u32.to_i32()
+
+// ---------------------------------------------------------------------------
+// Shared internal helpers
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn b64_valid_sid_mem(sid: u64) -> bool needs { Hal } {
+    if sid <= MM_USER_PROBE_ADDR_B64 { return false }
+    let rev = Hal.raw_load_u8(sid)
+    let cnt = Hal.raw_load_u8(sid + 1u64)
+    (rev & 0x0Fu8) == 1u8 && cnt <= 15u8
+}
+
+// Mirrors Windows inlined RtlFirstFreeAce behavior: returns (ok, free_ptr).
+// If any ACE starts at/past acl_end, returns false.
+// If final cur > acl_end, returns true with out_free = 0.
+@overflow(wrap)
+fn b64_first_free_ace_mem(acl: u64, mut out_free: [u64]) -> bool needs { Hal } {
+    let acl_sz = Hal.raw_load_u16(acl + 2u64).to_u64()
+    let ace_cnt = Hal.raw_load_u16(acl + 4u64).to_u32()
+    let acl_end = acl + acl_sz
+    let cur = acl + 8u64
+    let i: u32 = 0u32
+    while i < ace_cnt {
+        if cur >= acl_end { return false }
+        let sz = Hal.raw_load_u16(cur + 2u64).to_u64()
+        cur = cur + sz
+        i = i + 1u32
+    }
+    out_free[0u64] = if cur <= acl_end { cur } else { 0u64 }
+    true
+}
+
+@overflow(wrap)
+fn b64_slice_load_u16(buf: [u8], off: u64) -> u16 {
+    buf[off].to_u16() | (buf[off + 1u64].to_u16() << 8u16)
+}
+
+@overflow(wrap)
+fn b64_slice_load_u32(buf: [u8], off: u64) -> u32 {
+    buf[off].to_u32()
+        | (buf[off + 1u64].to_u32() << 8u32)
+        | (buf[off + 2u64].to_u32() << 16u32)
+        | (buf[off + 3u64].to_u32() << 24u32)
+}
+
+@overflow(wrap)
+fn b64_slice_store_u16(mut buf: [u8], off: u64, v: u16) {
+    buf[off] = (v & 0xFFu16).to_u8()
+    buf[off + 1u64] = (v >> 8u16).to_u8()
+}
+
+@overflow(wrap)
+fn b64_slice_store_u32(mut buf: [u8], off: u64, v: u32) {
+    buf[off] = (v & 0xFFu32).to_u8()
+    buf[off + 1u64] = ((v >> 8u32) & 0xFFu32).to_u8()
+    buf[off + 2u64] = ((v >> 16u32) & 0xFFu32).to_u8()
+    buf[off + 3u64] = (v >> 24u32).to_u8()
+}
+
+// ---------------------------------------------------------------------------
+// G1 — NLS String Wrappers (NT-BATCH64-0001..0003)
+// ---------------------------------------------------------------------------
+
+// Shared helper for the 3 single-byte target wrappers (reuses b63_alloc_str_buf /
+// b63_free_str_on_err and preserves QUIRK-NLS-0002 by sizing via 0x899860).
+@overflow(wrap)
+fn b64_u16_to_sb_str(
+    dst: u64,
+    src: u64,
+    alloc_dst: u8,
+    conv_rva: u64,
+    counted: bool,
+    check_unmap: bool,
+) -> i32 needs { Hal } {
+    let nt_base = Hal.image_base()
+    let bytes_slot: [u64; 1] = [0u64]
+    let bytes_ptr = Hal.buf_ptr(mut bytes_slot)
+    let src_len = Hal.raw_load_u16(src).to_u64()
+    let src_buf = Hal.raw_load_u64(src + 8u64)
+    let _ = Hal.call_va3(nt_base + NT_RVA_B63_U16_TO_MB_SIZE, bytes_ptr, src_buf, src_len)
+    let bytes = Hal.raw_load_u32(bytes_ptr)
+
+    if counted {
+        if bytes == 0u32 {
+            Hal.raw_store_u16(dst, 0u16)
+            Hal.raw_store_u16(dst + 2u64, 0u16)
+            Hal.raw_store_u64(dst + 8u64, 0u64)
+            return STATUS_SUCCESS_B63
+        }
+        if bytes > 0xFFFFu32 {
+            return STATUS_NAME_TOO_LONG_B63
+        }
+    } else {
+        if bytes >= 0xFFFFu32 {
+            return STATUS_NAME_TOO_LONG_B63
+        }
+    }
+
+    let need: u32 = if counted { bytes } else { bytes + 1u32 }
+    let alloc_st = b63_alloc_str_buf(alloc_dst, need, dst)
+    if alloc_st < 0i32 { return alloc_st }
+
+    let w_slot: [u64; 1] = [0u64]
+    let w_ptr = Hal.buf_ptr(mut w_slot)
+    let dst_buf = Hal.raw_load_u64(dst + 8u64)
+    let dst_max = Hal.raw_load_u16(dst + 2u64).to_u64()
+    let src_len2 = Hal.raw_load_u16(src).to_u64()
+    let src_buf2 = Hal.raw_load_u64(src + 8u64)
+    let cv_st = Hal.call_va5(nt_base + conv_rva, dst_buf, dst_max, w_ptr, src_buf2, src_len2).to_i32()
+    if cv_st >= 0i32 {
+        let written = Hal.raw_load_u32(w_ptr)
+        Hal.raw_store_u16(dst, written.to_u16())
+        if !counted {
+            Hal.raw_store_u8(dst_buf + written.to_u64(), 0u8)
+        }
+        if check_unmap {
+            if Hal.call_va2(nt_base + NT_RVA_B63_CHECK_OEM_UNMAP, dst, src).to_u8() == 0u8 {
+                cv_st = STATUS_UNMAPPABLE_CHARACTER_B63
+            }
+        } else {
+            cv_st = STATUS_SUCCESS_B63
+        }
+    }
+    if cv_st < 0i32 {
+        b63_free_str_on_err(dst, alloc_dst)
+    }
+    cv_st
+}
+
+@export("nb_fast_RtlUnicodeStringToCountedOemString")
+@overflow(wrap)
+pub fn nb_fast_rtl_unicode_string_to_counted_oem_string(dst: u64, src: u64, alloc_dst: u8) -> i32 needs { Hal } {
+    b64_u16_to_sb_str(dst, src, alloc_dst, NT_RVA_B63_U16_TO_OEM_N, true, true)
+}
+
+@export("nb_fast_RtlUpcaseUnicodeStringToOemString")
+@overflow(wrap)
+pub fn nb_fast_rtl_upcase_unicode_string_to_oem_string(dst: u64, src: u64, alloc_dst: u8) -> i32 needs { Hal } {
+    b64_u16_to_sb_str(dst, src, alloc_dst, NT_RVA_B64_UPCASE_U2OEM_N, false, true)
+}
+
+@export("nb_fast_RtlUpcaseUnicodeStringToAnsiString")
+@overflow(wrap)
+pub fn nb_fast_rtl_upcase_unicode_string_to_ansi_string(dst: u64, src: u64, alloc_dst: u8) -> i32 needs { Hal } {
+    b64_u16_to_sb_str(dst, src, alloc_dst, NT_RVA_B64_UPCASE_U2MB_N, false, false)
+}
+
+// Pure sizing check helper for G1 unit tests.
+@overflow(wrap)
+pub fn b64_nls_str_size_check(bytes: u32, counted: bool, mut out_need: [u32]) -> i32 {
+    if counted {
+        if bytes == 0u32 {
+            out_need[0u64] = 0u32
+            return STATUS_SUCCESS_B63
+        }
+        if bytes > 0xFFFFu32 { return STATUS_NAME_TOO_LONG_B63 }
+        out_need[0u64] = bytes
+        return STATUS_SUCCESS_B63
+    }
+    if bytes >= 0xFFFFu32 { return STATUS_NAME_TOO_LONG_B63 }
+    out_need[0u64] = bytes + 1u32
+    STATUS_SUCCESS_B63
+}
+
+// ---------------------------------------------------------------------------
+// G2 — SD & ACE Siblings (NT-BATCH64-0004..0007)
+// ---------------------------------------------------------------------------
+
+// QUIRK-SD2-0001: high-water mark compares start addresses in exact order
+// (owner vs group, then <= dacl, then <= sacl).
+@overflow(wrap)
+pub fn b64_sd2_high_water(
+    owner_off: u64,
+    owner_sz: u64,
+    group_off: u64,
+    group_sz: u64,
+    dacl_off: u64,
+    dacl_sz: u64,
+    sacl_off: u64,
+    sacl_sz: u64,
+) -> u64 {
+    let end = if owner_off > group_off { owner_off + owner_sz } else { group_off + group_sz }
+    if end <= dacl_off { end = dacl_off + dacl_sz }
+    if end <= sacl_off { end = sacl_off + sacl_sz }
+    end
+}
+
+@overflow(wrap)
+pub fn b64_sd2_required_size(end_off: u64) -> u32 {
+    if end_off == 0u64 { 0x28u32 } else { (((end_off - 0x0Du64) & 0xFFFF_FFFF_FFFF_FFF8u64) + 0x28u64).to_u32() }
+}
+
+@export("nb_fast_RtlSelfRelativeToAbsoluteSD2")
+@overflow(wrap)
+pub fn nb_fast_rtl_self_relative_to_absolute_sd2(sd: u64, buf_len: u64) -> i32 needs { Hal } {
+    if sd == 0u64 { return STATUS_INVALID_PARAMETER_1_B64 }
+    if buf_len == 0u64 { return STATUS_INVALID_PARAMETER_2_B64 }
+    let orig_len = Hal.raw_load_u32(buf_len)
+    if orig_len < 0x14u32 { return STATUS_INVALID_PARAMETER_B63 }
+    let ctrl = Hal.raw_load_u16(sd + 2u64)
+    if (ctrl & 0x8000u16) == 0u16 { return STATUS_BAD_DESCRIPTOR_FORMAT_B63 }
+
+    let off_o = Hal.raw_load_u32(sd + 4u64).to_u64()
+    let off_g = Hal.raw_load_u32(sd + 8u64).to_u64()
+    let off_s = Hal.raw_load_u32(sd + 12u64).to_u64()
+    let off_d = Hal.raw_load_u32(sd + 16u64).to_u64()
+
+    let owner = if off_o != 0u64 { sd + off_o } else { 0u64 }
+    let group = if off_g != 0u64 { sd + off_g } else { 0u64 }
+    let sacl = if (ctrl & 0x0010u16) != 0u16 && off_s != 0u64 { sd + off_s } else { 0u64 }
+    let dacl = if (ctrl & 0x0004u16) != 0u16 && off_d != 0u64 { sd + off_d } else { 0u64 }
+
+    let o_sz = if owner != 0u64 { b63_align4_u32(8u32 + 4u32 * Hal.raw_load_u8(owner + 1u64).to_u32()).to_u64() } else { 0u64 }
+    let g_sz = if group != 0u64 { b63_align4_u32(8u32 + 4u32 * Hal.raw_load_u8(group + 1u64).to_u32()).to_u64() } else { 0u64 }
+    let s_sz = if sacl != 0u64 { b63_align4_u32(Hal.raw_load_u16(sacl + 2u64).to_u32()).to_u64() } else { 0u64 }
+    let d_sz = if dacl != 0u64 { b63_align4_u32(Hal.raw_load_u16(dacl + 2u64).to_u32()).to_u64() } else { 0u64 }
+
+    let end = b64_sd2_high_water(owner, o_sz, group, g_sz, dacl, d_sz, sacl, s_sz)
+    let req = if end == 0u64 { 0x28u32 } else { b64_sd2_required_size(end - sd) }
+    if req > orig_len {
+        Hal.raw_store_u32(buf_len, req)
+        return STATUS_BUFFER_TOO_SMALL_B63
+    }
+
+    if end != 0u64 {
+        let _ = rtl_copy_memory_impl(sd + 0x28u64, sd + 0x14u64, (req - 0x28u32).to_u64())
+    }
+    Hal.raw_store_u16(sd + 2u64, ctrl & 0x7FFFu16)
+    Hal.raw_store_u64(sd + 0x08u64, if owner != 0u64 { owner + 0x14u64 } else { 0u64 })
+    Hal.raw_store_u64(sd + 0x10u64, if group != 0u64 { group + 0x14u64 } else { 0u64 })
+    Hal.raw_store_u64(sd + 0x18u64, if sacl != 0u64 { sacl + 0x14u64 } else { 0u64 })
+    Hal.raw_store_u64(sd + 0x20u64, if dacl != 0u64 { dacl + 0x14u64 } else { 0u64 })
+    STATUS_SUCCESS_B63
+}
+
+// Pure slice helper for RtlSelfRelativeToAbsoluteSD2 (stores relative offsets
+// at +0x08/+0x10/+0x18/+0x20 so unit tests are base-address independent).
+@overflow(wrap)
+pub fn b64_sd2_convert_slice(mut buf: [u8], mut buf_len: [u32]) -> i32 {
+    let orig_len = buf_len[0u64]
+    if orig_len < 0x14u32 { return STATUS_INVALID_PARAMETER_B63 }
+    let ctrl = b64_slice_load_u16(buf, 2u64)
+    if (ctrl & 0x8000u16) == 0u16 { return STATUS_BAD_DESCRIPTOR_FORMAT_B63 }
+
+    let off_o = b64_slice_load_u32(buf, 4u64).to_u64()
+    let off_g = b64_slice_load_u32(buf, 8u64).to_u64()
+    let off_s = if (ctrl & 0x0010u16) != 0u16 { b64_slice_load_u32(buf, 12u64).to_u64() } else { 0u64 }
+    let off_d = if (ctrl & 0x0004u16) != 0u16 { b64_slice_load_u32(buf, 16u64).to_u64() } else { 0u64 }
+
+    let o_sz = if off_o != 0u64 { b63_align4_u32(8u32 + 4u32 * buf[off_o + 1u64].to_u32()).to_u64() } else { 0u64 }
+    let g_sz = if off_g != 0u64 { b63_align4_u32(8u32 + 4u32 * buf[off_g + 1u64].to_u32()).to_u64() } else { 0u64 }
+    let s_sz = if off_s != 0u64 { b63_align4_u32(b64_slice_load_u16(buf, off_s + 2u64).to_u32()).to_u64() } else { 0u64 }
+    let d_sz = if off_d != 0u64 { b63_align4_u32(b64_slice_load_u16(buf, off_d + 2u64).to_u32()).to_u64() } else { 0u64 }
+
+    let end = b64_sd2_high_water(off_o, o_sz, off_g, g_sz, off_d, d_sz, off_s, s_sz)
+    let req = b64_sd2_required_size(end)
+    if req > orig_len {
+        buf_len[0u64] = req
+        return STATUS_BUFFER_TOO_SMALL_B63
+    }
+    if end != 0u64 {
+        let pay = (req - 0x28u32).to_u64()
+        let i = pay
+        while i > 0u64 {
+            i = i - 1u64
+            buf[0x28u64 + i] = buf[0x14u64 + i]
+        }
+    }
+    b64_slice_store_u16(mut buf, 2u64, ctrl & 0x7FFFu16)
+    b64_slice_store_u32(mut buf, 0x08u64, if off_o != 0u64 { (off_o + 0x14u64).to_u32() } else { 0u32 })
+    b64_slice_store_u32(mut buf, 0x0Cu64, 0u32)
+    b64_slice_store_u32(mut buf, 0x10u64, if off_g != 0u64 { (off_g + 0x14u64).to_u32() } else { 0u32 })
+    b64_slice_store_u32(mut buf, 0x14u64, 0u32)
+    b64_slice_store_u32(mut buf, 0x18u64, if off_s != 0u64 { (off_s + 0x14u64).to_u32() } else { 0u32 })
+    b64_slice_store_u32(mut buf, 0x1Cu64, 0u32)
+    b64_slice_store_u32(mut buf, 0x20u64, if off_d != 0u64 { (off_d + 0x14u64).to_u32() } else { 0u32 })
+    b64_slice_store_u32(mut buf, 0x24u64, 0u32)
+    STATUS_SUCCESS_B63
+}
+
+@export("nb_fast_RtlAddAce")
+@overflow(wrap)
+pub fn nb_fast_rtl_add_ace(
+    acl: u64,
+    ace_rev: u32,
+    start_ace_idx: u32,
+    ace_list: u64,
+    ace_list_len: u32,
+) -> i32 needs { Hal } {
+    if acl == 0u64 || Hal.call_va1(Hal.image_base() + NT_RVA_B63_RTL_VALID_ACL, acl).to_u8() == 0u8 {
+        return STATUS_INVALID_PARAMETER_B63
+    }
+    let free_arr: [u64; 1] = [0u64]
+    if !b64_first_free_ace_mem(acl, mut free_arr) {
+        return STATUS_INVALID_PARAMETER_B63
+    }
+    let acl_rev = Hal.raw_load_u8(acl)
+    let new_rev: u8 = if ace_rev.to_u8() > acl_rev { ace_rev.to_u8() } else { acl_rev }
+
+    let list_end = ace_list + ace_list_len.to_u64()
+    let cur = ace_list
+    let add_count: u32 = 0u32
+    while cur < list_end {
+        let ace_type = Hal.raw_load_u8(cur)
+        let ace_sz = Hal.raw_load_u16(cur + 2u64)
+        if ace_type == 4u8 && ace_rev < 3u32 { return STATUS_INVALID_PARAMETER_B63 }
+        if ace_type >= 5u8 && ace_type <= 8u8 && ace_rev < 4u32 { return STATUS_INVALID_PARAMETER_B63 }
+        if ace_type >= 9u8 && ace_sz == 0u16 { return STATUS_INVALID_PARAMETER_B63 }
+        if ace_sz == 0u16 { return STATUS_INVALID_PARAMETER_B63 }
+        cur = cur + ace_sz.to_u64()
+        add_count = add_count + 1u32
+    }
+    if cur > list_end { return STATUS_INVALID_PARAMETER_B63 }
+
+    // QUIRK-ACE-0001: returns STATUS_BUFFER_TOO_SMALL (0xC0000023), NOT 0xC0000099.
+    let free_ace = free_arr[0u64]
+    let acl_end = acl + Hal.raw_load_u16(acl + 2u64).to_u64()
+    if free_ace == 0u64 || free_ace + ace_list_len.to_u64() > acl_end {
+        return STATUS_BUFFER_TOO_SMALL_B63
+    }
+
+    let ace_cnt = Hal.raw_load_u16(acl + 4u64).to_u32()
+    let skip = if start_ace_idx < ace_cnt { start_ace_idx } else { ace_cnt }
+    let ins = acl + 8u64
+    let k: u32 = 0u32
+    while k < skip {
+        ins = ins + Hal.raw_load_u16(ins + 2u64).to_u64()
+        k = k + 1u32
+    }
+
+    // Shift trailing [ins .. free_ace) backward by +ace_list_len (high-to-low byte loop).
+    let tail_len = free_ace - ins
+    let shift = ace_list_len.to_u64()
+    let bi = tail_len
+    while bi > 0u64 {
+        bi = bi - 1u64
+        Hal.raw_store_u8(ins + shift + bi, Hal.raw_load_u8(ins + bi))
+    }
+    // Copy ace_list[0..ace_list_len] forward into ins.
+    let ci: u64 = 0u64
+    while ci < shift {
+        Hal.raw_store_u8(ins + ci, Hal.raw_load_u8(ace_list + ci))
+        ci = ci + 1u64
+    }
+    Hal.raw_store_u16(acl + 4u64, (ace_cnt + add_count).to_u16())
+    Hal.raw_store_u8(acl, new_rev)
+    STATUS_SUCCESS_B63
+}
+
+// Pure slice helper for RtlAddAce (incl. QUIRK-ACE-0001).
+@overflow(wrap)
+pub fn b64_add_ace_slice(
+    mut acl: [u8],
+    ace_rev: u32,
+    start_ace_idx: u32,
+    ace_list: [u8],
+    ace_list_len: u32,
+) -> i32 {
+    let acl_rev = acl[0u64]
+    let acl_sz = b64_slice_load_u16(acl, 2u64).to_u64()
+    if (acl_rev != 2u8 && acl_rev != 4u8) || acl_sz < 8u64 {
+        return STATUS_INVALID_PARAMETER_B63
+    }
+    let ace_cnt = b64_slice_load_u16(acl, 4u64).to_u32()
+    let cur_off: u64 = 8u64
+    let i: u32 = 0u32
+    while i < ace_cnt {
+        if cur_off >= acl_sz { return STATUS_INVALID_PARAMETER_B63 }
+        let sz = b64_slice_load_u16(acl, cur_off + 2u64).to_u64()
+        if sz < 4u64 { return STATUS_INVALID_PARAMETER_B63 }
+        cur_off = cur_off + sz
+        i = i + 1u32
+    }
+    let free_valid = cur_off <= acl_sz
+    let new_rev: u8 = if ace_rev.to_u8() > acl_rev { ace_rev.to_u8() } else { acl_rev }
+
+    let l_off: u64 = 0u64
+    let l_end = ace_list_len.to_u64()
+    let add_count: u32 = 0u32
+    while l_off < l_end {
+        let ace_type = ace_list[l_off]
+        let ace_sz = b64_slice_load_u16(ace_list, l_off + 2u64).to_u64()
+        if ace_type == 4u8 && ace_rev < 3u32 { return STATUS_INVALID_PARAMETER_B63 }
+        if ace_type >= 5u8 && ace_type <= 8u8 && ace_rev < 4u32 { return STATUS_INVALID_PARAMETER_B63 }
+        if ace_sz == 0u64 { return STATUS_INVALID_PARAMETER_B63 }
+        l_off = l_off + ace_sz
+        add_count = add_count + 1u32
+    }
+    if l_off > l_end { return STATUS_INVALID_PARAMETER_B63 }
+
+    // QUIRK-ACE-0001
+    if !free_valid || cur_off + l_end > acl_sz {
+        return STATUS_BUFFER_TOO_SMALL_B63
+    }
+
+    let skip = if start_ace_idx < ace_cnt { start_ace_idx } else { ace_cnt }
+    let ins_off: u64 = 8u64
+    let k: u32 = 0u32
+    while k < skip {
+        ins_off = ins_off + b64_slice_load_u16(acl, ins_off + 2u64).to_u64()
+        k = k + 1u32
+    }
+    let bi = cur_off - ins_off
+    while bi > 0u64 {
+        bi = bi - 1u64
+        acl[ins_off + l_end + bi] = acl[ins_off + bi]
+    }
+    let ci: u64 = 0u64
+    while ci < l_end {
+        acl[ins_off + ci] = ace_list[ci]
+        ci = ci + 1u64
+    }
+    b64_slice_store_u16(mut acl, 4u64, (ace_cnt + add_count).to_u16())
+    acl[0u64] = new_rev
+    STATUS_SUCCESS_B63
+}
+
+@export("nb_fast_RtlAddMandatoryAce")
+@overflow(wrap)
+pub fn nb_fast_rtl_add_mandatory_ace(
+    acl: u64,
+    ace_rev: u32,
+    ace_flags: u32,
+    sid: u64,
+    ace_type: u8,
+    mandatory_policy: u32,
+) -> i32 needs { Hal } {
+    if acl == 0u64 { return STATUS_INVALID_ACL_B63 }
+    if ace_type != 0x11u8 { return STATUS_INVALID_PARAMETER_B63 }
+    if !b64_valid_sid_mem(sid) { return STATUS_INVALID_SID_B63 }
+    if (Hal.raw_load_u64(sid) & 0xFFFF_FFFF_FFFF_0000u64) != SID_AUTH_MANDATORY_B64 {
+        return STATUS_INVALID_PARAMETER_B63
+    }
+    let acl_rev = Hal.raw_load_u8(acl)
+    if acl_rev > 4u8 || ace_rev > 4u32 { return STATUS_REVISION_MISMATCH_B63 }
+    let new_rev: u8 = if ace_rev.to_u8() > acl_rev { ace_rev.to_u8() } else { acl_rev }
+    if (ace_flags & 0xFFFF_FFE0u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    if (mandatory_policy & 0xFFFF_FFF8u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    if Hal.call_va1(Hal.image_base() + NT_RVA_B63_RTL_VALID_ACL, acl).to_u8() == 0u8 {
+        return STATUS_INVALID_ACL_B63
+    }
+    let free_arr: [u64; 1] = [0u64]
+    if !b64_first_free_ace_mem(acl, mut free_arr) {
+        return STATUS_INVALID_ACL_B63
+    }
+    let sub_cnt = Hal.raw_load_u8(sid + 1u64).to_u32()
+    let ace_size = ((sub_cnt + 4u32) << 2u32).to_u16()
+    let free_ace = free_arr[0u64]
+    let acl_end = acl + Hal.raw_load_u16(acl + 2u64).to_u64()
+    if free_ace == 0u64 || free_ace + ace_size.to_u64() > acl_end {
+        return STATUS_ALLOTTED_SPACE_EXCEEDED_B63
+    }
+    Hal.raw_store_u8(free_ace, 0x11u8)
+    Hal.raw_store_u8(free_ace + 1u64, ace_flags.to_u8())
+    Hal.raw_store_u16(free_ace + 2u64, ace_size)
+    Hal.raw_store_u32(free_ace + 4u64, mandatory_policy)
+    let _ = rtl_copy_memory_impl(free_ace + 8u64, sid, (8u32 + 4u32 * sub_cnt).to_u64())
+    Hal.raw_store_u16(acl + 4u64, Hal.raw_load_u16(acl + 4u64) + 1u16)
+    Hal.raw_store_u8(acl, new_rev)
+    STATUS_SUCCESS_B63
+}
+
+@export("nb_fast_RtlAddProcessTrustLabelAce")
+@overflow(wrap)
+pub fn nb_fast_rtl_add_process_trust_label_ace(
+    acl: u64,
+    ace_rev: u32,
+    ace_flags: u32,
+    sid: u64,
+    ace_type: u8,
+    access_mask: u32,
+) -> i32 needs { Hal } {
+    if acl == 0u64 || Hal.call_va1(Hal.image_base() + NT_RVA_B63_RTL_VALID_ACL, acl).to_u8() == 0u8 {
+        return STATUS_INVALID_ACL_B63
+    }
+    if ace_type != 0x14u8 { return STATUS_INVALID_PARAMETER_B63 }
+    if !b64_valid_sid_mem(sid) { return STATUS_INVALID_SID_B63 }
+    let sid_hdr = Hal.raw_load_u64(sid)
+    if sid_hdr != SID_HDR_TRUST_B63 { return STATUS_INVALID_PARAMETER_B63 }
+    let sub0 = Hal.raw_load_u32(sid + 8u64)
+    let sub1 = Hal.raw_load_u32(sid + 12u64)
+    if !b63_is_valid_trust_filter_sid(sid_hdr, sub0, sub1) {
+        return STATUS_INVALID_PARAMETER_B63
+    }
+    let acl_rev = Hal.raw_load_u8(acl)
+    if acl_rev > 4u8 || ace_rev > 4u32 { return STATUS_REVISION_MISMATCH_B63 }
+    let new_rev: u8 = if ace_rev.to_u8() > acl_rev { ace_rev.to_u8() } else { acl_rev }
+    if (ace_flags & 0xFFFF_FFE0u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    if (access_mask & 0xFF00_0000u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    let free_arr: [u64; 1] = [0u64]
+    if !b64_first_free_ace_mem(acl, mut free_arr) {
+        return STATUS_INVALID_ACL_B63
+    }
+    let sub_cnt = Hal.raw_load_u8(sid + 1u64).to_u32()
+    let ace_size = ((sub_cnt + 4u32) << 2u32).to_u16()
+    let free_ace = free_arr[0u64]
+    let acl_end = acl + Hal.raw_load_u16(acl + 2u64).to_u64()
+    if free_ace == 0u64 || free_ace + ace_size.to_u64() > acl_end {
+        return STATUS_ALLOTTED_SPACE_EXCEEDED_B63
+    }
+    Hal.raw_store_u8(free_ace, 0x14u8)
+    Hal.raw_store_u8(free_ace + 1u64, ace_flags.to_u8())
+    Hal.raw_store_u16(free_ace + 2u64, ace_size)
+    Hal.raw_store_u32(free_ace + 4u64, access_mask)
+    let _ = rtl_copy_memory_impl(free_ace + 8u64, sid, (8u32 + 4u32 * sub_cnt).to_u64())
+    Hal.raw_store_u16(acl + 4u64, Hal.raw_load_u16(acl + 4u64) + 1u16)
+    Hal.raw_store_u8(acl, new_rev)
+    STATUS_SUCCESS_B63
+}
+
+// Pure validation helpers for RtlAddMandatoryAce and RtlAddProcessTrustLabelAce tests.
+@overflow(wrap)
+pub fn b64_add_mandatory_ace_validate(
+    acl_rev: u8,
+    ace_rev: u32,
+    ace_flags: u32,
+    sid_valid: bool,
+    sid_hdr: u64,
+    ace_type: u8,
+    mandatory_policy: u32,
+) -> i32 {
+    if ace_type != 0x11u8 { return STATUS_INVALID_PARAMETER_B63 }
+    if !sid_valid { return STATUS_INVALID_SID_B63 }
+    if (sid_hdr & 0xFFFF_FFFF_FFFF_0000u64) != SID_AUTH_MANDATORY_B64 { return STATUS_INVALID_PARAMETER_B63 }
+    if acl_rev > 4u8 || ace_rev > 4u32 { return STATUS_REVISION_MISMATCH_B63 }
+    if (ace_flags & 0xFFFF_FFE0u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    if (mandatory_policy & 0xFFFF_FFF8u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    STATUS_SUCCESS_B63
+}
+
+@overflow(wrap)
+pub fn b64_add_trust_ace_validate(
+    acl_rev: u8,
+    ace_rev: u32,
+    ace_flags: u32,
+    sid_valid: bool,
+    sid_hdr: u64,
+    sub0: u32,
+    sub1: u32,
+    ace_type: u8,
+    access_mask: u32,
+) -> i32 {
+    if ace_type != 0x14u8 { return STATUS_INVALID_PARAMETER_B63 }
+    if !sid_valid { return STATUS_INVALID_SID_B63 }
+    if !b63_is_valid_trust_filter_sid(sid_hdr, sub0, sub1) { return STATUS_INVALID_PARAMETER_B63 }
+    if acl_rev > 4u8 || ace_rev > 4u32 { return STATUS_REVISION_MISMATCH_B63 }
+    if (ace_flags & 0xFFFF_FFE0u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    if (access_mask & 0xFF00_0000u32) != 0u32 { return STATUS_INVALID_PARAMETER_B63 }
+    STATUS_SUCCESS_B63
+}
+
+// ---------------------------------------------------------------------------
+// G4 — Pure RTL_BALANCED_NODE AVL Tree (NT-BATCH64-0009..0010)
+// ---------------------------------------------------------------------------
+// RTL_BALANCED_NODE (24 B, >=4-byte aligned):
+//   +0x00 Left, +0x08 Right, +0x10 ParentValue (bits 2.. = parent, bits 0..1 = bal)
+//   bal: 0 = balanced, 1 = right+1, 3 = left-1
+
+@overflow(wrap)
+fn b64_avl_parent(node: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(node + 0x10u64) & 0xFFFF_FFFF_FFFF_FFFCu64
+}
+
+@overflow(wrap)
+fn b64_avl_bal(node: u64) -> u64 needs { Hal } {
+    Hal.raw_load_u64(node + 0x10u64) & 3u64
+}
+
+@overflow(wrap)
+fn b64_avl_set_bal(node: u64, bal: u64) needs { Hal } {
+    let pv = Hal.raw_load_u64(node + 0x10u64) & 0xFFFF_FFFF_FFFF_FFFCu64
+    Hal.raw_store_u64(node + 0x10u64, pv | (bal & 3u64))
+}
+
+@overflow(wrap)
+fn b64_avl_set_parent_keep_bal(node: u64, parent: u64) needs { Hal } {
+    let b = Hal.raw_load_u64(node + 0x10u64) & 3u64
+    Hal.raw_store_u64(node + 0x10u64, parent | b)
+}
+
+// Rotate child c = p.child[d] up into p's position (d: 0=Left, 1=Right).
+// Validates child->parent and parent->child back-links, firing __fastfail(0x1D).
+@overflow(wrap)
+fn b64_avl_rotate(root: u64, p: u64, d: u64) needs { Hal } {
+    let c_off = d << 3u64
+    let opp_off = (d ^ 1u64) << 3u64
+    let c = Hal.raw_load_u64(p + c_off)
+    if c == 0u64 || b64_avl_parent(c) != p {
+        Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+    }
+    let b = Hal.raw_load_u64(c + opp_off)
+    Hal.raw_store_u64(p + c_off, b)
+    if b != 0u64 {
+        if b64_avl_parent(b) != c {
+            Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+        }
+        b64_avl_set_parent_keep_bal(b, p)
+    }
+    let gp = b64_avl_parent(p)
+    Hal.raw_store_u64(c + opp_off, p)
+    b64_avl_set_parent_keep_bal(c, gp)
+    b64_avl_set_parent_keep_bal(p, c)
+    if gp == 0u64 {
+        if Hal.raw_load_u64(root) != p {
+            Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+        }
+        Hal.raw_store_u64(root, c)
+    } else if Hal.raw_load_u64(gp) == p {
+        Hal.raw_store_u64(gp, c)
+    } else if Hal.raw_load_u64(gp + 8u64) == p {
+        Hal.raw_store_u64(gp + 8u64, c)
+    } else {
+        Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+    }
+}
+
+@export("nb_fast_RtlAvlInsertNodeEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_avl_insert_node_ex(root: u64, parent: u64, right: u8, node: u64) needs { Hal } {
+    Hal.raw_store_u64(node, 0u64)
+    Hal.raw_store_u64(node + 8u64, 0u64)
+    Hal.raw_store_u64(node + 0x10u64, parent)
+    if parent == 0u64 {
+        Hal.raw_store_u64(root, node)
+        return
+    }
+    let d: u64 = if right != 0u8 { 1u64 } else { 0u64 }
+    Hal.raw_store_u64(parent + (d << 3u64), node)
+
+    let cur = node
+    let p = parent
+    while true {
+        let db: u64 = if d == 0u64 { 3u64 } else { 1u64 }
+        let old_b = b64_avl_bal(p)
+        if old_b == 0u64 {
+            b64_avl_set_bal(p, db)
+            cur = p
+            p = b64_avl_parent(p)
+            if p == 0u64 { return }
+            let pl = Hal.raw_load_u64(p)
+            if pl == cur {
+                d = 0u64
+            } else if Hal.raw_load_u64(p + 8u64) == cur {
+                d = 1u64
+            } else {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+        } else if old_b != db {
+            b64_avl_set_bal(p, 0u64)
+            return
+        } else {
+            let cur_bal = b64_avl_bal(cur)
+            if cur_bal == old_b {
+                // LL / RR single rotation
+                b64_avl_rotate(root, p, d)
+                b64_avl_set_bal(cur, 0u64)
+                b64_avl_set_bal(p, 0u64)
+            } else {
+                // LR / RL double rotation
+                let g = Hal.raw_load_u64(cur + ((d ^ 1u64) << 3u64))
+                let old_g = b64_avl_bal(g)
+                let s = old_b
+                let neg_s = s ^ 2u64
+                b64_avl_rotate(root, cur, d ^ 1u64)
+                b64_avl_rotate(root, p, d)
+                if old_g == s {
+                    b64_avl_set_bal(p, neg_s)
+                    b64_avl_set_bal(cur, 0u64)
+                } else if old_g == neg_s {
+                    b64_avl_set_bal(p, 0u64)
+                    b64_avl_set_bal(cur, s)
+                } else {
+                    b64_avl_set_bal(p, 0u64)
+                    b64_avl_set_bal(cur, 0u64)
+                }
+                b64_avl_set_bal(g, 0u64)
+            }
+            return
+        }
+    }
+}
+
+@export("nb_fast_RtlAvlRemoveNode")
+@overflow(wrap)
+pub fn nb_fast_rtl_avl_remove_node(root: u64, node: u64) needs { Hal } {
+    let left = Hal.raw_load_u64(node)
+    let right = Hal.raw_load_u64(node + 8u64)
+    let cur_p: u64 = 0u64
+    let sb: u64 = 0u64
+
+    if left == 0u64 || right == 0u64 {
+        let child = if left != 0u64 { left } else { right }
+        let p = b64_avl_parent(node)
+        if child != 0u64 {
+            if b64_avl_parent(child) != node {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+            Hal.raw_store_u64(child + 0x10u64, p)
+        }
+        if p == 0u64 {
+            if Hal.raw_load_u64(root) != node {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+            Hal.raw_store_u64(root, child)
+            return
+        }
+        if Hal.raw_load_u64(p + 8u64) == node {
+            Hal.raw_store_u64(p + 8u64, child)
+            sb = 3u64
+        } else if Hal.raw_load_u64(p) == node {
+            Hal.raw_store_u64(p, child)
+            sb = 1u64
+        } else {
+            Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+        }
+        cur_p = p
+    } else {
+        let node_pv = Hal.raw_load_u64(node + 0x10u64)
+        let node_p = node_pv & 0xFFFF_FFFF_FFFF_FFFCu64
+        let repl: u64 = 0u64
+        let rp: u64 = 0u64
+        let rs: u64 = 0u64
+        let rc: u64 = 0u64
+
+        if (node_pv & 3u64) == 3u64 {
+            // Left-heavy: in-order predecessor (rightmost of node.Left)
+            repl = left
+            let rr = Hal.raw_load_u64(repl + 8u64)
+            if rr == 0u64 {
+                rp = repl
+                rs = 0u64
+                rc = Hal.raw_load_u64(repl)
+            } else {
+                while rr != 0u64 {
+                    rp = repl
+                    repl = rr
+                    rr = Hal.raw_load_u64(repl + 8u64)
+                }
+                rs = 1u64
+                rc = Hal.raw_load_u64(repl)
+            }
+        } else {
+            // Balanced or right-heavy: in-order successor (leftmost of node.Right)
+            repl = right
+            let rl = Hal.raw_load_u64(repl)
+            if rl == 0u64 {
+                rp = repl
+                rs = 1u64
+                rc = Hal.raw_load_u64(repl + 8u64)
+            } else {
+                while rl != 0u64 {
+                    rp = repl
+                    repl = rl
+                    rl = Hal.raw_load_u64(repl)
+                }
+                rs = 0u64
+                rc = Hal.raw_load_u64(repl + 8u64)
+            }
+        }
+
+        if rp == repl {
+            if b64_avl_parent(repl) != node {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+            if rc != 0u64 {
+                if b64_avl_parent(rc) != repl {
+                    Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+                }
+                Hal.raw_store_u64(rc + 0x10u64, rp)
+            }
+        } else {
+            Hal.raw_store_u64(rp + (rs << 3u64), rc)
+            if rc != 0u64 {
+                if b64_avl_parent(rc) != repl {
+                    Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+                }
+                Hal.raw_store_u64(rc + 0x10u64, rp)
+            }
+        }
+
+        if repl != left {
+            if b64_avl_parent(left) != node {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+            Hal.raw_store_u64(repl, left)
+            b64_avl_set_parent_keep_bal(left, repl)
+        }
+        if repl != right {
+            if b64_avl_parent(right) != node {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+            Hal.raw_store_u64(repl + 8u64, right)
+            b64_avl_set_parent_keep_bal(right, repl)
+        }
+
+        Hal.raw_store_u64(repl + 0x10u64, node_pv)
+        if node_p == 0u64 {
+            if Hal.raw_load_u64(root) != node {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+            Hal.raw_store_u64(root, repl)
+        } else if Hal.raw_load_u64(node_p) == node {
+            Hal.raw_store_u64(node_p, repl)
+        } else if Hal.raw_load_u64(node_p + 8u64) == node {
+            Hal.raw_store_u64(node_p + 8u64, repl)
+        } else {
+            Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+        }
+        cur_p = rp
+        sb = if rs == 1u64 { 3u64 } else { 1u64 }
+    }
+
+    // Upward rebalance loop
+    let p = cur_p
+    while true {
+        let opp_sb = sb ^ 2u64
+        let pb = b64_avl_bal(p)
+        if pb == opp_sb {
+            b64_avl_set_bal(p, 0u64)
+            let np = b64_avl_parent(p)
+            if np == 0u64 { return }
+            if Hal.raw_load_u64(np + 8u64) == p {
+                sb = 3u64
+            } else if Hal.raw_load_u64(np) == p {
+                sb = 1u64
+            } else {
+                Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+            }
+            p = np
+        } else if pb == 0u64 {
+            b64_avl_set_bal(p, sb)
+            return
+        } else {
+            let d: u64 = if sb == 1u64 { 1u64 } else { 0u64 }
+            let sib = Hal.raw_load_u64(p + (d << 3u64))
+            let old_sib = b64_avl_bal(sib)
+            if old_sib == opp_sb {
+                // Double rotation (mirrors helper 0x2ad994)
+                let g = Hal.raw_load_u64(sib + ((d ^ 1u64) << 3u64))
+                let old_g = b64_avl_bal(g)
+                b64_avl_rotate(root, sib, d ^ 1u64)
+                b64_avl_rotate(root, p, d)
+                if old_g == sb {
+                    b64_avl_set_bal(p, opp_sb)
+                    b64_avl_set_bal(sib, 0u64)
+                } else if old_g == opp_sb {
+                    b64_avl_set_bal(p, 0u64)
+                    b64_avl_set_bal(sib, sb)
+                } else {
+                    b64_avl_set_bal(p, 0u64)
+                    b64_avl_set_bal(sib, 0u64)
+                }
+                b64_avl_set_bal(g, 0u64)
+                let np = b64_avl_parent(g)
+                if np == 0u64 { return }
+                if Hal.raw_load_u64(np + 8u64) == g {
+                    sb = 3u64
+                } else if Hal.raw_load_u64(np) == g {
+                    sb = 1u64
+                } else {
+                    Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+                }
+                p = np
+            } else {
+                // Single rotation
+                b64_avl_rotate(root, p, d)
+                if old_sib == 0u64 {
+                    b64_avl_set_bal(sib, opp_sb)
+                    return
+                }
+                b64_avl_set_bal(sib, 0u64)
+                b64_avl_set_bal(p, 0u64)
+                let np = b64_avl_parent(sib)
+                if np == 0u64 { return }
+                if Hal.raw_load_u64(np + 8u64) == sib {
+                    sb = 3u64
+                } else if Hal.raw_load_u64(np) == sib {
+                    sb = 1u64
+                } else {
+                    Hal.fastfail(FAST_FAIL_INVALID_BALANCED_TREE_B64)
+                }
+                p = np
+            }
+        }
+    }
+}
+
+// Pure array-backed AVL helpers for zero-stub unit testing (index 0 = NULL).
+// Node slots are encoded in left[i], right[i], parent[i], bal[i].
+@overflow(wrap)
+fn b64_avl_arr_rotate(
+    mut root: [u64],
+    mut left: [u64],
+    mut right: [u64],
+    mut parent: [u64],
+    p: u64,
+    d: u64,
+) {
+    let c = if d == 0u64 { left[p] } else { right[p] }
+    let b = if d == 0u64 { right[c] } else { left[c] }
+    if d == 0u64 { left[p] = b } else { right[p] = b }
+    if b != 0u64 { parent[b] = p }
+    let gp = parent[p]
+    if d == 0u64 { right[c] = p } else { left[c] = p }
+    parent[c] = gp
+    parent[p] = c
+    if gp == 0u64 {
+        root[0u64] = c
+    } else if left[gp] == p {
+        left[gp] = c
+    } else {
+        right[gp] = c
+    }
+}
+
+@overflow(wrap)
+pub fn b64_avl_arr_insert(
+    mut root: [u64],
+    mut left: [u64],
+    mut right: [u64],
+    mut parent: [u64],
+    mut bal: [u64],
+    p_in: u64,
+    is_right: bool,
+    node: u64,
+) {
+    left[node] = 0u64
+    right[node] = 0u64
+    parent[node] = p_in
+    bal[node] = 0u64
+    if p_in == 0u64 {
+        root[0u64] = node
+        return
+    }
+    let d: u64 = if is_right { 1u64 } else { 0u64 }
+    if d == 0u64 { left[p_in] = node } else { right[p_in] = node }
+    let cur = node
+    let p = p_in
+    while true {
+        let db: u64 = if d == 0u64 { 3u64 } else { 1u64 }
+        let old_b = bal[p]
+        if old_b == 0u64 {
+            bal[p] = db
+            cur = p
+            p = parent[p]
+            if p == 0u64 { return }
+            d = if left[p] != cur { 1u64 } else { 0u64 }
+        } else if old_b != db {
+            bal[p] = 0u64
+            return
+        } else {
+            if bal[cur] == old_b {
+                b64_avl_arr_rotate(mut root, mut left, mut right, mut parent, p, d)
+                bal[cur] = 0u64
+                bal[p] = 0u64
+            } else {
+                let g = if d == 0u64 { right[cur] } else { left[cur] }
+                let old_g = bal[g]
+                let s = old_b
+                let neg_s = s ^ 2u64
+                b64_avl_arr_rotate(mut root, mut left, mut right, mut parent, cur, d ^ 1u64)
+                b64_avl_arr_rotate(mut root, mut left, mut right, mut parent, p, d)
+                if old_g == s {
+                    bal[p] = neg_s
+                    bal[cur] = 0u64
+                } else if old_g == neg_s {
+                    bal[p] = 0u64
+                    bal[cur] = s
+                } else {
+                    bal[p] = 0u64
+                    bal[cur] = 0u64
+                }
+                bal[g] = 0u64
+            }
+            return
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn b64_avl_arr_remove(
+    mut root: [u64],
+    mut left: [u64],
+    mut right: [u64],
+    mut parent: [u64],
+    mut bal: [u64],
+    node: u64,
+) {
+    let cur_p: u64 = 0u64
+    let sb: u64 = 0u64
+    if left[node] == 0u64 || right[node] == 0u64 {
+        let child = if left[node] != 0u64 { left[node] } else { right[node] }
+        let p = parent[node]
+        if child != 0u64 {
+            parent[child] = p
+            bal[child] = 0u64
+        }
+        if p == 0u64 {
+            root[0u64] = child
+            return
+        }
+        if right[p] == node {
+            right[p] = child
+            sb = 3u64
+        } else {
+            left[p] = child
+            sb = 1u64
+        }
+        cur_p = p
+    } else {
+        let node_p = parent[node]
+        let node_b = bal[node]
+        let repl: u64 = 0u64
+        let rp: u64 = 0u64
+        let rs: u64 = 0u64
+        let rc: u64 = 0u64
+        if node_b == 3u64 {
+            repl = left[node]
+            if right[repl] == 0u64 {
+                rp = repl
+                rs = 0u64
+                rc = left[repl]
+            } else {
+                while right[repl] != 0u64 {
+                    rp = repl
+                    repl = right[repl]
+                }
+                rs = 1u64
+                rc = left[repl]
+            }
+        } else {
+            repl = right[node]
+            if left[repl] == 0u64 {
+                rp = repl
+                rs = 1u64
+                rc = right[repl]
+            } else {
+                while left[repl] != 0u64 {
+                    rp = repl
+                    repl = left[repl]
+                }
+                rs = 0u64
+                rc = right[repl]
+            }
+        }
+        if rp != repl {
+            if rs == 0u64 { left[rp] = rc } else { right[rp] = rc }
+        }
+        if rc != 0u64 {
+            parent[rc] = rp
+            bal[rc] = 0u64
+        }
+        if repl != left[node] {
+            left[repl] = left[node]
+            parent[left[node]] = repl
+        }
+        if repl != right[node] {
+            right[repl] = right[node]
+            parent[right[node]] = repl
+        }
+        parent[repl] = node_p
+        bal[repl] = node_b
+        if node_p == 0u64 {
+            root[0u64] = repl
+        } else if left[node_p] == node {
+            left[node_p] = repl
+        } else {
+            right[node_p] = repl
+        }
+        cur_p = rp
+        sb = if rs == 1u64 { 3u64 } else { 1u64 }
+    }
+    let p = cur_p
+    while true {
+        let opp_sb = sb ^ 2u64
+        let pb = bal[p]
+        if pb == opp_sb {
+            bal[p] = 0u64
+            let np = parent[p]
+            if np == 0u64 { return }
+            sb = if right[np] == p { 3u64 } else { 1u64 }
+            p = np
+        } else if pb == 0u64 {
+            bal[p] = sb
+            return
+        } else {
+            let d: u64 = if sb == 1u64 { 1u64 } else { 0u64 }
+            let sib = if d == 0u64 { left[p] } else { right[p] }
+            let old_sib = bal[sib]
+            if old_sib == opp_sb {
+                let g = if d == 0u64 { right[sib] } else { left[sib] }
+                let old_g = bal[g]
+                b64_avl_arr_rotate(mut root, mut left, mut right, mut parent, sib, d ^ 1u64)
+                b64_avl_arr_rotate(mut root, mut left, mut right, mut parent, p, d)
+                if old_g == sb {
+                    bal[p] = opp_sb
+                    bal[sib] = 0u64
+                } else if old_g == opp_sb {
+                    bal[p] = 0u64
+                    bal[sib] = sb
+                } else {
+                    bal[p] = 0u64
+                    bal[sib] = 0u64
+                }
+                bal[g] = 0u64
+                let np = parent[g]
+                if np == 0u64 { return }
+                sb = if right[np] == g { 3u64 } else { 1u64 }
+                p = np
+            } else {
+                b64_avl_arr_rotate(mut root, mut left, mut right, mut parent, p, d)
+                if old_sib == 0u64 {
+                    bal[sib] = opp_sb
+                    return
+                }
+                bal[sib] = 0u64
+                bal[p] = 0u64
+                let np = parent[sib]
+                if np == 0u64 { return }
+                sb = if right[np] == sib { 3u64 } else { 1u64 }
+                p = np
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// G5 — Misc Rtl* Functions (NT-BATCH64-0011..0014)
+// ---------------------------------------------------------------------------
+
+// Helper for RtlNormalizeSecurityDescriptor mirroring 0x880bc0 with QUIRK-NSD-0001:
+// duplicate checking walks the first `out_count` ACEs of the SOURCE ACL (src + 8).
+@overflow(wrap)
+fn b64_mem_eq(a: u64, b: u64, len: u64) -> bool needs { Hal } {
+    let i: u64 = 0u64
+    while i < len {
+        if Hal.raw_load_u8(a + i) != Hal.raw_load_u8(b + i) { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+@overflow(wrap)
+fn b64_normalize_acl_mem(dst: u64, src: u64, check_only: bool, mut out_sz: [u32]) -> bool needs { Hal } {
+    let src_rev = Hal.raw_load_u8(src)
+    let src_sbz1 = Hal.raw_load_u8(src + 1u64)
+    let src_sz = Hal.raw_load_u16(src + 2u64).to_u32()
+    let src_cnt = Hal.raw_load_u16(src + 4u64).to_u32()
+    let src_sbz2 = Hal.raw_load_u16(src + 6u64)
+
+    let changed = false
+    let src_off: u64 = 8u64
+    let dst_off: u32 = 8u32
+    let out_cnt: u32 = 0u32
+    let i: u32 = 0u32
+    while i < src_cnt {
+        let ace = src + src_off
+        let ace_type = Hal.raw_load_u8(ace)
+        let ace_sz = Hal.raw_load_u16(ace + 2u64).to_u32()
+        let is_dup = false
+        if ace_type == 0u8 {
+            // QUIRK-NSD-0001: walk first out_cnt ACEs of SOURCE ACL (src + 8).
+            let c_off: u64 = 8u64
+            let j: u32 = 0u32
+            while j < out_cnt {
+                let cand = src + c_off
+                let c_type = Hal.raw_load_u8(cand)
+                let c_sz = Hal.raw_load_u16(cand + 2u64).to_u32()
+                if c_type == 0u8 && c_sz == ace_sz && b64_mem_eq(cand, ace, ace_sz.to_u64()) {
+                    is_dup = true
+                    break
+                }
+                c_off = c_off + c_sz.to_u64()
+                j = j + 1u32
+            }
+        }
+        if is_dup {
+            changed = true
+            if check_only {
+                out_sz[0u64] = 0u32
+                return true
+            }
+        } else {
+            if !check_only {
+                let _ = rtl_copy_memory_impl(dst + dst_off.to_u64(), ace, ace_sz.to_u64())
+            }
+            dst_off = dst_off + ace_sz
+            out_cnt = out_cnt + 1u32
+        }
+        src_off = src_off + ace_sz.to_u64()
+        i = i + 1u32
+    }
+    let aligned_sz = b63_align4_u32(dst_off)
+    if aligned_sz != src_sz {
+        changed = true
+    } else {
+        let pi = dst_off
+        while pi < aligned_sz {
+            if Hal.raw_load_u8(src + pi.to_u64()) != 0u8 {
+                changed = true
+                break
+            }
+            pi = pi + 1u32
+        }
+    }
+    if !check_only {
+        let zi = dst_off
+        while zi < aligned_sz {
+            Hal.raw_store_u8(dst + zi.to_u64(), 0u8)
+            zi = zi + 1u32
+        }
+        Hal.raw_store_u8(dst, src_rev)
+        Hal.raw_store_u8(dst + 1u64, src_sbz1)
+        Hal.raw_store_u16(dst + 2u64, aligned_sz.to_u16())
+        Hal.raw_store_u16(dst + 4u64, out_cnt.to_u16())
+        Hal.raw_store_u16(dst + 6u64, src_sbz2)
+    }
+    out_sz[0u64] = aligned_sz
+    changed
+}
+
+@export("nb_fast_RtlNormalizeSecurityDescriptor")
+@overflow(wrap)
+pub fn nb_fast_rtl_normalize_security_descriptor(
+    sd_ptr: u64,
+    sd_len: u32,
+    out_sd_ptr: u64,
+    out_sd_len: u64,
+    check_only: u8,
+) -> u8 needs { Hal } {
+    let nt_base = Hal.image_base()
+    let orig_sd = Hal.raw_load_u64(sd_ptr)
+    if Hal.call_va2(nt_base + NT_RVA_B64_SE_VALID_SD, sd_len.to_u64(), orig_sd).to_u8() == 0u8 {
+        return 0u8
+    }
+    let chk = check_only != 0u8
+    let new_sd: u64 = 0u64
+    let allocated = false
+    if !chk {
+        let existing: u64 = if out_sd_ptr != 0u64 { Hal.raw_load_u64(out_sd_ptr) } else { 0u64 }
+        if existing != 0u64 {
+            new_sd = existing
+        } else {
+            new_sd = Hal.call_va3(nt_base + NT_RVA_B63_EX_ALLOC_POOL2, 0x100u64, sd_len.to_u64(), TAG_SESD_B64)
+            if new_sd == 0u64 { return 0u8 }
+            allocated = true
+        }
+        let _ = rtl_copy_memory_impl(new_sd, orig_sd, 20u64)
+    }
+
+    let cursor: u32 = 0x14u32
+    let changed = false
+    let sz_arr: [u32; 1] = [0u32]
+
+    // Canonical order: SACL -> DACL -> Owner -> Group
+    let sacl_off = Hal.raw_load_u32(orig_sd + 12u64)
+    if sacl_off != 0u32 {
+        let sacl = orig_sd + sacl_off.to_u64()
+        if Hal.raw_load_u16(sacl + 4u64) == 0u16 {
+            changed = true
+            if chk { return 1u8 }
+            Hal.raw_store_u32(new_sd + 12u64, 0u32)
+        } else {
+            if sacl_off != cursor {
+                changed = true
+                if chk { return 1u8 }
+            }
+            let dst_s: u64 = if chk { 0u64 } else { new_sd + cursor.to_u64() }
+            if b64_normalize_acl_mem(dst_s, sacl, chk, mut sz_arr) {
+                changed = true
+                if chk { return 1u8 }
+            }
+            if !chk { Hal.raw_store_u32(new_sd + 12u64, cursor) }
+            cursor = cursor + sz_arr[0u64]
+        }
+    }
+
+    let dacl_off = Hal.raw_load_u32(orig_sd + 16u64)
+    if dacl_off != 0u32 {
+        let dacl = orig_sd + dacl_off.to_u64()
+        if dacl_off != cursor {
+            changed = true
+            if chk { return 1u8 }
+        }
+        let dst_d: u64 = if chk { 0u64 } else { new_sd + cursor.to_u64() }
+        if b64_normalize_acl_mem(dst_d, dacl, chk, mut sz_arr) {
+            changed = true
+            if chk { return 1u8 }
+        }
+        if !chk { Hal.raw_store_u32(new_sd + 16u64, cursor) }
+        cursor = cursor + sz_arr[0u64]
+    }
+
+    let owner_off = Hal.raw_load_u32(orig_sd + 4u64)
+    if owner_off != 0u32 {
+        if owner_off != cursor {
+            changed = true
+            if chk { return 1u8 }
+        }
+        let owner = orig_sd + owner_off.to_u64()
+        let len = 8u32 + 4u32 * Hal.raw_load_u8(owner + 1u64).to_u32()
+        if !chk {
+            Hal.raw_store_u32(new_sd + 4u64, cursor)
+            let _ = rtl_copy_memory_impl(new_sd + cursor.to_u64(), owner, len.to_u64())
+        }
+        cursor = cursor + len
+    }
+
+    let group_off = Hal.raw_load_u32(orig_sd + 8u64)
+    if group_off != 0u32 {
+        if group_off != cursor {
+            changed = true
+            if chk { return 1u8 }
+        }
+        let group = orig_sd + group_off.to_u64()
+        let len = 8u32 + 4u32 * Hal.raw_load_u8(group + 1u64).to_u32()
+        if !chk {
+            Hal.raw_store_u32(new_sd + 8u64, cursor)
+            let _ = rtl_copy_memory_impl(new_sd + cursor.to_u64(), group, len.to_u64())
+        }
+        cursor = cursor + len
+    }
+
+    if chk {
+        return if changed { 1u8 } else { 0u8 }
+    }
+    if !changed {
+        if allocated {
+            let _ = Hal.call_va2(nt_base + NT_RVA_B64_EX_FREE_POOL_TAG, new_sd, 0u64)
+        }
+        return 0u8
+    }
+    if out_sd_ptr == 0u64 {
+        let _ = Hal.call_va2(nt_base + NT_RVA_B64_EX_FREE_POOL_TAG, orig_sd, 0u64)
+        Hal.raw_store_u64(sd_ptr, new_sd)
+    } else if allocated {
+        Hal.raw_store_u64(out_sd_ptr, new_sd)
+    }
+    if out_sd_len != 0u64 {
+        Hal.raw_store_u32(out_sd_len, cursor)
+    }
+    1u8
+}
+
+// Pure slice helpers for RtlNormalizeSecurityDescriptor (incl. QUIRK-NSD-0001).
+@overflow(wrap)
+fn b64_normalize_acl_slice(
+    src: [u8],
+    src_base: u64,
+    mut dst: [u8],
+    dst_base: u64,
+    check_only: bool,
+    mut out_sz: [u32],
+) -> bool {
+    let src_rev = src[src_base]
+    let src_sbz1 = src[src_base + 1u64]
+    let src_sz = b64_slice_load_u16(src, src_base + 2u64).to_u32()
+    let src_cnt = b64_slice_load_u16(src, src_base + 4u64).to_u32()
+    let src_sbz2 = b64_slice_load_u16(src, src_base + 6u64)
+
+    let changed = false
+    let src_off: u64 = 8u64
+    let dst_off: u32 = 8u32
+    let out_cnt: u32 = 0u32
+    let i: u32 = 0u32
+    while i < src_cnt {
+        let ace_base = src_base + src_off
+        let ace_type = src[ace_base]
+        let ace_sz = b64_slice_load_u16(src, ace_base + 2u64).to_u32()
+        let is_dup = false
+        if ace_type == 0u8 {
+            // QUIRK-NSD-0001: compare against first out_cnt ACEs of SOURCE ACL.
+            let c_off: u64 = 8u64
+            let j: u32 = 0u32
+            while j < out_cnt {
+                let cb = src_base + c_off
+                let ct = src[cb]
+                let cs = b64_slice_load_u16(src, cb + 2u64).to_u32()
+                if ct == 0u8 && cs == ace_sz {
+                    let eq = true
+                    let k: u32 = 0u32
+                    while k < ace_sz {
+                        if src[cb + k.to_u64()] != src[ace_base + k.to_u64()] {
+                            eq = false
+                            break
+                        }
+                        k = k + 1u32
+                    }
+                    if eq {
+                        is_dup = true
+                        break
+                    }
+                }
+                c_off = c_off + cs.to_u64()
+                j = j + 1u32
+            }
+        }
+        if is_dup {
+            changed = true
+            if check_only {
+                out_sz[0u64] = 0u32
+                return true
+            }
+        } else {
+            if !check_only {
+                let k: u32 = 0u32
+                while k < ace_sz {
+                    dst[dst_base + dst_off.to_u64() + k.to_u64()] = src[ace_base + k.to_u64()]
+                    k = k + 1u32
+                }
+            }
+            dst_off = dst_off + ace_sz
+            out_cnt = out_cnt + 1u32
+        }
+        src_off = src_off + ace_sz.to_u64()
+        i = i + 1u32
+    }
+    let aligned_sz = b63_align4_u32(dst_off)
+    if aligned_sz != src_sz {
+        changed = true
+    } else {
+        let pi = dst_off
+        while pi < aligned_sz {
+            if src[src_base + pi.to_u64()] != 0u8 {
+                changed = true
+                break
+            }
+            pi = pi + 1u32
+        }
+    }
+    if !check_only {
+        let zi = dst_off
+        while zi < aligned_sz {
+            dst[dst_base + zi.to_u64()] = 0u8
+            zi = zi + 1u32
+        }
+        dst[dst_base] = src_rev
+        dst[dst_base + 1u64] = src_sbz1
+        b64_slice_store_u16(mut dst, dst_base + 2u64, aligned_sz.to_u16())
+        b64_slice_store_u16(mut dst, dst_base + 4u64, out_cnt.to_u16())
+        b64_slice_store_u16(mut dst, dst_base + 6u64, src_sbz2)
+    }
+    out_sz[0u64] = aligned_sz
+    changed
+}
+
+@overflow(wrap)
+pub fn b64_normalize_sd_slice(src: [u8], mut dst: [u8], mut out_len: [u32], check_only: bool) -> u8 {
+    if !check_only {
+        let hi: u64 = 0u64
+        while hi < 20u64 {
+            dst[hi] = src[hi]
+            hi = hi + 1u64
+        }
+    }
+    let cursor: u32 = 0x14u32
+    let changed = false
+    let sz_arr: [u32; 1] = [0u32]
+
+    let sacl_off = b64_slice_load_u32(src, 12u64)
+    if sacl_off != 0u32 {
+        let sb = sacl_off.to_u64()
+        if b64_slice_load_u16(src, sb + 4u64) == 0u16 {
+            changed = true
+            if check_only { return 1u8 }
+            b64_slice_store_u32(mut dst, 12u64, 0u32)
+        } else {
+            if sacl_off != cursor {
+                changed = true
+                if check_only { return 1u8 }
+            }
+            if b64_normalize_acl_slice(src, sb, mut dst, cursor.to_u64(), check_only, mut sz_arr) {
+                changed = true
+                if check_only { return 1u8 }
+            }
+            if !check_only { b64_slice_store_u32(mut dst, 12u64, cursor) }
+            cursor = cursor + sz_arr[0u64]
+        }
+    }
+    let dacl_off = b64_slice_load_u32(src, 16u64)
+    if dacl_off != 0u32 {
+        let db = dacl_off.to_u64()
+        if dacl_off != cursor {
+            changed = true
+            if check_only { return 1u8 }
+        }
+        if b64_normalize_acl_slice(src, db, mut dst, cursor.to_u64(), check_only, mut sz_arr) {
+            changed = true
+            if check_only { return 1u8 }
+        }
+        if !check_only { b64_slice_store_u32(mut dst, 16u64, cursor) }
+        cursor = cursor + sz_arr[0u64]
+    }
+    let owner_off = b64_slice_load_u32(src, 4u64)
+    if owner_off != 0u32 {
+        if owner_off != cursor {
+            changed = true
+            if check_only { return 1u8 }
+        }
+        let ob = owner_off.to_u64()
+        let len = 8u32 + 4u32 * src[ob + 1u64].to_u32()
+        if !check_only {
+            b64_slice_store_u32(mut dst, 4u64, cursor)
+            let k: u32 = 0u32
+            while k < len {
+                dst[cursor.to_u64() + k.to_u64()] = src[ob + k.to_u64()]
+                k = k + 1u32
+            }
+        }
+        cursor = cursor + len
+    }
+    let group_off = b64_slice_load_u32(src, 8u64)
+    if group_off != 0u32 {
+        if group_off != cursor {
+            changed = true
+            if check_only { return 1u8 }
+        }
+        let gb = group_off.to_u64()
+        let len = 8u32 + 4u32 * src[gb + 1u64].to_u32()
+        if !check_only {
+            b64_slice_store_u32(mut dst, 8u64, cursor)
+            let k: u32 = 0u32
+            while k < len {
+                dst[cursor.to_u64() + k.to_u64()] = src[gb + k.to_u64()]
+                k = k + 1u32
+            }
+        }
+        cursor = cursor + len
+    }
+    if check_only { return if changed { 1u8 } else { 0u8 } }
+    if !changed { return 0u8 }
+    out_len[0u64] = cursor
+    1u8
+}
+
+// ---------------------------------------------------------------------------
+// RtlFindUnicodePrefix (NT-BATCH64-0012)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn b64_pfx_name_count_slice(name: [u16], chars: u32) -> i16 {
+    if chars <= 1u32 { return 1i16 }
+    let limit = chars - 1u32
+    let count: u32 = 1u32
+    let i: u32 = 0u32
+    while i < limit {
+        if name[i.to_u64()] == 0x005Cu16 {
+            count = count + 1u32
+        }
+        i = i + 1u32
+    }
+    count.to_i16()
+}
+
+@overflow(wrap)
+fn b64_pfx_name_count_mem(us: u64) -> i16 needs { Hal } {
+    let chars = (Hal.raw_load_u16(us) >> 1u16).to_u32()
+    if chars <= 1u32 { return 1i16 }
+    let buf = Hal.raw_load_u64(us + 8u64)
+    let limit = chars - 1u32
+    let count: u32 = 1u32
+    let i: u32 = 0u32
+    while i < limit {
+        if Hal.raw_load_u16(buf + i.to_u64() * 2u64) == 0x005Cu16 {
+            count = count + 1u32
+        }
+        i = i + 1u32
+    }
+    count.to_i16()
+}
+
+@overflow(wrap)
+fn b64_pfx_upcase_mem(ch: u16, upcase_tbl_slot: u64) -> u16 needs { Hal } {
+    if ch >= 0x0061u16 && ch <= 0x007Au16 {
+        return ch - 0x0020u16
+    }
+    if ch < 0x00C0u16 {
+        return ch
+    }
+    let tbl = Hal.raw_load_u64(upcase_tbl_slot)
+    if tbl == 0u64 {
+        let silo = Hal.call_va0(Hal.image_base() + NT_RVA_B63_SILO_GLOBALS)
+        tbl = Hal.raw_load_u64(silo + 0x4B0u64)
+        Hal.raw_store_u64(upcase_tbl_slot, tbl)
+    }
+    if tbl == 0u64 { return ch }
+    let l1 = Hal.raw_load_u16(tbl + (ch >> 8u16).to_u64() * 2u64).to_u32()
+    let l2 = Hal.raw_load_u16(tbl + (l1 + ((ch >> 4u16) & 0x0Fu16).to_u32()).to_u64() * 2u64).to_u32()
+    let delta = Hal.raw_load_u16(tbl + (l2 + (ch & 0x0Fu16).to_u32()).to_u64() * 2u64)
+    ch + delta
+}
+
+// Returns: 0 = Lt, 1 = Prefix, 2 = Equal, 3 = Gt.
+@overflow(wrap)
+fn b64_pfx_compare_mem(prefix_us: u64, name_us: u64, ci_idx: u32, upcase_tbl_slot: u64) -> u32 needs { Hal } {
+    let p_len = (Hal.raw_load_u16(prefix_us) >> 1u16).to_u32()
+    let p_buf = Hal.raw_load_u64(prefix_us + 8u64)
+    let n_len = (Hal.raw_load_u16(name_us) >> 1u16).to_u32()
+    let n_buf = Hal.raw_load_u64(name_us + 8u64)
+
+    if p_len == 1u32 && n_len > 1u32
+        && Hal.raw_load_u16(p_buf) == 0x005Cu16
+        && Hal.raw_load_u16(n_buf) == 0x005Cu16 {
+        return 1u32
+    }
+
+    let min_len = if p_len < n_len { p_len } else { n_len }
+    let i: u32 = 0u32
+    while i < min_len {
+        let c1 = Hal.raw_load_u16(p_buf + i.to_u64() * 2u64)
+        let c2 = Hal.raw_load_u16(n_buf + i.to_u64() * 2u64)
+        if i >= ci_idx {
+            c1 = b64_pfx_upcase_mem(c1, upcase_tbl_slot)
+            c2 = b64_pfx_upcase_mem(c2, upcase_tbl_slot)
+        }
+        if c1 != c2 {
+            // '\\' sorts strictly less than all other code units.
+            if c1 == 0x005Cu16 { return 0u32 }
+            if c2 == 0x005Cu16 { return 3u32 }
+            return if c1 < c2 { 0u32 } else { 3u32 }
+        }
+        i = i + 1u32
+    }
+    if p_len == n_len { return 2u32 }
+    if p_len < n_len {
+        if Hal.raw_load_u16(n_buf + p_len.to_u64() * 2u64) == 0x005Cu16 {
+            return 1u32
+        }
+        return 0u32
+    }
+    3u32
+}
+
+@export("nb_fast_RtlFindUnicodePrefix")
+@overflow(wrap)
+pub fn nb_fast_rtl_find_unicode_prefix(table: u64, full_name: u64, case_in_sensitive_index: u32) -> u64 needs { Hal } {
+    let nt_base = Hal.image_base()
+    let name_count = b64_pfx_name_count_mem(full_name)
+    let upcase_slot: [u64; 1] = [0u64]
+    let upcase_ptr = Hal.buf_ptr(mut upcase_slot)
+
+    let prev_tree = table
+    let tree = Hal.raw_load_u64(table + 0x08u64)
+    while tree != 0u64 && Hal.raw_load_u16(tree + 0x02u64).to_i16() > name_count {
+        prev_tree = tree
+        tree = Hal.raw_load_u64(tree + 0x08u64)
+    }
+
+    while tree != 0u64 && Hal.raw_load_u16(tree + 0x02u64).to_i16() > 0i16 {
+        let links = tree + 0x18u64
+        while links != 0u64 {
+            let entry = links - 0x18u64
+            let pfx = Hal.raw_load_u64(entry + 0x30u64)
+            let cmp = b64_pfx_compare_mem(pfx, full_name, 0u32, upcase_ptr)
+            if cmp == 0u32 {
+                links = Hal.raw_load_u64(links + 0x10u64)
+            } else if cmp == 3u32 {
+                links = Hal.raw_load_u64(links + 0x08u64)
+            } else {
+                if case_in_sensitive_index == 0u32 {
+                    if Hal.raw_load_u16(entry) == 0x0802u16 {
+                        let next = Hal.raw_load_u64(tree + 0x08u64)
+                        Hal.raw_store_u16(tree, 0x0802u16)
+                        Hal.raw_store_u64(tree + 0x08u64, 0u64)
+                        let new_root = Hal.call_va1(nt_base + NT_RVA_B64_RTL_SPLAY, entry + 0x18u64) - 0x18u64
+                        Hal.raw_store_u16(new_root, 0x0801u16)
+                        Hal.raw_store_u64(prev_tree + 0x08u64, new_root)
+                        Hal.raw_store_u64(new_root + 0x08u64, next)
+                        return new_root
+                    }
+                    return entry
+                }
+                let cand = entry
+                while true {
+                    let cpfx = Hal.raw_load_u64(cand + 0x30u64)
+                    let ccmp = b64_pfx_compare_mem(cpfx, full_name, case_in_sensitive_index, upcase_ptr)
+                    if ccmp == 1u32 || ccmp == 2u32 {
+                        return cand
+                    }
+                    cand = Hal.raw_load_u64(cand + 0x10u64)
+                    if cand == 0u64 || cand == entry {
+                        break
+                    }
+                }
+                break
+            }
+        }
+        prev_tree = tree
+        tree = Hal.raw_load_u64(tree + 0x08u64)
+    }
+    0u64
+}
+
+// ---------------------------------------------------------------------------
+// RtlGenerateClass5Guid (NT-BATCH64-0013 — pure SHA-1 via batch56, zero pool!)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn b64_sha1_push_byte(
+    mut block: [u8],
+    mut pos: [u64],
+    st: [u32; 5],
+    b: u8,
+) -> [u32; 5] {
+    let p = pos[0u64]
+    block[p] = b
+    p = p + 1u64
+    if p == 64u64 {
+        let w: [u32; 16] = [0u32; 16]
+        let k: u64 = 0u64
+        while k < 16u64 {
+            let off = k * 4u64
+            w[k] = (block[off].to_u32() << 24u32)
+                | (block[off + 1u64].to_u32() << 16u32)
+                | (block[off + 2u64].to_u32() << 8u32)
+                | block[off + 3u64].to_u32()
+            k = k + 1u64
+        }
+        pos[0u64] = 0u64
+        return sha1_compress_block_b56(st, w)
+    }
+    pos[0u64] = p
+    st
+}
+
+@overflow(wrap)
+fn b64_sha1_finalize(
+    mut block: [u8],
+    mut pos: [u64],
+    st_in: [u32; 5],
+    total_bytes: u64,
+) -> [u32; 5] {
+    let st = st_in
+    let total_bits = total_bytes << 3u64
+    st = b64_sha1_push_byte(mut block, mut pos, st, 0x80u8)
+    while pos[0u64] != 56u64 {
+        st = b64_sha1_push_byte(mut block, mut pos, st, 0u8)
+    }
+    let s: u64 = 8u64
+    while s > 0u64 {
+        s = s - 1u64
+        let bv = ((total_bits >> (s * 8u64)) & 0xFFu64).to_u8()
+        st = b64_sha1_push_byte(mut block, mut pos, st, bv)
+    }
+    st
+}
+
+// Pure slice helper computing RFC 4122 v5 GUID (16 LE bytes) from LE namespace GUID + msg.
+@overflow(wrap)
+pub fn b64_uuid5_slice(ns_le: [u8], msg: [u8], msg_len: u32, mut out_le: [u8]) {
+    let st: [u32; 5] = [
+        0x6745_2301u32,
+        0xEFCD_AB89u32,
+        0x98BA_DCFEu32,
+        0x1032_5476u32,
+        0xC3D2_E1F0u32,
+    ]
+    let block: [u8; 64] = [0u8; 64]
+    let pos: [u64; 1] = [0u64]
+
+    // Convert namespace GUID from LE to RFC 4122 big-endian wire order.
+    let ns_be: [u8; 16] = [
+        ns_le[3u64], ns_le[2u64], ns_le[1u64], ns_le[0u64],
+        ns_le[5u64], ns_le[4u64],
+        ns_le[7u64], ns_le[6u64],
+        ns_le[8u64], ns_le[9u64], ns_le[10u64], ns_le[11u64],
+        ns_le[12u64], ns_le[13u64], ns_le[14u64], ns_le[15u64],
+    ]
+    let ni: u64 = 0u64
+    while ni < 16u64 {
+        st = b64_sha1_push_byte(mut block, mut pos, st, ns_be[ni])
+        ni = ni + 1u64
+    }
+    let mi: u32 = 0u32
+    while mi < msg_len {
+        st = b64_sha1_push_byte(mut block, mut pos, st, msg[mi.to_u64()])
+        mi = mi + 1u32
+    }
+    st = b64_sha1_finalize(mut block, mut pos, st, 16u64 + msg_len.to_u64())
+
+    // Store digest[0..16] into Windows LE GUID with version=5 & variant=10xx.
+    b64_slice_store_u32(mut out_le, 0u64, st[0])
+    b64_slice_store_u16(mut out_le, 4u64, (st[1] >> 16u32).to_u16())
+    b64_slice_store_u16(mut out_le, 6u64, ((st[1] & 0x0FFFu32) | 0x5000u32).to_u16())
+    out_le[8u64] = (((st[2] >> 24u32) & 0x3Fu32) | 0x80u32).to_u8()
+    out_le[9u64] = ((st[2] >> 16u32) & 0xFFu32).to_u8()
+    out_le[10u64] = ((st[2] >> 8u32) & 0xFFu32).to_u8()
+    out_le[11u64] = (st[2] & 0xFFu32).to_u8()
+    out_le[12u64] = ((st[3] >> 24u32) & 0xFFu32).to_u8()
+    out_le[13u64] = ((st[3] >> 16u32) & 0xFFu32).to_u8()
+    out_le[14u64] = ((st[3] >> 8u32) & 0xFFu32).to_u8()
+    out_le[15u64] = (st[3] & 0xFFu32).to_u8()
+}
+
+@export("nb_fast_RtlGenerateClass5Guid")
+@overflow(wrap)
+pub fn nb_fast_rtl_generate_class5_guid(
+    namespace_guid: u64,
+    buffer: u64,
+    buffer_size: u32,
+    result_guid: u64,
+) -> i32 needs { Hal } {
+    if namespace_guid == 0u64 { return STATUS_INVALID_PARAMETER_1_B64 }
+    if result_guid == 0u64 { return STATUS_INVALID_PARAMETER_4_B64 }
+    if buffer == 0u64 && buffer_size != 0u32 { return STATUS_INVALID_PARAMETER_3_B64 }
+
+    let st: [u32; 5] = [
+        0x6745_2301u32,
+        0xEFCD_AB89u32,
+        0x98BA_DCFEu32,
+        0x1032_5476u32,
+        0xC3D2_E1F0u32,
+    ]
+    let block: [u8; 64] = [0u8; 64]
+    let pos: [u64; 1] = [0u64]
+
+    let ns_be: [u8; 16] = [
+        Hal.raw_load_u8(namespace_guid + 3u64),
+        Hal.raw_load_u8(namespace_guid + 2u64),
+        Hal.raw_load_u8(namespace_guid + 1u64),
+        Hal.raw_load_u8(namespace_guid),
+        Hal.raw_load_u8(namespace_guid + 5u64),
+        Hal.raw_load_u8(namespace_guid + 4u64),
+        Hal.raw_load_u8(namespace_guid + 7u64),
+        Hal.raw_load_u8(namespace_guid + 6u64),
+        Hal.raw_load_u8(namespace_guid + 8u64),
+        Hal.raw_load_u8(namespace_guid + 9u64),
+        Hal.raw_load_u8(namespace_guid + 10u64),
+        Hal.raw_load_u8(namespace_guid + 11u64),
+        Hal.raw_load_u8(namespace_guid + 12u64),
+        Hal.raw_load_u8(namespace_guid + 13u64),
+        Hal.raw_load_u8(namespace_guid + 14u64),
+        Hal.raw_load_u8(namespace_guid + 15u64),
+    ]
+    let ni: u64 = 0u64
+    while ni < 16u64 {
+        st = b64_sha1_push_byte(mut block, mut pos, st, ns_be[ni])
+        ni = ni + 1u64
+    }
+    let mi: u32 = 0u32
+    while mi < buffer_size {
+        st = b64_sha1_push_byte(mut block, mut pos, st, Hal.raw_load_u8(buffer + mi.to_u64()))
+        mi = mi + 1u32
+    }
+    st = b64_sha1_finalize(mut block, mut pos, st, 16u64 + buffer_size.to_u64())
+
+    Hal.raw_store_u32(result_guid, st[0])
+    Hal.raw_store_u16(result_guid + 4u64, (st[1] >> 16u32).to_u16())
+    Hal.raw_store_u16(result_guid + 6u64, ((st[1] & 0x0FFFu32) | 0x5000u32).to_u16())
+    Hal.raw_store_u8(result_guid + 8u64, (((st[2] >> 24u32) & 0x3Fu32) | 0x80u32).to_u8())
+    Hal.raw_store_u8(result_guid + 9u64, ((st[2] >> 16u32) & 0xFFu32).to_u8())
+    Hal.raw_store_u8(result_guid + 10u64, ((st[2] >> 8u32) & 0xFFu32).to_u8())
+    Hal.raw_store_u8(result_guid + 11u64, (st[2] & 0xFFu32).to_u8())
+    Hal.raw_store_u8(result_guid + 12u64, ((st[3] >> 24u32) & 0xFFu32).to_u8())
+    Hal.raw_store_u8(result_guid + 13u64, ((st[3] >> 16u32) & 0xFFu32).to_u8())
+    Hal.raw_store_u8(result_guid + 14u64, ((st[3] >> 8u32) & 0xFFu32).to_u8())
+    Hal.raw_store_u8(result_guid + 15u64, (st[3] & 0xFFu32).to_u8())
+    STATUS_SUCCESS_B63
+}
+
+// ---------------------------------------------------------------------------
+// RtlGetProductInfo (NT-BATCH64-0014)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn b64_cmp_ver4(a0: u32, a1: u32, a2: u32, a3: u32, b0: u32, b1: u32, b2: u32, b3: u32) -> i32 {
+    if a0 != b0 { return if a0 < b0 { -1i32 } else { 1i32 } }
+    if a1 != b1 { return if a1 < b1 { -1i32 } else { 1i32 } }
+    if a2 != b2 { return if a2 < b2 { -1i32 } else { 1i32 } }
+    if a3 != b3 { return if a3 < b3 { -1i32 } else { 1i32 } }
+    0i32
+}
+
+// Pure mapping lookup helper: last matching 20-byte record with req_ver < rec.ver wins.
+@overflow(wrap)
+pub fn b64_product_info_map_slice(
+    os_major: u32,
+    os_minor: u32,
+    sp_major: u32,
+    sp_minor: u32,
+    prod_info: u32,
+    map_buf: [u8],
+    ret_len: u32,
+) -> u32 {
+    let mapped: u32 = 0u32
+    let off: u32 = 0u32
+    while off + 20u32 <= ret_len {
+        let base = off.to_u64()
+        let v0 = b64_slice_load_u32(map_buf, base)
+        let v1 = b64_slice_load_u32(map_buf, base + 4u64)
+        let v2 = b64_slice_load_u32(map_buf, base + 8u64)
+        let v3 = b64_slice_load_u32(map_buf, base + 12u64)
+        let leg = b64_slice_load_u32(map_buf, base + 16u64)
+        if b64_cmp_ver4(os_major, os_minor, sp_major, sp_minor, v0, v1, v2, v3) < 0i32 {
+            mapped = leg
+        }
+        off = off + 20u32
+    }
+    if mapped != 0u32 { mapped } else { prod_info }
+}
+
+@export("nb_fast_RtlGetProductInfo")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_product_info(
+    os_major: u32,
+    os_minor: u32,
+    sp_major: u32,
+    sp_minor: u32,
+    returned_product_type: u64,
+) -> u8 needs { Hal } {
+    if returned_product_type == 0u64 { return 0u8 }
+    Hal.raw_store_u32(returned_product_type, 0u32)
+    // Vista baseline check: [6, 0, 0, 0].
+    if b64_cmp_ver4(os_major, os_minor, sp_major, sp_minor, 6u32, 0u32, 0u32, 0u32) < 0i32 {
+        return 0u8
+    }
+
+    let nt_base = Hal.image_base()
+    let zw_lic = nt_base + NT_RVA_B64_ZW_QUERY_LIC_VALUE
+    let us_slot: [u64; 2] = [0u64; 2]
+    let us_ptr = Hal.buf_ptr(mut us_slot)
+    let type_slot: [u64; 1] = [0u64]
+    let type_ptr = Hal.buf_ptr(mut type_slot)
+    let ret_slot: [u64; 1] = [0u64]
+    let ret_ptr = Hal.buf_ptr(mut ret_slot)
+    let val_slot: [u64; 1] = [0u64]
+    let val_ptr = Hal.buf_ptr(mut val_slot)
+
+    // Build "Kernel-ProductInfo" (18 chars = 36 bytes) on stack.
+    let s1_buf: [u64; 5] = [0u64; 5]
+    let s1_ptr = Hal.buf_ptr(mut s1_buf)
+    let s1_chars: [u16; 18] = [
+        0x004Bu16, 0x0065u16, 0x0072u16, 0x006Eu16, 0x0065u16, 0x006Cu16, 0x002Du16,
+        0x0050u16, 0x0072u16, 0x006Fu16, 0x0064u16, 0x0075u16, 0x0063u16, 0x0074u16,
+        0x0049u16, 0x006Eu16, 0x0066u16, 0x006Fu16,
+    ]
+    let i1: u64 = 0u64
+    while i1 < 18u64 {
+        Hal.raw_store_u16(s1_ptr + i1 * 2u64, s1_chars[i1])
+        i1 = i1 + 1u64
+    }
+    Hal.raw_store_u16(us_ptr, 36u16)
+    Hal.raw_store_u16(us_ptr + 2u64, 38u16)
+    Hal.raw_store_u64(us_ptr + 8u64, s1_ptr)
+
+    let st1 = Hal.call_va5(zw_lic, us_ptr, type_ptr, val_ptr, 4u64, ret_ptr).to_i32()
+    if st1 < 0i32 || Hal.raw_load_u32(type_ptr) != 4u32 || Hal.raw_load_u32(ret_ptr) != 4u32 {
+        Hal.raw_store_u32(returned_product_type, 0xABCD_ABCDu32)
+        return 1u8
+    }
+    let prod_info = Hal.raw_load_u32(val_ptr)
+
+    // Build "Kernel-ProductInfoLegacyMapping" (31 chars = 62 bytes) on stack.
+    let s2_buf: [u64; 8] = [0u64; 8]
+    let s2_ptr = Hal.buf_ptr(mut s2_buf)
+    let s2_chars: [u16; 31] = [
+        0x004Bu16, 0x0065u16, 0x0072u16, 0x006Eu16, 0x0065u16, 0x006Cu16, 0x002Du16,
+        0x0050u16, 0x0072u16, 0x006Fu16, 0x0064u16, 0x0075u16, 0x0063u16, 0x0074u16,
+        0x0049u16, 0x006Eu16, 0x0066u16, 0x006Fu16,
+        0x004Cu16, 0x0065u16, 0x0067u16, 0x0061u16, 0x0063u16, 0x0079u16,
+        0x004Du16, 0x0061u16, 0x0070u16, 0x0070u16, 0x0069u16, 0x006Eu16, 0x0067u16,
+    ]
+    let i2: u64 = 0u64
+    while i2 < 31u64 {
+        Hal.raw_store_u16(s2_ptr + i2 * 2u64, s2_chars[i2])
+        i2 = i2 + 1u64
+    }
+    Hal.raw_store_u16(us_ptr, 62u16)
+    Hal.raw_store_u16(us_ptr + 2u64, 64u16)
+    Hal.raw_store_u64(us_ptr + 8u64, s2_ptr)
+
+    let map_buf: [u64; 25] = [0u64; 25] // 200 bytes
+    let map_ptr = Hal.buf_ptr(mut map_buf)
+    let st2 = Hal.call_va5(zw_lic, us_ptr, type_ptr, map_ptr, 200u64, ret_ptr).to_i32()
+    if st2 < 0i32 {
+        Hal.raw_store_u32(returned_product_type, prod_info)
+        return 1u8
+    }
+    let ret_len = Hal.raw_load_u32(ret_ptr)
+    if Hal.raw_load_u32(type_ptr) != 3u32 || ret_len < 20u32 || (ret_len % 20u32) != 0u32 {
+        return 0u8
+    }
+
+    let mapped: u32 = 0u32
+    let off: u32 = 0u32
+    while off + 20u32 <= ret_len {
+        let base = map_ptr + off.to_u64()
+        let v0 = Hal.raw_load_u32(base)
+        let v1 = Hal.raw_load_u32(base + 4u64)
+        let v2 = Hal.raw_load_u32(base + 8u64)
+        let v3 = Hal.raw_load_u32(base + 12u64)
+        let leg = Hal.raw_load_u32(base + 16u64)
+        if b64_cmp_ver4(os_major, os_minor, sp_major, sp_minor, v0, v1, v2, v3) < 0i32 {
+            mapped = leg
+        }
+        off = off + 20u32
+    }
+    Hal.raw_store_u32(returned_product_type, if mapped != 0u32 { mapped } else { prod_info })
+    1u8
+}

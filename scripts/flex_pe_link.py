@@ -153,6 +153,11 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_RtlSelfRelativeToAbsoluteSD",
     "nb_fast_RtlAddAccessFilterAce",
     "nb_fast_RtlAddAccessAllowedAceEx",
+    "nb_fast_RtlAddAce",
+    "nb_fast_RtlAddMandatoryAce",
+    "nb_fast_RtlAddProcessTrustLabelAce",
+    "nb_fast_RtlNormalizeSecurityDescriptor",
+    "nb_fast_RtlGetProductInfo",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).

@@ -606,6 +606,19 @@ pub fn main() {
     let _ = nb_fast_rtl_absolute_to_self_relative_sd(0u64, 0u64, 0u64)
     let _ = nb_fast_rtl_add_access_filter_ace(0u64, 0u32, 0u32, 0u64, 0u8, 0u32, 0u64, 0u16)
     let _ = nb_fast_rtl_add_access_allowed_ace_ex(0u64, 0u32, 0u32, 0u32, 0u64)
+    let _ = nb_fast_rtl_unicode_string_to_counted_oem_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_upcase_unicode_string_to_oem_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_upcase_unicode_string_to_ansi_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_self_relative_to_absolute_sd2(0u64, 0u64)
+    let _ = nb_fast_rtl_add_ace(0u64, 0u32, 0u32, 0u64, 0u32)
+    let _ = nb_fast_rtl_add_mandatory_ace(0u64, 0u32, 0u32, 0u64, 0u8, 0u32)
+    let _ = nb_fast_rtl_add_process_trust_label_ace(0u64, 0u32, 0u32, 0u64, 0u8, 0u32)
+    nb_fast_rtl_avl_insert_node_ex(0u64, 0u64, 0u8, 0u64)
+    nb_fast_rtl_avl_remove_node(0u64, 0u64)
+    let _ = nb_fast_rtl_normalize_security_descriptor(0u64, 0u32, 0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_find_unicode_prefix(0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_generate_class5_guid(0u64, 0u64, 0u32, 0u64)
+    let _ = nb_fast_rtl_get_product_info(0u32, 0u32, 0u32, 0u32, 0u64)
     }
     }
 }

@@ -208,7 +208,7 @@ pub fn b63_upcase_u2coem_size_check(req: u32, mut out_max: [u16]) -> i32 {
 
 // Mirrors RtlpAllocateUnicodeStringBuffer (0x43c650) / RtlpAllocateAnsiStringBuffer (0x448cd0).
 @overflow(wrap)
-fn b63_alloc_str_buf(alloc_dst: u8, bytes: u32, dst: u64) -> i32 needs { Hal } {
+pub fn b63_alloc_str_buf(alloc_dst: u8, bytes: u32, dst: u64) -> i32 needs { Hal } {
     if alloc_dst != 0u8 {
         let ptr = Hal.call_va3(Hal.image_base() + NT_RVA_B63_EX_ALLOC_POOL2, 0x100u64, bytes.to_u64(), TAG_STRG_B63)
         Hal.raw_store_u64(dst + 8u64, ptr)
@@ -229,7 +229,7 @@ fn b63_alloc_str_buf(alloc_dst: u8, bytes: u32, dst: u64) -> i32 needs { Hal } {
 
 // Free-on-error cleanup shared by *StringTo*String (matches __finally free-only UHANDLERs).
 @overflow(wrap)
-fn b63_free_str_on_err(dst: u64, alloc_dst: u8) needs { Hal } {
+pub fn b63_free_str_on_err(dst: u64, alloc_dst: u8) needs { Hal } {
     if alloc_dst != 0u8 {
         let buf = Hal.raw_load_u64(dst + 8u64)
         let _ = Hal.call_va1(Hal.image_base() + NT_RVA_B63_EX_FREE_POOL, buf)

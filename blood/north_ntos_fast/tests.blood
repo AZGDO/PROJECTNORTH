@@ -3388,3 +3388,319 @@ test "batch63 G4 ACE builder validation" {
     assert b63_ace_allowed_ex_validate(4u32, 5u8, 0x00u32, true) == STATUS_REVISION_MISMATCH_B63
     assert b63_ace_allowed_ex_validate(4u32, 2u8, 0x00u32, false) == STATUS_INVALID_SID_B63
 }
+
+test "batch64 G1 NLS wrapper sizing checks" {
+    let need: [u32; 1] = [0u32]
+    // Counted OEM: empty fast-path returns 0 without NUL; 0xFFFF allowed; 0x10000 rejected.
+    assert b64_nls_str_size_check(0u32, true, mut need) == STATUS_SUCCESS_B63
+    assert need[0u64] == 0u32
+    assert b64_nls_str_size_check(0xFFFFu32, true, mut need) == STATUS_SUCCESS_B63
+    assert need[0u64] == 0xFFFFu32
+    assert b64_nls_str_size_check(0x10000u32, true, mut need) == STATUS_NAME_TOO_LONG_B63
+
+    // NUL-terminated OEM / ANSI: empty needs 1 B; 0xFFFE needs 0xFFFF; 0xFFFF rejected.
+    assert b64_nls_str_size_check(0u32, false, mut need) == STATUS_SUCCESS_B63
+    assert need[0u64] == 1u32
+    assert b64_nls_str_size_check(0xFFFEu32, false, mut need) == STATUS_SUCCESS_B63
+    assert need[0u64] == 0xFFFFu32
+    assert b64_nls_str_size_check(0xFFFFu32, false, mut need) == STATUS_NAME_TOO_LONG_B63
+}
+
+test "batch64 G2 SD2 QUIRK-SD2-0001 and ACE siblings QUIRK-ACE-0001" {
+    // 76-B SR: rev=1, ctrl=0x8004 (SE_SELF_RELATIVE | SE_DACL_PRESENT),
+    // Owner@48 (1 subauth, 12 B), Group@60 (2 subauths, 16 B), Dacl@20 (28 B), Sacl=0.
+    let sr: [u8; 128] = [0u8; 128]
+    sr[0u64] = 1u8; sr[2u64] = 0x04u8; sr[3u64] = 0x80u8
+    sr[4u64] = 48u8   // Owner @ 48
+    sr[8u64] = 60u8   // Group @ 60
+    sr[12u64] = 0u8   // Sacl = 0
+    sr[16u64] = 20u8  // Dacl @ 20
+    // DACL header @ 20: rev=2, size=28, count=1
+    sr[20u64] = 2u8; sr[22u64] = 28u8; sr[24u64] = 1u8
+    // Owner SID @ 48: rev=1, sub=1 (12 B)
+    sr[48u64] = 1u8; sr[49u64] = 1u8
+    // Group SID @ 60: rev=1, sub=2 (16 B)
+    sr[60u64] = 1u8; sr[61u64] = 2u8
+
+    // Too small: buf_len=76 -> *buf_len=96, STATUS_BUFFER_TOO_SMALL (0xC0000023)
+    let blen: [u32; 1] = [76u32]
+    assert b64_sd2_convert_slice(mut sr, mut blen) == STATUS_BUFFER_TOO_SMALL_B63
+    assert blen[0u64] == 96u32
+
+    // Success: buf_len=128 -> ctrl=0x0004, offsets (Owner=68, Group=80, Sacl=0, Dacl=40)
+    blen[0u64] = 128u32
+    assert b64_sd2_convert_slice(mut sr, mut blen) == STATUS_SUCCESS_B63
+    assert sr[2u64] == 0x04u8 && sr[3u64] == 0x00u8
+    assert sr[0x08u64] == 68u8 && sr[0x10u64] == 80u8
+    assert sr[0x18u64] == 0u8 && sr[0x20u64] == 40u8
+    assert sr[40u64] == 2u8 && sr[42u64] == 28u8 // relocated DACL
+
+    // Header-only ctrl=0x8000, buf_len=64 -> ctrl=0x0000, all ptrs 0
+    let hdr_only: [u8; 64] = [0u8; 64]
+    hdr_only[0u64] = 1u8; hdr_only[3u64] = 0x80u8
+    blen[0u64] = 64u32
+    assert b64_sd2_convert_slice(mut hdr_only, mut blen) == STATUS_SUCCESS_B63
+    assert hdr_only[2u64] == 0u8 && hdr_only[3u64] == 0u8
+    assert hdr_only[0x08u64] == 0u8 && hdr_only[0x10u64] == 0u8
+    assert hdr_only[0x18u64] == 0u8 && hdr_only[0x20u64] == 0u8
+
+    // QUIRK-SD2-0001: owner starts before dacl, owner_sz overflows past dacl start ->
+    // `end <= dacl` is false, so high-water mark stays owner + owner_sz (does NOT re-check dacl end).
+    assert b64_sd2_high_water(20u64, 40u64, 0u64, 0u64, 40u64, 16u64, 0u64, 0u64) == 60u64
+    // When end == dacl (exact touch), `end <= dacl` IS true, so dacl advances end.
+    assert b64_sd2_high_water(20u64, 20u64, 0u64, 0u64, 40u64, 16u64, 0u64, 0u64) == 56u64
+
+    // RtlAddAce (NT-BATCH64-0005) + QUIRK-ACE-0001
+    let acl: [u8; 64] = [0u8; 64]
+    acl[0u64] = 2u8; acl[2u64] = 64u8 // rev=2, size=64, count=0
+    // ace1: type=0, size=20, mask=1, S-1-1-0
+    let ace1: [u8; 20] = [
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    // ace2: type=1, size=20, mask=2, S-1-5-18
+    let ace2: [u8; 20] = [
+        0x01u8, 0x00u8, 0x14u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x12u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    assert b64_add_ace_slice(mut acl, 2u32, 0xFFFF_FFFFu32, ace1, 20u32) == STATUS_SUCCESS_B63
+    assert b64_add_ace_slice(mut acl, 2u32, 0u32, ace2, 20u32) == STATUS_SUCCESS_B63
+    let exp_acl: [u8; 48] = [
+        0x02u8, 0x00u8, 0x40u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x00u8, 0x14u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x12u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let ai: u64 = 0u64
+    while ai < 48u64 {
+        assert acl[ai] == exp_acl[ai]
+        ai = ai + 1u64
+    }
+    // QUIRK-ACE-0001: 3rd 20-B ACE into 64-B ACL (used 48 B) returns STATUS_BUFFER_TOO_SMALL (0xC0000023)
+    assert b64_add_ace_slice(mut acl, 2u32, 0u32, ace1, 20u32) == STATUS_BUFFER_TOO_SMALL_B63
+    assert acl[4u64] == 2u8 // untouched
+
+    // RtlAddMandatoryAce validation
+    assert b64_add_mandatory_ace_validate(2u8, 2u32, 0x03u32, true, 0x1000_0000_0000_0101u64, 0x11u8, 0x01u32) == STATUS_SUCCESS_B63
+    assert b64_add_mandatory_ace_validate(2u8, 2u32, 0x00u32, true, 0x1000_0000_0000_0101u64, 0x12u8, 0x01u32) == STATUS_INVALID_PARAMETER_B63
+    assert b64_add_mandatory_ace_validate(2u8, 2u32, 0x00u32, false, 0x1000_0000_0000_0101u64, 0x11u8, 0x01u32) == STATUS_INVALID_SID_B63
+    assert b64_add_mandatory_ace_validate(2u8, 2u32, 0x00u32, true, SID_HDR_WORLD_B63, 0x11u8, 0x01u32) == STATUS_INVALID_PARAMETER_B63
+    assert b64_add_mandatory_ace_validate(2u8, 2u32, 0x20u32, true, 0x1000_0000_0000_0101u64, 0x11u8, 0x01u32) == STATUS_INVALID_PARAMETER_B63
+    assert b64_add_mandatory_ace_validate(2u8, 2u32, 0x00u32, true, 0x1000_0000_0000_0101u64, 0x11u8, 0x08u32) == STATUS_INVALID_PARAMETER_B63
+
+    // RtlAddProcessTrustLabelAce validation
+    assert b64_add_trust_ace_validate(2u8, 2u32, 0x01u32, true, SID_HDR_TRUST_B63, 4096u32, 1024u32, 0x14u8, 0x02u32) == STATUS_SUCCESS_B63
+    assert b64_add_trust_ace_validate(2u8, 2u32, 0x01u32, true, SID_HDR_TRUST_B63, 0u32, 1u32, 0x14u8, 0x02u32) == STATUS_INVALID_PARAMETER_B63
+    assert b64_add_trust_ace_validate(2u8, 2u32, 0x20u32, true, SID_HDR_TRUST_B63, 4096u32, 1024u32, 0x14u8, 0x02u32) == STATUS_INVALID_PARAMETER_B63
+    assert b64_add_trust_ace_validate(2u8, 2u32, 0x00u32, true, SID_HDR_TRUST_B63, 4096u32, 1024u32, 0x14u8, 0x0100_0000u32) == STATUS_INVALID_PARAMETER_B63
+}
+
+test "batch64 G4 RTL_BALANCED_NODE AVL insert/remove spec vectors" {
+    // Node IDs: 1=20, 2=10, 3=5, 4=30, 5=25, 6=35, 7=22 (slot 0 = NULL)
+    let root: [u64; 1] = [0u64]
+    let left: [u64; 8] = [0u64; 8]
+    let right: [u64; 8] = [0u64; 8]
+    let parent: [u64; 8] = [0u64; 8]
+    let bal: [u64; 8] = [0u64; 8]
+    let key: [u32; 8] = [0u32, 20u32, 10u32, 5u32, 30u32, 25u32, 35u32, 22u32]
+
+    // Insert [20, 10, 5, 30, 25, 35, 22] using BST placement
+    let n: u64 = 1u64
+    while n <= 7u64 {
+        let p = root[0u64]
+        if p == 0u64 {
+            b64_avl_arr_insert(mut root, mut left, mut right, mut parent, mut bal, 0u64, false, n)
+        } else {
+            while true {
+                if key[n] < key[p] {
+                    if left[p] == 0u64 {
+                        b64_avl_arr_insert(mut root, mut left, mut right, mut parent, mut bal, p, false, n)
+                        break
+                    }
+                    p = left[p]
+                } else {
+                    if right[p] == 0u64 {
+                        b64_avl_arr_insert(mut root, mut left, mut right, mut parent, mut bal, p, true, n)
+                        break
+                    }
+                    p = right[p]
+                }
+            }
+        }
+        n = n + 1u64
+    }
+    // Expected: (25, -1, (10, +1, (5, 0), (20, +1, None, (22, 0))), (30, +1, None, (35, 0)))
+    assert root[0u64] == 5u64 && bal[5u64] == 3u64
+    assert left[5u64] == 2u64 && bal[2u64] == 1u64 && parent[2u64] == 5u64
+    assert left[2u64] == 3u64 && bal[3u64] == 0u64 && parent[3u64] == 2u64
+    assert right[2u64] == 1u64 && bal[1u64] == 1u64 && parent[1u64] == 2u64
+    assert left[1u64] == 0u64 && right[1u64] == 7u64 && bal[7u64] == 0u64 && parent[7u64] == 1u64
+    assert right[5u64] == 4u64 && bal[4u64] == 1u64 && parent[4u64] == 5u64
+    assert left[4u64] == 0u64 && right[4u64] == 6u64 && bal[6u64] == 0u64 && parent[6u64] == 4u64
+
+    // Remove 10 (node 2): (25, 0, (20, 0, (5, 0), (22, 0)), (30, +1, None, (35, 0)))
+    b64_avl_arr_remove(mut root, mut left, mut right, mut parent, mut bal, 2u64)
+    assert root[0u64] == 5u64 && bal[5u64] == 0u64
+    assert left[5u64] == 1u64 && bal[1u64] == 0u64 && parent[1u64] == 5u64
+    assert left[1u64] == 3u64 && right[1u64] == 7u64 && parent[3u64] == 1u64 && parent[7u64] == 1u64
+    assert bal[3u64] == 0u64 && bal[7u64] == 0u64
+    assert right[5u64] == 4u64 && bal[4u64] == 1u64
+
+    // Remove 20 (node 1): (25, 0, (22, -1, (5, 0), None), (30, +1, None, (35, 0)))
+    b64_avl_arr_remove(mut root, mut left, mut right, mut parent, mut bal, 1u64)
+    assert root[0u64] == 5u64 && bal[5u64] == 0u64
+    assert left[5u64] == 7u64 && bal[7u64] == 3u64 && parent[7u64] == 5u64
+    assert left[7u64] == 3u64 && right[7u64] == 0u64 && parent[3u64] == 7u64 && bal[3u64] == 0u64
+    assert right[5u64] == 4u64 && bal[4u64] == 1u64
+}
+
+test "batch64 G5 NSD QUIRK-NSD-0001, prefix count, UUIDv5, ProductInfo" {
+    // 1. RtlNormalizeSecurityDescriptor spec vector (88 B -> 60 B)
+    let sd: [u8; 88] = [
+        0x01u8, 0x00u8, 0x14u8, 0x80u8, 0x4Cu8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x00u8, 0x00u8,
+        0x1Cu8, 0x00u8, 0x00u8, 0x00u8,
+        // Empty SACL @ 20 (8 B)
+        0x02u8, 0x00u8, 0x08u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        // Dup DACL @ 28 (48 B, 2x ace1)
+        0x02u8, 0x00u8, 0x30u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        // Owner @ 76 (S-1-5-18, 12 B)
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x12u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let out_sd: [u8; 88] = [0u8; 88]
+    let out_len: [u32; 1] = [0u32]
+    assert b64_normalize_sd_slice(sd, mut out_sd, mut out_len, true) == 1u8
+    assert b64_normalize_sd_slice(sd, mut out_sd, mut out_len, false) == 1u8
+    assert out_len[0u64] == 60u32
+    let exp_nsd: [u8; 60] = [
+        0x01u8, 0x00u8, 0x14u8, 0x80u8, 0x30u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x14u8, 0x00u8, 0x00u8, 0x00u8,
+        0x02u8, 0x00u8, 0x1Cu8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x12u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let ni: u64 = 0u64
+    while ni < 60u64 {
+        assert out_sd[ni] == exp_nsd[ni]
+        ni = ni + 1u64
+    }
+    // Already-canonical SD returns 0.
+    let out_sd2: [u8; 88] = [0u8; 88]
+    assert b64_normalize_sd_slice(out_sd, mut out_sd2, mut out_len, true) == 0u8
+    assert b64_normalize_sd_slice(out_sd, mut out_sd2, mut out_len, false) == 0u8
+
+    // QUIRK-NSD-0001: [A, A, B, B] -> A deduped, out_cnt=2 so 4th entry B only compares vs src[0..2] (A, A) -> NOT deduped!
+    let q_sd: [u8; 120] = [0u8; 120]
+    q_sd[0u64] = 1u8; q_sd[2u64] = 0x04u8; q_sd[3u64] = 0x80u8
+    q_sd[4u64] = 108u8; q_sd[16u64] = 20u8
+    q_sd[20u64] = 2u8; q_sd[22u64] = 88u8; q_sd[24u64] = 4u8
+    let q_a: [u8; 20] = [
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let q_b: [u8; 20] = [
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0x02u8, 0x00u8, 0x00u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let qi: u64 = 0u64
+    while qi < 20u64 {
+        q_sd[28u64 + qi] = q_a[qi]
+        q_sd[48u64 + qi] = q_a[qi]
+        q_sd[68u64 + qi] = q_b[qi]
+        q_sd[88u64 + qi] = q_b[qi]
+        qi = qi + 1u64
+    }
+    q_sd[108u64] = 1u8; q_sd[109u64] = 1u8; q_sd[115u64] = 5u8; q_sd[116u64] = 18u8
+    let q_out: [u8; 120] = [0u8; 120]
+    let q_len: [u32; 1] = [0u32]
+    assert b64_normalize_sd_slice(q_sd, mut q_out, mut q_len, false) == 1u8
+    assert q_out[24u64] == 3u8 // [A, B, B] kept because of QUIRK-NSD-0001!
+
+    // 2. RtlFindUnicodePrefix name count (0x9969a0)
+    let p_empty: [u16; 1] = [0u16]
+    assert b64_pfx_name_count_slice(p_empty, 0u32) == 1i16
+    let p_slash: [u16; 1] = [0x5Cu16]
+    assert b64_pfx_name_count_slice(p_slash, 1u32) == 1i16
+    let p_a: [u16; 2] = [0x5Cu16, 0x61u16]
+    assert b64_pfx_name_count_slice(p_a, 2u32) == 2i16
+    let p_ab: [u16; 4] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x62u16]
+    assert b64_pfx_name_count_slice(p_ab, 4u32) == 3i16
+    let p_ab_s: [u16; 5] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x62u16, 0x5Cu16]
+    assert b64_pfx_name_count_slice(p_ab_s, 5u32) == 3i16
+    let p_fbb: [u16; 11] = [0x66u16, 0x6Fu16, 0x6Fu16, 0x5Cu16, 0x62u16, 0x61u16, 0x72u16, 0x5Cu16, 0x62u16, 0x61u16, 0x7Au16]
+    assert b64_pfx_name_count_slice(p_fbb, 11u32) == 3i16
+
+    // 3. RtlGenerateClass5Guid RFC 4122 vectors (pure SHA-1 via batch56)
+    // NAMESPACE_DNS: 6ba7b810-9dad-11d1-80b4-00c04fd430c8
+    let ns_dns: [u8; 16] = [
+        0x10u8, 0xB8u8, 0xA7u8, 0x6Bu8, 0xADu8, 0x9Du8, 0xD1u8, 0x11u8,
+        0x80u8, 0xB4u8, 0x00u8, 0xC0u8, 0x4Fu8, 0xD4u8, 0x30u8, 0xC8u8,
+    ]
+    let dns_msg: [u8; 15] = [
+        0x77u8, 0x77u8, 0x77u8, 0x2Eu8, 0x65u8, 0x78u8, 0x61u8, 0x6Du8,
+        0x70u8, 0x6Cu8, 0x65u8, 0x2Eu8, 0x6Fu8, 0x72u8, 0x67u8,
+    ]
+    let out_g: [u8; 16] = [0u8; 16]
+    b64_uuid5_slice(ns_dns, dns_msg, 15u32, mut out_g)
+    let exp_dns: [u8; 16] = [
+        0xF5u8, 0x8Fu8, 0x73u8, 0x74u8, 0x67u8, 0x53u8, 0x58u8, 0x59u8,
+        0x9Au8, 0xEEu8, 0x98u8, 0xFFu8, 0xFDu8, 0xCDu8, 0x18u8, 0x76u8,
+    ]
+    let gi: u64 = 0u64
+    while gi < 16u64 {
+        assert out_g[gi] == exp_dns[gi]
+        gi = gi + 1u64
+    }
+
+    // NAMESPACE_URL: 6ba7b811-9dad-11d1-80b4-00c04fd430c8, empty msg
+    let ns_url: [u8; 16] = [
+        0x11u8, 0xB8u8, 0xA7u8, 0x6Bu8, 0xADu8, 0x9Du8, 0xD1u8, 0x11u8,
+        0x80u8, 0xB4u8, 0x00u8, 0xC0u8, 0x4Fu8, 0xD4u8, 0x30u8, 0xC8u8,
+    ]
+    let empty_msg: [u8; 1] = [0u8]
+    b64_uuid5_slice(ns_url, empty_msg, 0u32, mut out_g)
+    let exp_url: [u8; 16] = [
+        0xEBu8, 0xB7u8, 0x4Du8, 0x1Bu8, 0x57u8, 0x40u8, 0xDFu8, 0x5Du8,
+        0x91u8, 0xE0u8, 0x36u8, 0xDEu8, 0xC7u8, 0x20u8, 0x71u8, 0xF5u8,
+    ]
+    gi = 0u64
+    while gi < 16u64 {
+        assert out_g[gi] == exp_url[gi]
+        gi = gi + 1u64
+    }
+
+    // 4. RtlGetProductInfo Vista floor + legacy mapping (last matching entry wins)
+    assert b64_cmp_ver4(5u32, 2u32, 0u32, 0u32, 6u32, 0u32, 0u32, 0u32) < 0i32
+    assert b64_cmp_ver4(6u32, 0u32, 0u32, 0u32, 6u32, 0u32, 0u32, 0u32) == 0i32
+    assert b64_cmp_ver4(10u32, 0u32, 0u32, 0u32, 6u32, 0u32, 0u32, 0u32) > 0i32
+    let mbuf: [u8; 40] = [0u8; 40]
+    // Entry 0: ver=[6,2,0,0], legacy=48
+    mbuf[0u64] = 6u8; mbuf[4u64] = 2u8; mbuf[16u64] = 48u8
+    // Entry 1: ver=[10,0,0,0], legacy=101
+    mbuf[20u64] = 10u8; mbuf[36u64] = 101u8
+    // [6,1,0,0] < both entries -> last match wins (101)
+    assert b64_product_info_map_slice(6u32, 1u32, 0u32, 0u32, 4u32, mbuf, 40u32) == 101u32
+    // [10,0,0,0] matches neither -> returns prod_info (4)
+    assert b64_product_info_map_slice(10u32, 0u32, 0u32, 0u32, 4u32, mbuf, 40u32) == 4u32
+    // Zero legacy value falls back to prod_info
+    mbuf[36u64] = 0u8
+    assert b64_product_info_map_slice(6u32, 3u32, 0u32, 0u32, 4u32, mbuf, 40u32) == 4u32
+}
