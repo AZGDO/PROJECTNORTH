@@ -4828,3 +4828,330 @@ test "batch68 FsRtlDissectDbcs (QUIRK-FSRTL-0001), DeleteNoSplay, RbReplaceNode"
     assert rpv[2u64] == (0x4000u64 | 1u64)
 }
 
+test "batch69 IoCheckFunctionAccess all 24 vectors (QUIRK-IO-0001..0004)" {
+    let ok = STATUS_SUCCESS_B69
+    let denied = STATUS_ACCESS_DENIED_B69
+    let bad = STATUS_INVALID_DEVICE_REQUEST_B69
+
+    assert b69_check_function_access_pure(0x0000_0000u32, 0u8, 0u8, 0u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0000u32, 3u8, 0u8, 0u32, 0i32, 0i32) == denied
+    assert b69_check_function_access_pure(0x0000_0001u32, 3u8, 0u8, 0u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0001u32, 4u8, 0u8, 0u32, 0i32, 0i32) == denied
+    assert b69_check_function_access_pure(0x0000_0002u32, 4u8, 0u8, 0u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0008u32, 5u8, 0u8, 0u32, 70i32, 0i32) == denied
+    assert b69_check_function_access_pure(0x0000_0088u32, 5u8, 0u8, 0u32, 70i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0000u32, 5u8, 0u8, 0u32, 52i32, 0i32) == denied
+    assert b69_check_function_access_pure(0xFFFF_FFFFu32, 5u8, 0u8, 0u32, 52i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0001_0000u32, 6u8, 0u8, 0u32, 64i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0008u32, 7u8, 0u8, 0u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0010u32, 8u8, 0u8, 0u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0002u32, 9u8, 0u8, 0u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0000u32, 10u8, 0u8, 0u32, 0i32, 10i32) == denied
+    assert b69_check_function_access_pure(0x0000_0100u32, 11u8, 0u8, 0u32, 0i32, 10i32) == ok
+    assert b69_check_function_access_pure(0x0000_0001u32, 13u8, 0u8, 0x0000_C000u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0000u32, 17u8, 0u8, 0u32, 0i32, 0i32) == denied
+    assert b69_check_function_access_pure(0x0002_0000u32, 20u8, 0u8, 0u32, 0x0000_0001i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0102_0000u32, 20u8, 0u8, 0u32, 0x0001_0000i32, 0i32) == ok
+    // QUIRK-IO-0004: bit 8 (0x100) maps to 0x00040000 (WRITE_DAC), NOT 0x01000000.
+    assert b69_check_function_access_pure(0x0004_0000u32, 21u8, 0u8, 0u32, 0x0000_0100i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0100_0000u32, 21u8, 0u8, 0u32, 0x0000_0100i32, 0i32) == denied
+    assert b69_check_function_access_pure(0x0104_0000u32, 21u8, 0u8, 0u32, 0x4000_0100i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0108_0000u32, 21u8, 0u8, 0u32, 0x5000_0010i32, 0i32) == ok
+    // Invalid majors + MinorFunction ignored (QUIRK-IO-0002).
+    assert b69_check_function_access_pure(0u32, 1u8, 0xFFu8, 0u32, 0i32, 0i32) == bad
+    assert b69_check_function_access_pure(0u32, 16u8, 0u8, 0u32, 0i32, 0i32) == bad
+    assert b69_check_function_access_pure(0u32, 18u8, 0u8, 0u32, 0i32, 0i32) == bad
+    assert b69_check_function_access_pure(0u32, 19u8, 0u8, 0u32, 0i32, 0i32) == bad
+    assert b69_check_function_access_pure(0u32, 22u8, 0u8, 0u32, 0i32, 0i32) == bad
+    assert b69_check_function_access_pure(0u32, 2u8, 0xABu8, 0u32, 0i32, 0i32) == ok
+    assert b69_check_function_access_pure(0xFFFF_FFFFu32, 6u8, 0u8, 0u32, 84i32, 0i32) == ok
+    assert b69_check_function_access_pure(0x0000_0000u32, 6u8, 0u8, 0u32, 84i32, 0i32) == denied
+}
+
+test "batch69 IoSetLinkShareAccess all 5 vectors (QUIRK-IO-0005..0006)" {
+    // 1. Desired=0 -> zero all 28B, fo+0x4D..0x4F and lsa untouched.
+    let fo: [u8; 6] = [9u8, 9u8, 9u8, 7u8, 7u8, 7u8]
+    let sa: [u32; 7] = [9u32, 9u32, 9u32, 9u32, 9u32, 9u32, 9u32]
+    let lsa: [u32; 3] = [10u32, 1u32, 2u32]
+    b69_set_link_share_access_slice(0x0000_0000u32, 7u32, false, 0u32, mut fo, mut sa, mut lsa, true)
+    assert fo[0] == 0u8 && fo[1] == 0u8 && fo[2] == 0u8 && fo[3] == 7u8 && fo[4] == 7u8 && fo[5] == 7u8
+    assert sa[0] == 0u32 && sa[6] == 0u32 && lsa[0] == 10u32 && lsa[1] == 1u32 && lsa[2] == 2u32
+
+    // 2. Desired=1, Share=5, ignore=0, Flags=0
+    lsa[0] = 10u32; lsa[1] = 1u32; lsa[2] = 2u32
+    b69_set_link_share_access_slice(0x0000_0001u32, 5u32, false, 0u32, mut fo, mut sa, mut lsa, true)
+    assert fo[0] == 1u8 && fo[1] == 0u8 && fo[2] == 0u8 && fo[3] == 1u8 && fo[4] == 0u8 && fo[5] == 1u8
+    assert sa[0] == 1u32 && sa[1] == 1u32 && sa[2] == 0u32 && sa[3] == 0u32
+    assert sa[4] == 1u32 && sa[5] == 0u32 && sa[6] == 1u32
+    assert lsa[0] == 11u32 && lsa[1] == 1u32 && lsa[2] == 3u32
+
+    // 3. Desired=0x10002, Share=4, ignore=0, Flags=0x80000000 (forces SharedRead=1)
+    lsa[0] = 10u32; lsa[1] = 1u32; lsa[2] = 2u32
+    b69_set_link_share_access_slice(0x0001_0002u32, 4u32, false, 0x8000_0000u32, mut fo, mut sa, mut lsa, true)
+    assert fo[0] == 0u8 && fo[1] == 1u8 && fo[2] == 1u8 && fo[3] == 1u8 && fo[4] == 0u8 && fo[5] == 1u8
+    assert sa[0] == 1u32 && sa[1] == 0u32 && sa[2] == 1u32 && sa[3] == 1u32
+    assert sa[4] == 1u32 && sa[5] == 0u32 && sa[6] == 1u32
+    assert lsa[0] == 11u32 && lsa[1] == 2u32 && lsa[2] == 3u32
+
+    // 4. Desired=0x10002, Share=4, ignore=0, Flags=0x80 (suppresses Deleters inc)
+    lsa[0] = 10u32; lsa[1] = 1u32; lsa[2] = 2u32
+    b69_set_link_share_access_slice(0x0001_0002u32, 4u32, false, 0x0000_0080u32, mut fo, mut sa, mut lsa, true)
+    assert fo[0] == 0u8 && fo[1] == 1u8 && fo[2] == 1u8 && fo[3] == 0u8 && fo[4] == 0u8 && fo[5] == 1u8
+    assert sa[0] == 1u32 && sa[1] == 0u32 && sa[2] == 1u32 && sa[3] == 1u32
+    assert sa[4] == 0u32 && sa[5] == 0u32 && sa[6] == 1u32
+    assert lsa[0] == 11u32 && lsa[1] == 1u32 && lsa[2] == 3u32
+
+    // 5. Desired=0x10020, Share=7, ignore=1, Flags=0 (QUIRK-IO-0005: sa[6] untouched!)
+    sa[0] = 9u32; sa[5] = 9u32; sa[6] = 0x55u32
+    lsa[0] = 10u32; lsa[1] = 1u32; lsa[2] = 2u32
+    b69_set_link_share_access_slice(0x0001_0020u32, 7u32, true, 0u32, mut fo, mut sa, mut lsa, true)
+    assert fo[0] == 1u8 && fo[1] == 0u8 && fo[2] == 1u8 && fo[3] == 1u8 && fo[4] == 1u8 && fo[5] == 1u8
+    assert sa[0] == 0u32 && sa[1] == 0u32 && sa[2] == 0u32 && sa[3] == 0u32
+    assert sa[4] == 0u32 && sa[5] == 0u32 && sa[6] == 0x55u32
+    assert lsa[0] == 10u32 && lsa[1] == 1u32 && lsa[2] == 2u32
+}
+
+test "batch69 IoCheckQuotaBufferValidity all 10 vectors (QUIRK-IO-0007..0009)" {
+    let ok = STATUS_SUCCESS_B69
+    let ea = STATUS_EA_LIST_INCONSISTENT_B69
+    let mis = STATUS_DATATYPE_MISALIGNMENT_B69
+    let bad = STATUS_QUOTA_LIST_INCONSISTENT_B69
+    let err: [u32; 1] = [0xDEADu32]
+
+    let n0: [u32; 2] = [0u32, 0u32]
+    let sl0: [u32; 2] = [0u32, 0u32]
+    let vl0: [u32; 2] = [0u32, 0u32]
+    let v0: [u8; 2] = [0u8, 0u8]
+
+    assert b69_check_quota_buffer_slice(0u32, 0x8000_0000u32, 0u64, n0, sl0, vl0, v0, mut err) == ea && err[0] == 0u32
+    assert b69_check_quota_buffer_slice(4u32, 0x40u32, 0u64, n0, sl0, vl0, v0, mut err) == mis && err[0] == 0u32
+    err[0] = 0xDEADu32
+    assert b69_check_quota_buffer_slice(0u32, 0x33u32, 0u64, n0, sl0, vl0, v0, mut err) == bad && err[0] == 0u32
+
+    let sl1: [u32; 2] = [8u32, 0u32]
+    let vl1: [u32; 2] = [8u32, 0u32]
+    let v1: [u8; 2] = [1u8, 0u8]
+    assert b69_check_quota_buffer_slice(0u32, 0x30u32, 1u64, n0, sl1, vl1, v1, mut err) == bad && err[0] == 0u32
+
+    let sl2: [u32; 2] = [12u32, 0u32]
+    let vl2: [u32; 2] = [12u32, 0u32]
+    err[0] = 0xCAFEu32
+    assert b69_check_quota_buffer_slice(0u32, 0x34u32, 1u64, n0, sl2, vl2, v1, mut err) == ok && err[0] == 0xCAFEu32
+
+    assert b69_check_quota_buffer_slice(0u32, 0x40u32, 1u64, n0, sl2, vl2, v0, mut err) == bad && err[0] == 0u32
+
+    let sl3: [u32; 2] = [16u32, 0u32]
+    assert b69_check_quota_buffer_slice(0u32, 0x40u32, 1u64, n0, sl3, vl2, v1, mut err) == bad && err[0] == 0u32
+
+    let n4: [u32; 2] = [0x36u32, 0u32]
+    assert b69_check_quota_buffer_slice(0u32, 0x80u32, 1u64, n4, sl2, vl2, v1, mut err) == bad && err[0] == 0u32
+
+    let n5: [u32; 2] = [0x38u32, 0u32]
+    let sl5: [u32; 2] = [12u32, 16u32]
+    let vl5: [u32; 2] = [12u32, 16u32]
+    let v5: [u8; 2] = [1u8, 1u8]
+    err[0] = 0xBEEFu32
+    assert b69_check_quota_buffer_slice(0u32, 0x70u32, 2u64, n5, sl5, vl5, v5, mut err) == ok && err[0] == 0xBEEFu32
+
+    let vl6: [u32; 2] = [12u32, 12u32]
+    assert b69_check_quota_buffer_slice(0u32, 0x70u32, 2u64, n5, sl5, vl6, v5, mut err) == bad && err[0] == 0x38u32
+}
+
+test "batch69 KeAndAffinityEx2 and KeFindConfigurationNextEntry vectors" {
+    let rc: [u16; 1] = [0u16]
+    let rbm: [u64; 4] = [0u64; 4]
+
+    let a1: [u64; 2] = [0x0Fu64, 0xF0u64]
+    let b1: [u64; 2] = [0x01u64, 0x00u64]
+    assert b69_and_affinity_slice(2u16, a1, 2u16, b1, true, 2u16, mut rc, mut rbm) == 1u32
+    assert rc[0] == 2u16 && rbm[0] == 0x01u64 && rbm[1] == 0x00u64
+
+    let b2: [u64; 2] = [0x10u64, 0x0Fu64]
+    assert b69_and_affinity_slice(2u16, a1, 2u16, b2, true, 2u16, mut rc, mut rbm) == 0u32
+    assert rc[0] == 2u16 && rbm[0] == 0u64 && rbm[1] == 0u64
+
+    let a3: [u64; 3] = [0x0Fu64, 0xF0u64, 0xAAu64]
+    let b3: [u64; 3] = [0x0Fu64, 0x00u64, 0x55u64]
+    assert b69_and_affinity_slice(3u16, a3, 3u16, b3, true, 2u16, mut rc, mut rbm) == 1u32
+    assert rc[0] == 2u16 && rbm[0] == 0x0Fu64 && rbm[1] == 0u64
+
+    // QUIRK-KE-0003: higher group beyond result.Size is ignored.
+    let a3q: [u64; 3] = [0u64, 0u64, 0x01u64]
+    let b3q: [u64; 3] = [0u64, 0u64, 0x01u64]
+    assert b69_and_affinity_slice(3u16, a3q, 3u16, b3q, true, 2u16, mut rc, mut rbm) == 0u32
+    assert rc[0] == 2u16
+
+    let a4: [u64; 2] = [0x00u64, 0xF0u64]
+    let b4: [u64; 2] = [0x00u64, 0x10u64]
+    assert b69_and_affinity_slice(2u16, a4, 2u16, b4, false, 0u16, mut rc, mut rbm) == 1u32
+
+    let a5: [u64; 2] = [0x00u64, 0x0Fu64]
+    let b5: [u64; 2] = [0x01u64, 0xF0u64]
+    assert b69_and_affinity_slice(2u16, a5, 2u16, b5, false, 0u16, mut rc, mut rbm) == 0u32
+
+    let a6: [u64; 1] = [0xFFu64]
+    let b6: [u64; 2] = [0x01u64, 0x02u64]
+    assert b69_and_affinity_slice(1u16, a6, 2u16, b6, true, 4u16, mut rc, mut rbm) == 1u32
+    assert rc[0] == 1u16 && rbm[0] == 0x01u64 && rbm[1] == 0u64 && rbm[2] == 0u64 && rbm[3] == 0u64
+
+    // KeFindConfigurationNextEntry DFS pre-order with Resume & NULL Key (QUIRK-KE-0001/0002).
+    // Tree: 1(c=1,t=2,k=0) -> child 2(c=1,t=2,k=5) -> sib 3(c=1,t=2,k=9); 2 -> child 4(c=1,t=2,k=5)
+    let cls:   [u32; 5] = [0u32, 1u32, 1u32, 1u32, 1u32]
+    let typ:   [u32; 5] = [0u32, 2u32, 2u32, 2u32, 2u32]
+    let key:   [u32; 5] = [0u32, 0u32, 5u32, 9u32, 5u32]
+    let child: [u32; 5] = [0u32, 2u32, 4u32, 0u32, 0u32]
+    let sib:   [u32; 5] = [0u32, 0u32, 3u32, 0u32, 0u32]
+    let res: [u32; 1] = [0u32]
+    assert b69_find_config_next_slice(cls, typ, key, child, sib, 1u32, 1u32, 2u32, true, 5u32, mut res) == 2u32
+    res[0] = 2u32
+    assert b69_find_config_next_slice(cls, typ, key, child, sib, 1u32, 1u32, 2u32, true, 5u32, mut res) == 4u32
+    assert res[0] == 0u32
+    // Spec §4.1 visit order is (entry, sub, sub.Sibling recursively, sub.Child): 1 -> 2 -> 3 -> 4.
+    res[0] = 2u32
+    assert b69_find_config_next_slice(cls, typ, key, child, sib, 1u32, 1u32, 2u32, false, 0u32, mut res) == 3u32
+    res[0] = 3u32
+    assert b69_find_config_next_slice(cls, typ, key, child, sib, 1u32, 1u32, 2u32, false, 0u32, mut res) == 4u32
+    res[0] = 4u32
+    assert b69_find_config_next_slice(cls, typ, key, child, sib, 1u32, 1u32, 2u32, false, 0u32, mut res) == 0u32
+}
+
+test "batch69 RtlCompareString, RtlUpperChar, and SBCS sign-extend quirk" {
+    let abc_lo: [u8; 3] = [97u8, 98u8, 99u8]
+    let abc_hi: [u8; 3] = [65u8, 66u8, 67u8]
+    let ab_lo:  [u8; 2] = [97u8, 98u8]
+    let e4:     [u8; 1] = [0xE4u8]
+    let c4:     [u8; 1] = [0xC4u8]
+    let abz:    [u8; 3] = [97u8, 98u8, 122u8]
+    let abA:    [u8; 3] = [97u8, 98u8, 65u8]
+
+    assert b69_compare_string_slice(abc_lo, 3u16, abc_hi, 3u16, true) == 0i32
+    assert b69_compare_string_slice(abc_lo, 3u16, abc_hi, 3u16, false) == 32i32
+    assert b69_compare_string_slice(ab_lo, 2u16, abc_lo, 3u16, true) == -1i32
+    assert b69_compare_string_slice(abc_lo, 3u16, ab_lo, 2u16, false) == 1i32
+    // QUIRK-NLS-0003: ASCII-only folding.
+    assert b69_compare_string_slice(e4, 1u16, c4, 1u16, true) == 32i32
+    assert b69_compare_string_slice(abz, 3u16, abA, 3u16, true) == 25i32
+    assert b69_upper_char_pure(0xE4u8) == 0xE4u8
+    assert b69_upper_char_pure(0x7Au8) == 0x5Au8
+
+    // QUIRK-NLS-0002: SBCS round-trip sign extension (0x80 -> 0xFF80).
+    assert !b69_sbcs_round_trip_valid_pure(0x80u8, 0xFF80u16)
+    assert b69_sbcs_round_trip_valid_pure(0x80u8, 0x0080u16)
+}
+
+test "batch69 RtlGetIntegerAtom all 13 vectors (QUIRK-RTL-0002)" {
+    let a: [u16; 1] = [0x1234u16]
+    assert b69_get_integer_atom_int_pure(0x0000u64, mut a) == 1u8 && a[0] == 0xC000u16
+    assert b69_get_integer_atom_int_pure(0x0001u64, mut a) == 1u8 && a[0] == 0x0001u16
+    assert b69_get_integer_atom_int_pure(0xBFFFu64, mut a) == 1u8 && a[0] == 0xBFFFu16
+    a[0] = 0x1234u16
+    assert b69_get_integer_atom_int_pure(0xC000u64, mut a) == 0u8 && a[0] == 0x1234u16
+    assert b69_get_integer_atom_int_pure(0xFFFFu64, mut a) == 0u8 && a[0] == 0x1234u16
+
+    let s1: [u16; 2] = [35u16, 49u16]                               // "#1"
+    let s2: [u16; 6] = [35u16, 52u16, 57u16, 49u16, 53u16, 50u16]   // "#49152"
+    let s3: [u16; 6] = [35u16, 52u16, 57u16, 49u16, 53u16, 51u16]   // "#49153"
+    let s4: [u16; 2] = [35u16, 48u16]                               // "#0"
+    let s5: [u16; 1] = [35u16]                                      // "#"
+    let s6: [u16; 4] = [35u16, 49u16, 50u16, 97u16]                 // "#12a"
+    let s7: [u16; 3] = [102u16, 111u16, 111u16]                     // "foo"
+    let s8: [u16; 6] = [35u16, 54u16, 53u16, 53u16, 51u16, 55u16]   // "#65537"
+
+    assert b69_get_integer_atom_str_pure(s1, 2u64, mut a) == 1u8 && a[0] == 1u16
+    assert b69_get_integer_atom_str_pure(s2, 6u64, mut a) == 1u8 && a[0] == 0xC000u16
+    assert b69_get_integer_atom_str_pure(s3, 6u64, mut a) == 1u8 && a[0] == 0xC000u16
+    assert b69_get_integer_atom_str_pure(s4, 2u64, mut a) == 1u8 && a[0] == 0xC000u16
+    a[0] = 0x5678u16
+    assert b69_get_integer_atom_str_pure(s5, 1u64, mut a) == 0u8 && a[0] == 0x5678u16
+    assert b69_get_integer_atom_str_pure(s6, 4u64, mut a) == 0u8 && a[0] == 0x5678u16
+    assert b69_get_integer_atom_str_pure(s7, 3u64, mut a) == 0u8 && a[0] == 0x5678u16
+    assert b69_get_integer_atom_str_pure(s8, 6u64, mut a) == 1u8 && a[0] == 0xC000u16
+}
+
+test "batch69 RtlCopySidAndAttributesArray, ClearBitRunEx, SidHashInit, RealSuccessor" {
+    let ok = STATUS_SUCCESS_B69
+    let small = STATUS_BUFFER_TOO_SMALL_B69
+    let oo: [u32; 2] = [0u32; 2]
+    let ol: [u32; 2] = [0u32; 2]
+    let oa: [u32; 2] = [0u32; 2]
+    let er: [u32; 2] = [0xAAAAu32, 0xBBBBu32]
+
+    let sc_empty: [u8; 1] = [0u8]
+    let at_empty: [u32; 1] = [0u32]
+    assert b69_copy_sid_attrs_slice(sc_empty, at_empty, 0u32, 16u32, mut oo, mut ol, mut oa, mut er) == ok
+    assert er[0] == 0u32 && er[1] == 16u32
+
+    let sc1: [u8; 2] = [1u8, 2u8]
+    let at1: [u32; 2] = [0x07u32, 0x10u32]
+    assert b69_copy_sid_attrs_slice(sc1, at1, 2u32, 28u32, mut oo, mut ol, mut oa, mut er) == ok
+    assert oo[0] == 0u32 && ol[0] == 12u32 && oa[0] == 0x07u32
+    assert oo[1] == 12u32 && ol[1] == 16u32 && oa[1] == 0x10u32
+    assert er[0] == 28u32 && er[1] == 0u32
+
+    er[0] = 0xAAAAu32; er[1] = 0xBBBBu32
+    oo[0] = 99u32
+    assert b69_copy_sid_attrs_slice(sc1, at1, 2u32, 27u32, mut oo, mut ol, mut oa, mut er) == small
+    assert oo[0] == 0u32 && ol[0] == 12u32 && oa[0] == 0x07u32
+    assert er[0] == 0xAAAAu32 && er[1] == 0xBBBBu32
+
+    let sc0: [u8; 1] = [0u8]
+    let at0: [u32; 1] = [0u32]
+    assert b69_copy_sid_attrs_slice(sc0, at0, 1u32, 8u32, mut oo, mut ol, mut oa, mut er) == ok
+    assert oo[0] == 0u32 && ol[0] == 8u32 && er[0] == 8u32 && er[1] == 0u32
+
+    let sc15: [u8; 1] = [15u8]
+    let at15: [u32; 1] = [1u32]
+    assert b69_copy_sid_attrs_slice(sc15, at15, 1u32, 68u32, mut oo, mut ol, mut oa, mut er) == ok
+    assert oo[0] == 0u32 && ol[0] == 68u32 && oa[0] == 1u32 && er[0] == 68u32 && er[1] == 0u32
+
+    // RtlInterlockedClearBitRunEx all 6 vectors (QUIRK-RTL-0003).
+    let w: [u32; 3] = [0xFFFF_FFFFu32; 3]
+    b69_interlocked_clear_bit_run_slice(mut w, 0u64, 0u64)
+    assert w[0] == 0xFFFF_FFFFu32 && w[1] == 0xFFFF_FFFFu32 && w[2] == 0xFFFF_FFFFu32
+
+    w[0] = 0xFFFF_FFFFu32; w[1] = 0xFFFF_FFFFu32; w[2] = 0xFFFF_FFFFu32
+    b69_interlocked_clear_bit_run_slice(mut w, 4u64, 8u64)
+    assert w[0] == 0xFFFF_F00Fu32 && w[1] == 0xFFFF_FFFFu32 && w[2] == 0xFFFF_FFFFu32
+
+    w[0] = 0xFFFF_FFFFu32; w[1] = 0xFFFF_FFFFu32; w[2] = 0xFFFF_FFFFu32
+    b69_interlocked_clear_bit_run_slice(mut w, 0u64, 32u64)
+    assert w[0] == 0x0000_0000u32 && w[1] == 0xFFFF_FFFFu32 && w[2] == 0xFFFF_FFFFu32
+
+    w[0] = 0xFFFF_FFFFu32; w[1] = 0xFFFF_FFFFu32; w[2] = 0xFFFF_FFFFu32
+    b69_interlocked_clear_bit_run_slice(mut w, 28u64, 8u64)
+    assert w[0] == 0x0FFF_FFFFu32 && w[1] == 0xFFFF_FFF0u32 && w[2] == 0xFFFF_FFFFu32
+
+    w[0] = 0xFFFF_FFFFu32; w[1] = 0xFFFF_FFFFu32; w[2] = 0xFFFF_FFFFu32
+    b69_interlocked_clear_bit_run_slice(mut w, 32u64, 35u64)
+    assert w[0] == 0xFFFF_FFFFu32 && w[1] == 0x0000_0000u32 && w[2] == 0xFFFF_FFF8u32
+
+    w[0] = 0xFFFF_FFFFu32; w[1] = 0xFFFF_FFFFu32; w[2] = 0xFFFF_FFFFu32
+    b69_interlocked_clear_bit_run_slice(mut w, 24u64, 44u64)
+    assert w[0] == 0x00FF_FFFFu32 && w[1] == 0x0000_0000u32 && w[2] == 0xFFFF_FFF0u32
+
+    // RtlSidHashInitialize vector [S-1-5-18 (0x12), S-1-5-32-544 (0x20), S-1-1 (0x00)] (QUIRK-SE-0002).
+    let hb: [u8; 3] = [0x12u8, 0x20u8, 0x00u8]
+    let cnt: [u32; 1] = [0u32]
+    let h: [u64; 32] = [0u64; 32]
+    assert b69_sid_hash_init_slice(hb, 3u32, true, false, mut cnt, mut h) == STATUS_INVALID_PARAMETER_B69
+    assert b69_sid_hash_init_slice(hb, 0u32, true, true, mut cnt, mut h) == ok && cnt[0] == 0u32
+    assert b69_sid_hash_init_slice(hb, 3u32, true, true, mut cnt, mut h) == ok
+    assert cnt[0] == 3u32
+    assert h[0] == 0x6u64 && h[2] == 0x1u64
+    assert h[16] == 0x4u64 && h[17] == 0x1u64 && h[18] == 0x2u64
+    // 65 SIDs: SidCount stays 65 while only first 64 bits are indexed.
+    let hb65: [u8; 65] = [0x00u8; 65]
+    hb65[64] = 0xFFu8
+    assert b69_sid_hash_init_slice(hb65, 65u32, true, true, mut cnt, mut h) == ok
+    assert cnt[0] == 65u32 && h[15] == 0u64 && h[31] == 0u64
+
+    // RtlRealSuccessor: tree 2(root) -> left=1, right=4(left=3)
+    let par: [u32; 5] = [0u32, 2u32, 2u32, 4u32, 2u32]
+    let lf:  [u32; 5] = [0u32, 0u32, 1u32, 0u32, 3u32]
+    let rt:  [u32; 5] = [0u32, 0u32, 4u32, 0u32, 0u32]
+    assert b69_real_successor_slice(par, lf, rt, 1u32) == 2u32
+    assert b69_real_successor_slice(par, lf, rt, 2u32) == 3u32
+    assert b69_real_successor_slice(par, lf, rt, 3u32) == 4u32
+    assert b69_real_successor_slice(par, lf, rt, 4u32) == 0u32
+}
+

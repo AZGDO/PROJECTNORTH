@@ -704,5 +704,27 @@ pub fn main() {
     nb_fast_rtl_delete_no_splay(0u64, 0u64)
     nb_fast_rtl_rb_replace_node(0u64, 0u64, 0u64)
     }
+    if true {
+    nb_fast_sub_140a0e3d8(0u32, 0u64)
+    nb_fast_sub_140a3114c(0u32, 0u64)
+    let _ = nb_fast_io_check_function_access(0u32, 0u8, 0u8, 0u32, 0u64, 0u64)
+    nb_fast_io_set_link_share_access(0u32, 0u32, 0u64, 0u64, 0u64, 0u32)
+    let _ = nb_fast_io_check_quota_buffer_validity(0u64, 0u32, 0u64)
+    let _ = nb_fast_ke_find_configuration_next_entry(0u64, 0u32, 0u32, 0u64, 0u64)
+    let _ = nb_fast_sub_1403baefc(0u64, 0u64)
+    let _ = nb_fast_ke_and_affinity_ex2(0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_is_valid_oem_character(0u64)
+    let _ = nb_fast_rtl_unicode_to_multi_byte_size(0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_upper_char(0u8)
+    let _ = nb_fast_rtl_compare_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_lookup_element_generic_table_full(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_delete_element_generic_table(0u64, 0u64)
+    let _ = nb_fast_rtl_get_integer_atom(0u64, 0u64)
+    let _ = nb_fast_rtl_real_successor(0u64)
+    let _ = nb_fast_rtl_next_unicode_prefix(0u64, 0u8)
+    let _ = nb_fast_rtl_copy_sid_and_attributes_array(0u32, 0u64, 0u32, 0u64, 0u64, 0u64, 0u64)
+    nb_fast_rtl_interlocked_clear_bit_run_ex(0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_sid_hash_initialize(0u64, 0u32, 0u64)
+    }
     }
 }
