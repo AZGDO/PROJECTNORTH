@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v92_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v93_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -9778,6 +9778,7 @@ def _lower_seh_except1_ir(
         active_sids: list[int] = []
         active_fin_sids: list[int] = []
         has_fin_e1 = False
+        has_exc_fin = False
         call_seq = 0
         for sid, (bi, li, cidxs, has_mem, is_pm, is_fsrtl, is_fin, is_fin_e1, is_exc_fin) in enumerate(spans):
             scope_enter_idx[bi] = sid
@@ -9800,9 +9801,12 @@ def _lower_seh_except1_ir(
                 if is_fin:
                     used_fin = True
                     active_fin_sids.append(sid)
-                if is_fin_e1 or is_exc_fin:
+                if is_fin_e1:
                     used_fin = True
                     has_fin_e1 = True
+                if is_exc_fin:
+                    used_fin = True
+                    has_exc_fin = True
                 active_sids.append(sid)
                 post_text = "\n".join(lines[li + 1 :])
                 for ci in cidxs:
@@ -9834,7 +9838,7 @@ def _lower_seh_except1_ir(
         coalesce_seh = False
         # Coalescing disjoint `__finally` cleanuppads is always clone-free because
         # `cleanupret unwind to caller` never branches back into the parent function.
-        coalesce_fin = len(active_fin_sids) > 0
+        coalesce_fin = len(active_fin_sids) > 0 or has_exc_fin
         if coalesce_fin or has_fin_e1:
             extra_allocas.append("  %__seh_fva_s = alloca i64, align 8")
             extra_allocas.append("  %__seh_est_s = alloca i64, align 8")
@@ -9952,9 +9956,9 @@ def _lower_seh_except1_ir(
                     if not coalesce_seh and not (coalesce_fin and scope_is_fin.get(sid)):
                         if scope_is_exc_fin.get(sid):
                             # Inner `__except(pm|fsrtl)` nested in outer `__finally`: if filter returns 0,
-                            # unwind runs the outer `__finally` cleanuppad before propagating to caller.
+                            # unwind runs the shared outer `__finally` cleanuppad before propagating to caller.
                             out_l.append(f"seh_disp_{sid}:")
-                            out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind label %seh_disp_fin_{sid}")
+                            out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind label %seh_disp_fin_shared")
                             out_l.append(f"seh_catch_{sid}:")
                             flt_sym = (
                                 "@__pn_seh_flt_prevmode"
@@ -9967,16 +9971,6 @@ def _lower_seh_except1_ir(
                             out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
                             out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
                             out_l.append(f"  catchret from %__seh_cp_{sid} to label %seh_leave_{sid}")
-                            out_l.append(f"seh_disp_fin_{sid}:")
-                            out_l.append(f"  %__seh_cpf_{sid} = cleanuppad within none []")
-                            out_l.append(f"  %__seh_fva_{sid} = load i64, ptr %__seh_fva_s, align 8")
-                            out_l.append(f"  %__seh_est_{sid} = load i64, ptr %__seh_est_s, align 8")
-                            out_l.append(
-                                f"  %__seh_frf_{sid} = call x86_64_sysvcc i64 @flex_sysv_call_x64_sp0("
-                                f"i64 %__seh_fva_{sid}, i64 1, i64 %__seh_est_{sid}, i64 0, i64 0, i64 undef) "
-                                f'[ "funclet"(token %__seh_cpf_{sid}) ]'
-                            )
-                            out_l.append(f"  cleanupret from %__seh_cpf_{sid} unwind to caller")
                         else:
                             if scope_is_fin_e1.get(sid):
                                 # Inner `__finally` cleanup runs on abnormal unwind before outer `__except(1)`.

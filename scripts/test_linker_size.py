@@ -4688,10 +4688,10 @@ entry_alloca:
             )
             out_ir, n = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
             self.assertEqual(n, 1)
-            self.assertIn("catchswitch within none [label %seh_catch_0] unwind label %seh_disp_fin_0", out_ir)
+            self.assertIn("catchswitch within none [label %seh_catch_0] unwind label %seh_disp_fin_shared", out_ir)
             self.assertIn(f"catchpad within %__seh_cs_0 [ptr {flt_sym}]", out_ir)
-            self.assertIn("seh_disp_fin_0:", out_ir)
-            self.assertIn("cleanupret from %__seh_cpf_0 unwind to caller", out_ir)
+            self.assertIn("seh_disp_fin_shared:", out_ir)
+            self.assertIn("cleanupret from %__seh_cp_fin unwind to caller", out_ir)
             self.assertIn("@flex_sysv_call_x64_sp0(", out_ir)
 
 
