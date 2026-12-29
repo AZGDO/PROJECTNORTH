@@ -362,7 +362,7 @@
   - `+0x08`: `chunks: [*mut u8; 16]` (chunk index = `id >> 10`, offset within chunk = `(id & 0x3FF) << 7`)
   - `+0x88`: `slots: [u16; 16381]` (`0xFFFF` = empty slot)
 - **Behavior:**
-  1. Compute hash over `block128[0..128]` as 32 pairs of little-endian `u16`: `sum = sum_{i=0..31} ((u16(2i) ^ u16(2i+2)))`; `start = (u16)((u32)sum % 0x3FFD)`. (Max sum is `32 * 0xFFFF = 0x1FFFFE`, quotient `<= 128`.)
+  1. Compute hash over `block128[0..128]` as 32 pairs of little-endian `u16`: `sum = sum_{i=0..31} (u16(4i) ^ u16(4i+2))`; `start = (u16)((u32)sum % 0x3FFD)`. (Max sum is `32 * 0xFFFF = 0x1FFFFE`, quotient `<= 128`.)
   2. Probe `bucket = start`:
      - Reload `tbl = *(INTERN_TABLE**)0xf0e9c0`, read `id = tbl->slots[bucket]`.
      - If `id != 0xFFFF`: compare `block128` against `tbl->chunks[id >> 10] + ((id & 0x3FF) << 7)` via `RtlCompareMemory(..., 128)`. If return value `== 128`, return `id`.

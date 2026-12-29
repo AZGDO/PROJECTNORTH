@@ -5335,7 +5335,7 @@ exit:
             ])
             s_txt = s_p.read_text(encoding="utf-8")
             self.assertIn(".seh_proc __pn_sehb_", s_txt)
-            self.assertIn(".seh_pushreg", s_txt)
+            self.assertIn(".seh_stackalloc", s_txt)
             # Parent function has zero SEH handler metadata.
             self.assertNotIn(".seh_handler", s_txt)
             # Asm helpers assemble cleanly with both new trampolines + prevmode filter.

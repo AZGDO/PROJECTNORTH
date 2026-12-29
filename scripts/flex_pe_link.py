@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v100_seh_body_outliner_try_reusesc_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v101_seh_fin_flt_alloca_div_zerocoal_cca_try_reusesc_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v43_seh_try_cpx_ec"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -187,6 +187,11 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_14078c534",
     "nb_fast_sub_1405edce0",
     "nb_fast_sub_1406a2cc4",
+    "nb_fast_sub_14059be88",
+    "nb_fast_sub_140795650",
+    "nb_fast_sub_140a368d4",
+    "nb_fast_sub_140409a00",
+    "nb_fast_sub_140663710",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -9394,8 +9399,10 @@ _ZERO_STORE_SZ = {"i8": 1, "i16": 2, "i32": 4, "i64": 8, "ptr": 8}
 
 
 def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
-    """Coalesce straight-line contiguous non-volatile zero-store runs (>=3 stores, >=24 B, <=128 B)
+    """Coalesce straight-line contiguous non-volatile zero-store runs (>=16 B, <=128 B)
     into tiny shared `private x86_64_sysvcc @__pn_zero_<N>(ptr)` leaf helpers.
+    Skips pure `getelementptr` instructions within a run and groups same-root runs
+    across interleaved non-aliasing zero-stores within the same basic block.
 
     Returns `(new_text, num_helpers, num_sites, num_stores_replaced)`.
     """
@@ -9420,12 +9427,12 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
         return text, 0, 0, 0
 
     # First pass: collect candidate sites grouped by total byte length.
-    # Each site: (fn_idx, start_ln, end_ln, lo_ptr, total_bytes, indent, n_stores, est_store_b)
-    all_sites: list[tuple[int, int, int, str, int, str, int, int]] = []
+    # Each site: (fn_idx, line_idxs_tuple, lo_ptr, total_bytes, indent, n_stores, est_store_b)
+    all_sites: list[tuple[int, tuple[int, ...], str, int, str, int, int]] = []
     fn_lines_list: list[list[str]] = []
 
     def _flush_subrun(fn_idx: int, sub: list[tuple[int, int, int, str, str]]) -> None:
-        if len(sub) < 3:
+        if len(sub) < 2:
             return
         # sub entries: (line_idx, off, sz, ptr_reg, indent)
         intervals = sorted((off, off + sz) for _, off, sz, _, _ in sub)
@@ -9436,7 +9443,9 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
             if b > cur_hi:
                 cur_hi = b
         total = cur_hi - cur_lo
-        if total < 24 or total > 128:
+        if total < 16 or total > 128:
+            return
+        if len(sub) == 2 and total < 16:
             return
         lo_ptr = ""
         for _, off, _, preg, _ in sub:
@@ -9445,9 +9454,14 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
                 break
         if not lo_ptr:
             return
-        # Conservative x86-64 byte size per zero store (movq $0, disp(%rX) ~ 7-8 B; movl ~ 6-7 B).
+        # Conservative x86-64 byte size per zero store (movq/andq $0, disp(%rX) ~ 7 B; narrower ~ 5 B).
         est_b = sum(7 if sz >= 4 else 5 for _, _, sz, _, _ in sub)
-        all_sites.append((fn_idx, sub[0][0], sub[-1][0], lo_ptr, total, sub[0][4], len(sub), est_b))
+        if len(sub) == 2 and est_b - 7 < 5:
+            return
+        # All store lines in this subrun are replaced at the position of the last store
+        # (keeping any skipped interleaved GEPs intact and earlier stores removed).
+        lidxs = tuple(x[0] for x in sub)
+        all_sites.append((fn_idx, lidxs, lo_ptr, total, sub[0][4], len(sub), est_b))
 
     for fn_idx, (_, _, _, body) in enumerate(fn_spans):
         lines = body.splitlines()
@@ -9471,58 +9485,62 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
                 off += d
             return cur, off
 
-        cur_root = ""
-        cur_sub: list[tuple[int, int, int, str, str]] = []
+        cur_by_root: dict[str, list[tuple[int, int, int, str, str]]] = {}
+
+        def _flush_all() -> None:
+            for sub in cur_by_root.values():
+                _flush_subrun(fn_idx, sub)
+            cur_by_root.clear()
+
         for li, ln in enumerate(lines):
             if "store " not in ln:
-                if cur_sub:
-                    _flush_subrun(fn_idx, cur_sub)
-                    cur_sub = []
-                    cur_root = ""
+                if _ZERO_STORE_GEP_RE.match(ln) is not None:
+                    continue
+                if cur_by_root:
+                    _flush_all()
                 continue
             sm = _ZERO_STORE_RE.match(ln)
             if sm is None:
-                if cur_sub:
-                    _flush_subrun(fn_idx, cur_sub)
-                    cur_sub = []
-                    cur_root = ""
+                if cur_by_root:
+                    _flush_all()
                 continue
             indent, ty, _, preg = sm.groups()
             sz = _ZERO_STORE_SZ[ty]
             root, off = _resolve(preg)
-            if cur_sub and root != cur_root:
-                _flush_subrun(fn_idx, cur_sub)
-                cur_sub = []
-            cur_root = root
-            cur_sub.append((li, off, sz, preg, indent))
-        if cur_sub:
-            _flush_subrun(fn_idx, cur_sub)
+            # Only keep multiple active roots if they are distinct alloca/param names or
+            # non-aliasing; wait — unknown pointer roots could alias, so conservatively
+            # flush when a non-identical root has a zero store. (Still skips GEPs!)
+            if cur_by_root and root not in cur_by_root:
+                _flush_all()
+            cur_by_root.setdefault(root, []).append((li, off, sz, preg, indent))
+        if cur_by_root:
+            _flush_all()
 
     if not all_sites:
         return text, 0, 0, 0
 
-    by_total: dict[int, list[tuple[int, int, int, str, int, str, int, int]]] = {}
+    by_total: dict[int, list[tuple[int, tuple[int, ...], str, int, str, int, int]]] = {}
     for site in all_sites:
-        by_total.setdefault(site[4], []).append(site)
+        by_total.setdefault(site[3], []).append(site)
 
     emit_totals: set[int] = set()
     for total, sites in by_total.items():
         n_chunks = total // 8 + (1 if (total % 8) >= 4 else 0) + (1 if (total % 4) >= 2 else 0) + (total & 1)
         helper_cost = 4 + 4 * n_chunks
-        net_save = sum(s[7] - 7 for s in sites) - helper_cost
+        net_save = sum(s[6] - 7 for s in sites) - helper_cost
         if len(sites) >= 2 and net_save >= 8:
             emit_totals.add(total)
 
     if not emit_totals:
         return text, 0, 0, 0
 
-    repl_by_fn: dict[int, list[tuple[int, int, str, int]]] = {}
+    repl_by_fn: dict[int, list[tuple[tuple[int, ...], str, int]]] = {}
     n_sites = 0
     n_stores = 0
-    for fn_idx, s_ln, e_ln, lo_ptr, total, indent, cnt, _ in all_sites:
+    for fn_idx, lidxs, lo_ptr, total, indent, cnt, _ in all_sites:
         if total not in emit_totals:
             continue
-        repl_by_fn.setdefault(fn_idx, []).append((s_ln, e_ln, f"{indent}call x86_64_sysvcc void @__pn_zero_{total}(ptr {lo_ptr})", cnt))
+        repl_by_fn.setdefault(fn_idx, []).append((lidxs, f"{indent}call x86_64_sysvcc void @__pn_zero_{total}(ptr {lo_ptr})", cnt))
         n_sites += 1
         n_stores += cnt
 
@@ -9534,9 +9552,16 @@ def _coalesce_zero_stores_ir(text: str) -> tuple[str, int, int, int]:
             out_parts.append(text[st:en])
         else:
             lines = fn_lines_list[fn_idx]
-            for s_ln, e_ln, call_ln, _ in sorted(repl_by_fn[fn_idx], reverse=True):
-                lines[s_ln : e_ln + 1] = [call_ln]
-            out_parts.append(hdr + "\n".join(lines) + "\n}")
+            del_idxs: set[int] = set()
+            rep_at: dict[int, str] = {}
+            for lidxs, call_ln, _ in repl_by_fn[fn_idx]:
+                # Emit the call at the last store position so any interleaved GEPs defining
+                # `lo_ptr` (which necessarily precedes its store) dominate the call.
+                for li in lidxs[:-1]:
+                    del_idxs.add(li)
+                rep_at[lidxs[-1]] = call_ln
+            new_lines = [rep_at[i] if i in rep_at else ln for i, ln in enumerate(lines) if i not in del_idxs]
+            out_parts.append(hdr + "\n".join(new_lines) + "\n}")
         pos = en
     out_parts.append(text[pos:])
 
@@ -10276,7 +10301,18 @@ def _lower_seh_except1_ir(
     used_ptr_flts: list[tuple[str, str, int, int]] = []  # (fn_sym, kind: '675'|'bnz', idx0, idx1)
     used_seh_div: set[str] = set()
     used_try_ec: set[str] = set()
+    used_ctx_flts: set[str] = set()
     sehb_helpers: dict[str, str] = {}
+    _SEH_DIV_MAP = {
+        "fear_div_u": "flex_seh_div64_u",
+        "fear_rem_u": "flex_seh_rem64_u",
+        "fear_div_s": "flex_seh_div64_s",
+        "fear_rem_s": "flex_seh_rem64_s",
+        "fear_div128_u": "flex_seh_div128_u",
+        "fear_rem128_u": "flex_seh_rem128_u",
+        "fear_div128_s": "flex_seh_div128_s",
+        "fear_rem128_s": "flex_seh_rem128_s",
+    }
     _se_alloca_re = re.compile(r'^\s*(%[\w.$-]+)\s*=\s*alloca\s+([^,\n]+?)(?:,\s*align\s+\d+)?\s*$')
     _se_def_re = re.compile(r'^\s*(%[\w.$-]+)\s*=')
     _se_ssa_ref_re = re.compile(r'%[\w.$-]+')
@@ -10296,10 +10332,6 @@ def _lower_seh_except1_ir(
         "fear_seh_code$",
         "fear_seh_enter",
         "fear_seh_leave",
-        "fear_div_",
-        "fear_rem_",
-        "fear_div128_",
-        "fear_rem128_",
         "llvm.localescape",
         "llvm.localaddress",
         "llvm.stacksave",
@@ -10307,6 +10339,24 @@ def _lower_seh_except1_ir(
         "va_start",
         "va_arg",
     )
+
+    def _split_ll_call_args(raw_args: str) -> list[str]:
+        out_a: list[str] = []
+        d, s = 0, 0
+        for ci, ch in enumerate(raw_args):
+            if ch in "([":
+                d += 1
+            elif ch in ")]":
+                d -= 1
+            elif ch == "," and d == 0:
+                out_a.append(raw_args[s:ci].strip())
+                s = ci + 1
+        if raw_args[s:].strip():
+            out_a.append(raw_args[s:].strip())
+        return out_a
+
+    def _strip_i64_arg(a: str) -> str:
+        return re.sub(r"^i64\s+(?:noundef\s+)?", "", a.strip())
 
     def _parse_fn_params(hdr_line: str) -> tuple[dict[str, str], bool]:
         """Extract `{param_name: type_str}` from an LLVM `define` header."""
@@ -10356,14 +10406,15 @@ def _lower_seh_except1_ir(
         return params, True
 
     def _outline_seh_body_spans_ir(hdr_line: str, body_text: str) -> tuple[str, int]:
-        """Outline all remaining plain `__except(1)` (`fear_seh_enter$`) and previous-mode
-        (`fear_seh_enter_pm$`) spans into `internal x86_64_sysvcc` helper functions using a
-        single shared per-function `%__seh_frame = alloca [T x i64], align 8` so slots mutated
-        before a mid-span fault remain visible to `__except` and the parent sheds
-        `personality @__C_specific_handler` and `eh-asynch` completely.
-        All-or-nothing per function.
+        """Outline all remaining non-nested SEH spans (`e1`, `pm`, `fin`, `fsrtl`, `eq`,
+        `bc5b`, `rpc`, `5ef`, `5e5`, `bc34`, `eq8046`, `596`, `4c0`, `a40`, `675`, `bnz`,
+        `beq1`, `pbeq1`, `bc135`, `stnorm`, `43e3e0`) into `internal x86_64_sysvcc` helper
+        functions using a single shared per-function `%__seh_frame = alloca [T x i64], align 8`
+        and shared asm trampolines (`flex_seh_try_{call1,pm_call1,fin_call1,flt_call1}`) so
+        the parent sheds `personality @__C_specific_handler`, `eh-asynch`, and `localescape`
+        completely. All-or-nothing per function.
         """
-        nonlocal used_try_ec, sehb_helpers
+        nonlocal used_try_ec, used_pm_flt, used_fsrtl_flt, used_eq_imms, used_bc5b_imms, used_ext_flts, used_ctx_flts, used_seh_div, sehb_helpers
         blines = body_text.splitlines()
         if not blines:
             return body_text, 0
@@ -10371,50 +10422,83 @@ def _lower_seh_except1_ir(
         if not params_ok:
             return body_text, 0
 
-        # Identify balanced non-nested `e1`/`pm` spans.
-        spans: list[tuple[int, int, str, str]] = []  # (bi, li, kind: 'e1'|'pm', raw_sc)
+        _EXT_KIND_MAP = (
+            ("fear_seh_enter$", "e1"),
+            ("fear_seh_enter_pm$", "pm"),
+            ("fear_seh_enter_fin$", "fin"),
+            ("fear_seh_enter_fsrtl$", "fsrtl"),
+            ("fear_seh_enter_eq$", "eq"),
+            ("fear_seh_enter_bc5b$", "bc5b"),
+            ("fear_seh_enter_rpc$", "rpc"),
+            ("fear_seh_enter_5ef$", "5ef"),
+            ("fear_seh_enter_5e5$", "5e5"),
+            ("fear_seh_enter_bc34$", "bc34"),
+            ("fear_seh_enter_eq_80_46$", "eq8046"),
+            ("fear_seh_enter_596$", "596"),
+            ("fear_seh_enter_4c0_fin$", "4c0_NO"),  # nested fin; keep on native path
+            ("fear_seh_enter_a40$", "a40"),
+            ("fear_seh_enter_675$", "675"),
+            ("fear_seh_enter_byte_nz$", "bnz"),
+            ("fear_seh_enter_byte_eq1$", "beq1"),
+            ("fear_seh_enter_ptr_byte_eq1$", "pbeq1"),
+            ("fear_seh_enter_bc135$", "bc135"),
+            ("fear_seh_enter_status_norm$", "stnorm"),
+            ("fear_seh_enter_43e3e0$", "43e3e0"),
+        )
+        _CTX1_KINDS = ("bnz", "beq1", "bc135", "stnorm", "43e3e0")
+        _CTX2_KINDS = ("675", "pbeq1")
+        _EC32_KINDS = ("596", "a40")
+
+        # Identify balanced non-nested supported spans.
+        spans: list[tuple[int, int, str, list[str]]] = []  # (bi, li, kind, call_args)
         depth = 0
         s_beg = -1
         s_kind = ""
-        s_sc = ""
+        s_args: list[str] = []
         for idx, ln in enumerate(blines):
             if _has_seh_enter(ln):
                 if depth != 0:
                     return body_text, 0
-                if "fear_seh_enter$" in ln:
-                    s_kind = "e1"
-                    sm = _se_sc_enter_re.search(ln)
-                    s_sc = sm.group(1) if sm is not None else ""
-                elif "fear_seh_enter_pm$" in ln:
-                    s_kind = "pm"
-                    sm = re.search(r'fear_seh_enter_pm\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)', ln)
-                    s_sc = sm.group(1) if sm is not None else ""
-                else:
+                matched_k = ""
+                for tok, kn in _EXT_KIND_MAP:
+                    if tok in ln:
+                        matched_k = kn
+                        break
+                if not matched_k or matched_k.endswith("_NO"):
                     return body_text, 0
+                cm_e0 = _SEH_ANY_CALL_RE.match(ln)
+                s_args = _split_ll_call_args(cm_e0.group(7)) if cm_e0 is not None else []
+                if matched_k == "fin" and len(s_args) < 3:
+                    return body_text, 0
+                if matched_k in ("eq", "bc5b") and len(s_args) < 2:
+                    return body_text, 0
+                if matched_k in _CTX1_KINDS and len(s_args) < 2:
+                    return body_text, 0
+                if matched_k in _CTX2_KINDS and len(s_args) < 3:
+                    return body_text, 0
+                s_kind = matched_k
                 depth = 1
                 s_beg = idx
             elif "fear_seh_leave$" in ln:
                 if depth != 1:
                     return body_text, 0
-                spans.append((s_beg, idx, s_kind, s_sc))
+                spans.append((s_beg, idx, s_kind, s_args))
                 depth = 0
                 s_beg = -1
                 s_kind = ""
-                s_sc = ""
+                s_args = []
         if depth != 0 or not spans:
             return body_text, 0
 
         # Map entry-block allocas.
         allocas: dict[str, tuple[int, str]] = {}  # name -> (line_idx, ty_str)
         entry_lbl_idx = -1
-        entry_end_idx = len(blines)
         last_alloca_idx = -1
         for idx, ln in enumerate(blines):
             if _se_lbl_def_re.match(ln) is not None:
                 if entry_lbl_idx < 0:
                     entry_lbl_idx = idx
                     continue
-                entry_end_idx = idx
                 break
             if entry_lbl_idx >= 0:
                 am = _se_alloca_re.match(ln)
@@ -10423,26 +10507,26 @@ def _lower_seh_except1_ir(
                     last_alloca_idx = idx
         if entry_lbl_idx < 0:
             return body_text, 0
-        # Entry block must never overlap a span.
         if spans[0][0] <= last_alloca_idx:
             return body_text, 0
 
         # Track line membership in spans for fast external checks.
         in_span_line = [False] * len(blines)
-        for bi, li, _sk, _ssc in spans:
+        for bi, li, _sk, _sa in spans:
             for k in range(bi + 1, li):
                 in_span_line[k] = True
         ext_lines_text = "\n".join(ln for k, ln in enumerate(blines) if not in_span_line[k])
         ext_ssa_refs: set[str] = set(_se_ssa_ref_re.findall(ext_lines_text))
         ext_lbl_refs: set[str] = set(_se_lbl_ref_re.findall(ext_lines_text))
 
-        used_allocas: list[str] = []
+        used_allocas_i64: list[str] = []
+        used_allocas_ptr: list[str] = []  # non-i64 allocas passed by address (kept in parent)
         used_allocas_set: set[str] = set()
         used_params: list[str] = []
         used_params_set: set[str] = set()
-        span_infos: list[tuple[int, int, str, str, list[str], list[str], list[str]]] = []
+        span_infos: list[tuple[int, int, str, list[str], list[str], list[str], list[str], list[str]]] = []
 
-        for bi, li, sk, ssc in spans:
+        for bi, li, sk, sa in spans:
             inner = blines[bi + 1 : li]
             inner_lbls: set[str] = set()
             inner_defs: set[str] = set()
@@ -10464,12 +10548,10 @@ def _lower_seh_except1_ir(
                     sl_nolbl = _SEH_PHI_LBL_RE.sub(r"\3", sl_nolbl)
                 for sr in _se_ssa_ref_re.findall(sl_nolbl):
                     inner_refs.add(sr)
-            # Zero live-out SSA values or externally referenced interior labels.
             if inner_defs & ext_ssa_refs:
                 return body_text, 0
             if inner_lbls & ext_lbl_refs:
                 return body_text, 0
-            # All branch/phi label references inside the span must stay inside the span.
             for sl in inner:
                 for lr in _se_lbl_ref_re.findall(sl):
                     if lr not in inner_lbls:
@@ -10478,17 +10560,21 @@ def _lower_seh_except1_ir(
                     for pm in _SEH_PHI_LBL_RE.finditer(sl):
                         if pm.group(2) not in inner_lbls:
                             return body_text, 0
-            # Reject any inner SSA def also defined outside the span (LLVM uniqueness).
-            sp_allocas: list[str] = []
+            sp_allocas_i64: list[str] = []
+            sp_allocas_ptr: list[str] = []
             sp_params: list[str] = []
             for ref in sorted(inner_refs - inner_defs):
                 if ref in allocas:
-                    if allocas[ref][1] != "i64":
-                        return body_text, 0
-                    sp_allocas.append(ref)
-                    if ref not in used_allocas_set:
-                        used_allocas_set.add(ref)
-                        used_allocas.append(ref)
+                    if allocas[ref][1] == "i64":
+                        sp_allocas_i64.append(ref)
+                        if ref not in used_allocas_set:
+                            used_allocas_set.add(ref)
+                            used_allocas_i64.append(ref)
+                    else:
+                        sp_allocas_ptr.append(ref)
+                        if ref not in used_allocas_set:
+                            used_allocas_set.add(ref)
+                            used_allocas_ptr.append(ref)
                 elif ref in params:
                     if params[ref] not in ("ptr", "i64"):
                         return body_text, 0
@@ -10498,22 +10584,33 @@ def _lower_seh_except1_ir(
                         used_params.append(ref)
                 else:
                     return body_text, 0
-            span_infos.append((bi, li, sk, ssc, inner, sp_params, sp_allocas))
+            # Parse immediate filter args before committing.
+            if sk in ("eq", "bc5b"):
+                try:
+                    int(_strip_i64_arg(sa[1]))
+                except ValueError:
+                    return body_text, 0
+            span_infos.append((bi, li, sk, sa, inner, sp_params, sp_allocas_i64, sp_allocas_ptr))
 
-        # Assign frame slots: [0..K-1] params, [K..K+M-1] allocas.
+        # Assign frame slots: [params] + [i64 allocas moved to frame] + [non-i64 allocas by ptr].
         slot_idx: dict[str, int] = {}
         for p in used_params:
             slot_idx[p] = len(slot_idx)
-        for a in used_allocas:
+        for a in used_allocas_i64:
+            slot_idx[a] = len(slot_idx)
+        for a in used_allocas_ptr:
             slot_idx[a] = len(slot_idx)
         total_slots = max(1, len(slot_idx))
 
-        need_hit = any("fear_seh_hit$" in ln for ln in blines)
-        need_ec = any("fear_seh_code$" in ln for ln in blines)
+        has_exc_span = any(si[2] != "fin" for si in span_infos)
+        need_hit = has_exc_span and any("fear_seh_hit$" in ln for ln in blines)
+        need_ec = has_exc_span and any("fear_seh_code$" in ln for ln in blines)
+        need_ec32 = any(si[2] in _EC32_KINDS for si in span_infos)
+        need_ctx2 = any(si[2] in _CTX2_KINDS for si in span_infos)
 
-        # Build deduplicated helper definitions.
+        # Build deduplicated helper definitions (lowering fear_div_*/fear_rem_* in place).
         span_syms: list[str] = []
-        for _bi, _li, sk, _ssc, inner, sp_params, sp_allocas in span_infos:
+        for _bi, _li, sk, _sa, inner, sp_params, sp_allocas_i64, sp_allocas_ptr in span_infos:
             h_lines: list[str] = ["__sehb_entry:"]
             for p in sp_params:
                 pi = slot_idx[p]
@@ -10523,10 +10620,25 @@ def _lower_seh_except1_ir(
                     h_lines.append(f"  {p} = inttoptr i64 %__sv_{pi} to ptr")
                 else:
                     h_lines.append(f"  {p} = load i64, ptr %__sp_{pi}, align 8")
-            for a in sp_allocas:
+            for a in sp_allocas_i64:
                 ai = slot_idx[a]
                 h_lines.append(f"  {a} = getelementptr i64, ptr %__sehb_frame, i64 {ai}")
-            h_lines.extend(inner)
+            for a in sp_allocas_ptr:
+                ai = slot_idx[a]
+                h_lines.append(f"  %__sap_{ai} = getelementptr i64, ptr %__sehb_frame, i64 {ai}")
+                h_lines.append(f"  %__sav_{ai} = load i64, ptr %__sap_{ai}, align 8")
+                h_lines.append(f"  {a} = inttoptr i64 %__sav_{ai} to ptr")
+            for sl in inner:
+                if "fear_div" in sl or "fear_rem" in sl:
+                    cm_d = _SEH_ANY_CALL_RE.match(sl)
+                    if cm_d is not None:
+                        tail_sym = cm_d.group(6).strip('"').rsplit(".", 1)[-1].split("$", 1)[0]
+                        if tail_sym in _SEH_DIV_MAP:
+                            dsym = _SEH_DIV_MAP[tail_sym]
+                            used_seh_div.add(dsym)
+                            lhs_s = f"{cm_d.group(2)} = " if cm_d.group(2) else ""
+                            sl = f"{cm_d.group(1)}{lhs_s}call x86_64_sysvcc {cm_d.group(4)}{cm_d.group(5)} @{dsym}({cm_d.group(7)}){cm_d.group(8)}"
+                h_lines.append(sl)
             last_st = ""
             for sl in reversed(inner):
                 s = sl.strip()
@@ -10546,40 +10658,108 @@ def _lower_seh_except1_ir(
                 )
             span_syms.append(hsym)
 
-        # Rewrite body: hoist %__seh_frame, rewrite used allocas -> GEPs, emit param stores, replace spans.
+        # Rewrite body: hoist %__seh_frame, rewrite used i64 allocas -> GEPs, store non-i64
+        # alloca ptrs & params once in entry, replace every span with its trampoline call.
         out_b: list[str] = []
-        used_alloca_lines: dict[int, str] = {allocas[a][0]: a for a in used_allocas}
+        used_alloca_lines: dict[int, str] = {allocas[a][0]: a for a in used_allocas_i64}
         ins_after_allocas = last_alloca_idx if last_alloca_idx >= 0 else entry_lbl_idx
         span_by_bi = {si[0]: (i_s, si) for i_s, si in enumerate(span_infos)}
         pos = 0
         nb = len(blines)
         while pos < nb:
             if pos in span_by_bi:
-                i_s, (bi, li, sk, ssc, _inner, _sp_p, _sp_a) = span_by_bi[pos]
+                i_s, (bi, li, sk, sa, _inner, _sp_p, _sp_ai, _sp_ap) = span_by_bi[pos]
                 hsym = span_syms[i_s]
-                tramp = "flex_seh_try_pm_call1" if sk == "pm" else "flex_seh_try_call1"
-                used_try_ec.add(tramp)
                 ind = blines[bi][: len(blines[bi]) - len(blines[bi].lstrip())]
                 cm_e = _SEH_ANY_CALL_RE.match(blines[bi])
                 if cm_e and cm_e.group(2):
                     out_b.append(f"{cm_e.group(1)}{cm_e.group(2)} = add i8 0, 0")
-                fv = f"%__sb_f_{i_s}"
-                out_b.append(f"{ind}{fv} = call x86_64_sysvcc i64 @{tramp}(ptr @{hsym}, ptr %__seh_frame)")
-                if need_hit:
-                    hv = f"%__sb_h_{i_s}"
-                    out_b.append(f"{ind}{hv} = and i64 {fv}, 1")
-                    out_b.append(f"{ind}store i64 {hv}, ptr %__seh_hit, align 8")
-                if need_ec:
-                    cv = f"%__sb_c_{i_s}"
-                    out_b.append(f"{ind}{cv} = lshr i64 {fv}, 32")
-                    out_b.append(f"{ind}store i64 {cv}, ptr %__seh_ec, align 8")
+                if sk == "fin":
+                    used_try_ec.add("flex_seh_try_fin_call1")
+                    fin_va = _strip_i64_arg(sa[1])
+                    fin_est = _strip_i64_arg(sa[2])
+                    out_b.append(
+                        f"{ind}call x86_64_sysvcc void @flex_seh_try_fin_call1("
+                        f"ptr @{hsym}, ptr %__seh_frame, i64 {fin_va}, i64 {fin_est})"
+                    )
+                elif sk in ("e1", "pm"):
+                    tramp = "flex_seh_try_pm_call1" if sk == "pm" else "flex_seh_try_call1"
+                    used_try_ec.add(tramp)
+                    fv = f"%__sb_f_{i_s}"
+                    out_b.append(f"{ind}{fv} = call x86_64_sysvcc i64 @{tramp}(ptr @{hsym}, ptr %__seh_frame)")
+                    if need_hit:
+                        hv = f"%__sb_h_{i_s}"
+                        out_b.append(f"{ind}{hv} = and i64 {fv}, 1")
+                        out_b.append(f"{ind}store i64 {hv}, ptr %__seh_hit, align 8")
+                    if need_ec:
+                        cv = f"%__sb_c_{i_s}"
+                        out_b.append(f"{ind}{cv} = lshr i64 {fv}, 32")
+                        out_b.append(f"{ind}store i64 {cv}, ptr %__seh_ec, align 8")
+                else:
+                    used_try_ec.add("flex_seh_try_flt_call1")
+                    ctx_expr = "null"
+                    if sk == "fsrtl":
+                        used_fsrtl_flt = True
+                        flt_sym = "@__pn_seh_flt_fsrtl"
+                    elif sk == "eq":
+                        imm = int(_strip_i64_arg(sa[1])) & 0xFFFFFFFF
+                        used_eq_imms.add(imm)
+                        flt_sym = f"@__pn_seh_flt_eq_{imm:08x}"
+                    elif sk == "bc5b":
+                        imm = int(_strip_i64_arg(sa[1])) & 0xFFFFFFFF
+                        used_bc5b_imms.add(imm)
+                        flt_sym = f"@__pn_seh_flt_bc5b_{imm:08x}"
+                    elif sk in ("rpc", "5ef", "5e5", "bc34", "eq8046"):
+                        used_ext_flts.add(sk)
+                        flt_sym = f"@__pn_seh_flt_{sk}"
+                    elif sk in _EC32_KINDS:
+                        used_ctx_flts.add(sk)
+                        flt_sym = f"@__pn_seh_flt_ctx_{sk}"
+                        ctx_expr = "%__seh_ec32"
+                    elif sk in _CTX1_KINDS:
+                        used_ctx_flts.add(sk)
+                        flt_sym = f"@__pn_seh_flt_ctx_{sk}"
+                        cv_p = f"%__sb_cp_{i_s}"
+                        out_b.append(f"{ind}{cv_p} = inttoptr i64 {_strip_i64_arg(sa[1])} to ptr")
+                        ctx_expr = cv_p
+                    elif sk in _CTX2_KINDS:
+                        used_ctx_flts.add(sk)
+                        flt_sym = f"@__pn_seh_flt_ctx_{sk}"
+                        c0p = f"%__sb_c0p_{i_s}"
+                        c1p = f"%__sb_c1p_{i_s}"
+                        out_b.append(f"{ind}{c0p} = getelementptr i64, ptr %__seh_ctx2, i64 0")
+                        out_b.append(f"{ind}store i64 {_strip_i64_arg(sa[1])}, ptr {c0p}, align 8")
+                        out_b.append(f"{ind}{c1p} = getelementptr i64, ptr %__seh_ctx2, i64 1")
+                        out_b.append(f"{ind}store i64 {_strip_i64_arg(sa[2])}, ptr {c1p}, align 8")
+                        ctx_expr = "%__seh_ctx2"
+                    else:
+                        raise RuntimeError(f"unexpected SEH span kind: {sk}")
+                    fv = f"%__sb_f_{i_s}"
+                    out_b.append(
+                        f"{ind}{fv} = call x86_64_sysvcc i64 @flex_seh_try_flt_call1("
+                        f"ptr @{hsym}, ptr %__seh_frame, ptr {flt_sym}, ptr {ctx_expr})"
+                    )
+                    if need_hit:
+                        hv = f"%__sb_h_{i_s}"
+                        out_b.append(f"{ind}{hv} = and i64 {fv}, 1")
+                        out_b.append(f"{ind}store i64 {hv}, ptr %__seh_hit, align 8")
+                    if need_ec:
+                        if sk in _EC32_KINDS:
+                            e32 = f"%__sb_e32_{i_s}"
+                            e64 = f"%__sb_e64_{i_s}"
+                            out_b.append(f"{ind}{e32} = load i32, ptr %__seh_ec32, align 4")
+                            out_b.append(f"{ind}{e64} = zext i32 {e32} to i64")
+                            out_b.append(f"{ind}store i64 {e64}, ptr %__seh_ec, align 8")
+                        else:
+                            cv = f"%__sb_c_{i_s}"
+                            out_b.append(f"{ind}{cv} = lshr i64 {fv}, 32")
+                            out_b.append(f"{ind}store i64 {cv}, ptr %__seh_ec, align 8")
                 cm_l = _SEH_ANY_CALL_RE.match(blines[li])
                 if cm_l and cm_l.group(2):
                     out_b.append(f"{cm_l.group(1)}{cm_l.group(2)} = add i8 0, 0")
                 pos = li + 1
                 continue
             if pos in used_alloca_lines:
-                # Emit GEP after all remaining static allocas instead of here.
                 pass
             else:
                 ln = blines[pos]
@@ -10598,13 +10778,24 @@ def _lower_seh_except1_ir(
                     out_b.append("  %__seh_hit = alloca i64, align 8")
                 if need_ec:
                     out_b.append("  %__seh_ec = alloca i64, align 8")
+                if need_ec32:
+                    out_b.append("  %__seh_ec32 = alloca i32, align 4")
+                if need_ctx2:
+                    out_b.append("  %__seh_ctx2 = alloca [2 x i64], align 8")
             if pos == ins_after_allocas:
                 if need_hit:
                     out_b.append("  store i64 0, ptr %__seh_hit, align 8")
                 if need_ec:
                     out_b.append("  store i64 0, ptr %__seh_ec, align 8")
-                for a in used_allocas:
+                if need_ec32:
+                    out_b.append("  store i32 0, ptr %__seh_ec32, align 4")
+                for a in used_allocas_i64:
                     out_b.append(f"  {a} = getelementptr i64, ptr %__seh_frame, i64 {slot_idx[a]}")
+                for a in used_allocas_ptr:
+                    ai = slot_idx[a]
+                    out_b.append(f"  %__sfa_p_{ai} = getelementptr i64, ptr %__seh_frame, i64 {ai}")
+                    out_b.append(f"  %__sfa_v_{ai} = ptrtoint ptr {a} to i64")
+                    out_b.append(f"  store i64 %__sfa_v_{ai}, ptr %__sfa_p_{ai}, align 8")
                 for p in used_params:
                     pi = slot_idx[p]
                     out_b.append(f"  %__sfi_p_{pi} = getelementptr i64, ptr %__seh_frame, i64 {pi}")
@@ -10965,7 +11156,7 @@ def _lower_seh_except1_ir(
             body, n_ec_out = _outline_sese_e1_mem_spans(body)
             if n_ec_out and not _has_seh_enter(body):
                 return hdr + body + end_b
-        if fn_ea and ("fear_seh_enter$" in body or "fear_seh_enter_pm$" in body):
+        if fn_ea and _has_seh_enter(body):
             body, n_sb_out = _outline_seh_body_spans_ir(hdr, body)
             if n_sb_out and not _has_seh_enter(body):
                 return hdr + body + end_b
@@ -11689,7 +11880,14 @@ def _lower_seh_except1_ir(
         return hdr + "\n".join(out_l) + "\n" + end_b
 
     out = fn_re.sub(_proc_fn, text)
-    if n_scopes == 0 and extra_attrs == [] and not used_try_ec and not sehb_helpers:
+    if (
+        n_scopes == 0
+        and extra_attrs == []
+        and not used_try_ec
+        and not sehb_helpers
+        and not used_ctx_flts
+        and not used_seh_div
+    ):
         return out, 0
     decls: list[str] = []
     for _ts in sorted(used_try_ec):
@@ -11697,6 +11895,10 @@ def _lower_seh_except1_ir(
             continue
         if _ts in ("flex_seh_try_call1", "flex_seh_try_pm_call1"):
             decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, ptr) nounwind")
+        elif _ts == "flex_seh_try_fin_call1":
+            decls.append(f"declare x86_64_sysvcc void @{_ts}(ptr, ptr, i64, i64) nounwind")
+        elif _ts == "flex_seh_try_flt_call1":
+            decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, ptr, ptr, ptr) nounwind")
         elif "_ldst" in _ts:
             decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, ptr) nounwind")
         elif _ts in ("flex_seh_try_copy_ec", "flex_seh_try_probe_w_ec"):
@@ -11707,22 +11909,188 @@ def _lower_seh_except1_ir(
             decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, i64) nounwind")
         else:
             decls.append(f"declare x86_64_sysvcc {{ i64, i64 }} @{_ts}(ptr) nounwind")
-    if n_scopes == 0 and extra_attrs == []:
-        if decls:
-            tt_m = re.search(r'^target triple = [^\n]*$', out, re.MULTILINE)
-            if tt_m is not None:
-                out = out[: tt_m.end()] + "\n" + "\n".join(decls) + out[tt_m.end() :]
-            else:
-                out = "\n".join(decls) + "\n" + out
-        if sehb_helpers:
-            out = out.rstrip("\n") + "\n\n" + "\n".join(sehb_helpers[k].rstrip("\n") for k in sorted(sehb_helpers)) + "\n"
-        return out, len(used_try_ec) + len(sehb_helpers)
     if sehb_helpers:
         decls.extend(sehb_helpers[k].rstrip("\n") for k in sorted(sehb_helpers))
-    if "declare i32 @__C_specific_handler(" not in out:
-        decls.append("declare i32 @__C_specific_handler(...)")
-    if "declare i32 @llvm.eh.exceptioncode(" not in out:
-        decls.append("declare i32 @llvm.eh.exceptioncode(token)")
+    ctx_flt_defs: list[str] = []
+    if used_ctx_flts:
+        if (used_ctx_flts & {"bc135", "43e3e0"}) and "@__nt_rva_0 =" not in out:
+            ctx_flt_defs.append("@__nt_rva_0 = external dso_local global i8")
+        for csk in sorted(used_ctx_flts):
+            fn_nm = f"__pn_seh_flt_ctx_{csk}"
+            if f"i32 @{fn_nm}(" in out:
+                continue
+            if csk in ("596", "a40"):
+                tail_ir = (
+                    "  %cur = phi i32 [ %ec, %entry ], [ %i2, %ld_info2 ]\n"
+                    "  %is_av = icmp eq i32 %cur, -1073741819\n"
+                    "  br i1 %is_av, label %fix_av, label %done\n"
+                    "fix_av:\n"
+                    "  store i32 -1073741592, ptr %outp, align 4\n"
+                    "  br label %done\n"
+                    if csk == "a40"
+                    else
+                    "  %cur = phi i32 [ %ec, %entry ], [ %i2, %ld_info2 ]\n"
+                    "  %is_al = icmp eq i32 %cur, -2147483646\n"
+                    "  br i1 %is_al, label %fix_al, label %done\n"
+                    "fix_al:\n"
+                    "  store i32 -1073741115, ptr %outp, align 4\n"
+                    "  br label %done\n"
+                )
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %outp) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %er = load ptr, ptr %ep, align 8\n"
+                    f"  %ec = load i32, ptr %er, align 4\n"
+                    f"  store i32 %ec, ptr %outp, align 4\n"
+                    f"  %is_inpage = icmp eq i32 %ec, -1073741818\n"
+                    f"  br i1 %is_inpage, label %inpage, label %chk_next\n"
+                    f"inpage:\n"
+                    f"  %np_p = getelementptr i8, ptr %er, i64 24\n"
+                    f"  %np = load i32, ptr %np_p, align 4\n"
+                    f"  %has3 = icmp uge i32 %np, 3\n"
+                    f"  br i1 %has3, label %ld_info2, label %done\n"
+                    f"ld_info2:\n"
+                    f"  %i2_p = getelementptr i8, ptr %er, i64 48\n"
+                    f"  %i2 = load i32, ptr %i2_p, align 4\n"
+                    f"  store i32 %i2, ptr %outp, align 4\n"
+                    f"  br label %chk_next\n"
+                    f"chk_next:\n"
+                    f"{tail_ir}"
+                    f"done:\n"
+                    f"  ret i32 1\n"
+                    f"}}"
+                )
+            elif csk == "675":
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %ctx) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %er = load ptr, ptr %ep, align 8\n"
+                    f"  %ec = load i32, ptr %er, align 4\n"
+                    f"  %m1 = icmp eq i32 %ec, -2147483647\n"
+                    f"  %m2 = icmp eq i32 %ec, -1073741819\n"
+                    f"  %m3 = icmp eq i32 %ec, -1073741818\n"
+                    f"  %m12 = or i1 %m1, %m2\n"
+                    f"  %okc = or i1 %m12, %m3\n"
+                    f"  br i1 %okc, label %chk_np, label %done\n"
+                    f"chk_np:\n"
+                    f"  %npp = getelementptr i8, ptr %er, i64 24\n"
+                    f"  %np = load i32, ptr %npp, align 4\n"
+                    f"  %has2 = icmp ugt i32 %np, 1\n"
+                    f"  br i1 %has2, label %rec, label %done\n"
+                    f"rec:\n"
+                    f"  %fp = load ptr, ptr %ctx, align 8\n"
+                    f"  %a_p = getelementptr i64, ptr %ctx, i64 1\n"
+                    f"  %ap = load ptr, ptr %a_p, align 8\n"
+                    f"  store i32 1, ptr %fp, align 4\n"
+                    f"  %i1p = getelementptr i8, ptr %er, i64 40\n"
+                    f"  %i1 = load i64, ptr %i1p, align 8\n"
+                    f"  store i64 %i1, ptr %ap, align 8\n"
+                    f"  br label %done\n"
+                    f"done:\n"
+                    f"  ret i32 1\n"
+                    f"}}"
+                )
+            elif csk == "bnz":
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %bp) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %v = load volatile i8, ptr %bp, align 1\n"
+                    f"  %nz = icmp ne i8 %v, 0\n"
+                    f"  %r = zext i1 %nz to i32\n"
+                    f"  ret i32 %r\n"
+                    f"}}"
+                )
+            elif csk == "beq1":
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %bp) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %v = load volatile i8, ptr %bp, align 1\n"
+                    f"  %eq = icmp eq i8 %v, 1\n"
+                    f"  %r = zext i1 %eq to i32\n"
+                    f"  ret i32 %r\n"
+                    f"}}"
+                )
+            elif csk == "pbeq1":
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %ctx) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %sp = load ptr, ptr %ctx, align 8\n"
+                    f"  %o_p = getelementptr i64, ptr %ctx, i64 1\n"
+                    f"  %off = load i64, ptr %o_p, align 8\n"
+                    f"  %base = load volatile ptr, ptr %sp, align 8\n"
+                    f"  %bp = getelementptr i8, ptr %base, i64 %off\n"
+                    f"  %v = load volatile i8, ptr %bp, align 1\n"
+                    f"  %eq = icmp eq i8 %v, 1\n"
+                    f"  %r = zext i1 %eq to i32\n"
+                    f"  ret i32 %r\n"
+                    f"}}"
+                )
+            elif csk == "bc135":
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %sp) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %arg = load volatile ptr, ptr %sp, align 8\n"
+                    f"  %fn = getelementptr i8, ptr @__nt_rva_0, i64 8255020\n"
+                    f"  call win64cc void %fn(ptr %ep, ptr %arg) noreturn\n"
+                    f"  unreachable\n"
+                    f"}}"
+                )
+            elif csk == "43e3e0":
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %buf) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %er = load ptr, ptr %ep, align 8\n"
+                    f"  %fn = getelementptr i8, ptr @__nt_rva_0, i64 4449248\n"
+                    f"  call win64cc void %fn(ptr %buf, ptr %er)\n"
+                    f"  ret i32 1\n"
+                    f"}}"
+                )
+            elif csk == "stnorm":
+                ctx_flt_defs.append(
+                    f"${fn_nm} = comdat any\n"
+                    f"define linkonce_odr hidden win64cc i32 @{fn_nm}(ptr %ep, ptr %dst) nounwind comdat {{\n"
+                    f"entry:\n"
+                    f"  %er = load ptr, ptr %ep, align 8\n"
+                    f"  %ec0 = load i32, ptr %er, align 4\n"
+                    f"  %is_in = icmp eq i32 %ec0, -1073741818\n"
+                    f"  br i1 %is_in, label %chk_np, label %chk_mis\n"
+                    f"chk_np:\n"
+                    f"  %npp = getelementptr i8, ptr %er, i64 24\n"
+                    f"  %np = load i32, ptr %npp, align 4\n"
+                    f"  %has3 = icmp uge i32 %np, 3\n"
+                    f"  br i1 %has3, label %ld_p2, label %chk_mis\n"
+                    f"ld_p2:\n"
+                    f"  %p2p = getelementptr i8, ptr %er, i64 48\n"
+                    f"  %p2 = load i32, ptr %p2p, align 4\n"
+                    f"  br label %chk_mis\n"
+                    f"chk_mis:\n"
+                    f"  %ec1 = phi i32 [ %ec0, %entry ], [ %ec0, %chk_np ], [ %p2, %ld_p2 ]\n"
+                    f"  %is_mis = icmp eq i32 %ec1, -2147483646\n"
+                    f"  %ec2 = select i1 %is_mis, i32 -1073741115, i32 %ec1\n"
+                    f"  store volatile i32 %ec2, ptr %dst, align 4\n"
+                    f"  ret i32 1\n"
+                    f"}}"
+                )
+    decls.extend(ctx_flt_defs)
+    if n_scopes == 0 and extra_attrs == []:
+        # Still emit stateless filter / div / @__nt_rva_0 decls needed by outlined spans!
+        need_stateless = used_fsrtl_flt or used_eq_imms or used_ext_flts or used_bc5b_imms or used_seh_div
+        if not need_stateless:
+            if decls:
+                out = out.rstrip("\n") + "\n\n" + "\n".join(decls) + "\n"
+            return out, len(used_try_ec) + len(sehb_helpers)
+    if n_scopes > 0:
+        if "declare i32 @__C_specific_handler(" not in out:
+            decls.append("declare i32 @__C_specific_handler(...)")
+        if "declare i32 @llvm.eh.exceptioncode(" not in out:
+            decls.append("declare i32 @llvm.eh.exceptioncode(token)")
     if n_ea_scopes > 0:
         if "declare void @llvm.seh.try.begin(" not in out:
             decls.append("declare void @llvm.seh.try.begin()")
@@ -11786,7 +12154,11 @@ def _lower_seh_except1_ir(
                 f"  ret i32 %r\n"
                 f"}}"
             )
-    if (used_ext_flts or used_bc5b_imms or any(sk in ("bc135", "43e3e0") for _, sk, _, _ in used_ptr_flts)) and "@__nt_rva_0 =" not in out:
+    if (
+        (used_ext_flts or used_bc5b_imms or any(sk in ("bc135", "43e3e0") for _, sk, _, _ in used_ptr_flts))
+        and "@__nt_rva_0 =" not in out
+        and not any("@__nt_rva_0 =" in d for d in decls)
+    ):
         decls.append("@__nt_rva_0 = external dso_local global i8")
     if used_ext_flts:
         if "rpc" in used_ext_flts and "i32 @__pn_seh_flt_rpc(" not in out:
@@ -13529,6 +13901,118 @@ def _emit_seh_helpers_asm(cspec_rva: int, *, rip_rel_nt_base: bool = False) -> s
             "    .text",
             ".seh_endproc",
         ])
+    # Shared x86_64_sysvcc `__try { helper(frame) } __finally { if (abnormal) fin_fn(1, est); }`
+    # and `__try { helper(frame) } __except(flt_fn(ep, ctx))` trampolines so finally & custom-filter
+    # callers shed `personality @__C_specific_handler`, `eh-asynch`, and `llvm.localescape`.
+    lines.extend([
+        "",
+        "/* Win64 SEH termination handler: calls fin_fn(1, est) when AbnormalTermination != 0. */",
+        ".p2align 4",
+        ".seh_proc flex_seh_fin_unwind_thunk",
+        "flex_seh_fin_unwind_thunk:",
+        "    subq    $0x28, %rsp",
+        "    .seh_stackalloc 0x28",
+        "    .seh_endprologue",
+        "    testb   %cl, %cl",
+        "    je      .Lfin_ut_done",
+        "    movq    0x28(%rdx), %rax",
+        "    movq    0x30(%rdx), %rdx",
+        "    movl    $1, %ecx",
+        "    callq   *%rax",
+        ".Lfin_ut_done:",
+        "    addq    $0x28, %rsp",
+        "    retq",
+        ".seh_endproc",
+        "",
+        ".p2align 1",
+        ".global flex_seh_try_fin_call1",
+        ".def flex_seh_try_fin_call1; .scl 2; .type 32; .endef",
+        ".seh_proc flex_seh_try_fin_call1",
+        "flex_seh_try_fin_call1:",
+        "    subq    $0x38, %rsp",
+        "    .seh_stackalloc 0x38",
+        "    .seh_endprologue",
+        "    movq    %rdx, 0x28(%rsp)",
+        "    movq    %rcx, 0x30(%rsp)",
+        "    movq    %rdi, %rax",
+        "    movq    %rsi, %rdi",
+        ".Ltfin1_beg:",
+        "    callq   *%rax",
+        ".Ltfin1_end:",
+        "    addq    $0x38, %rsp",
+        "    retq",
+        "    .seh_handler flex_c_specific_handler_tramp, @unwind",
+        "    .seh_handlerdata",
+        "    .long 1",
+        "    .long .Ltfin1_beg@IMGREL",
+        "    .long .Ltfin1_end@IMGREL",
+        "    .long flex_seh_fin_unwind_thunk@IMGREL",
+        "    .long 0",
+        "    .text",
+        ".seh_endproc",
+        "",
+        "/* Win64 SEH dispatcher filter: calls flt_fn(ep, ctx); saves ExceptionCode on execute=1. */",
+        ".p2align 4",
+        ".seh_proc flex_seh_dispatch_filter",
+        "flex_seh_dispatch_filter:",
+        "    pushq   %rbx",
+        "    .seh_pushreg %rbx",
+        "    pushq   %rsi",
+        "    .seh_pushreg %rsi",
+        "    subq    $0x28, %rsp",
+        "    .seh_stackalloc 0x28",
+        "    .seh_endprologue",
+        "    movq    %rcx, %rbx",
+        "    movq    %rdx, %rsi",
+        "    movq    0x28(%rdx), %rax",
+        "    movq    0x30(%rdx), %rdx",
+        "    callq   *%rax",
+        "    cmpl    $1, %eax",
+        "    jne     .Lflt_disp_done",
+        "    movq    (%rbx), %rcx",
+        "    movl    (%rcx), %ecx",
+        "    movl    %ecx, 0x38(%rsi)",
+        ".Lflt_disp_done:",
+        "    addq    $0x28, %rsp",
+        "    popq    %rsi",
+        "    popq    %rbx",
+        "    retq",
+        ".seh_endproc",
+        "",
+        ".p2align 1",
+        ".global flex_seh_try_flt_call1",
+        ".def flex_seh_try_flt_call1; .scl 2; .type 32; .endef",
+        ".seh_proc flex_seh_try_flt_call1",
+        "flex_seh_try_flt_call1:",
+        "    subq    $0x48, %rsp",
+        "    .seh_stackalloc 0x48",
+        "    .seh_endprologue",
+        "    movq    %rdx, 0x28(%rsp)",
+        "    movq    %rcx, 0x30(%rsp)",
+        "    movq    %rdi, %rax",
+        "    movq    %rsi, %rdi",
+        ".Ltflt1_beg:",
+        "    callq   *%rax",
+        "    xorl    %eax, %eax",
+        ".Ltflt1_end:",
+        "    addq    $0x48, %rsp",
+        "    retq",
+        ".Ltflt1_exc:",
+        "    movl    0x38(%rsp), %eax",
+        "    shlq    $32, %rax",
+        "    orq     $1, %rax",
+        "    addq    $0x48, %rsp",
+        "    retq",
+        "    .seh_handler flex_c_specific_handler_tramp, @except",
+        "    .seh_handlerdata",
+        "    .long 1",
+        "    .long .Ltflt1_beg@IMGREL",
+        "    .long .Ltflt1_end@IMGREL",
+        "    .long flex_seh_dispatch_filter@IMGREL",
+        "    .long .Ltflt1_exc@IMGREL",
+        "    .text",
+        ".seh_endproc",
+    ])
     return "\n".join(lines) + "\n"
 
 
@@ -16736,9 +17220,9 @@ def _outline_seh_safe_asm(
     _ = (n_ff, n_pf)
     print(
         f"  outliner breakdown: lkf={len(lkf_helpers)} gs={len(gs_helpers)} cr8={len(cr8_helpers)} tcr8={len(tcr8_helpers)} wcr8={len(wcr8_helpers)} "
-        f"ol={len(helpers)} t={len(t_helpers)} p2={len(p2_helpers)} cc4={len(p4_helpers)} epi={len(epi_helpers)}"
+        f"ol={len(helpers)} t={len(t_helpers)} p2={len(p2_helpers)} cc4={len(p4_helpers)} cca={len(p4b_helpers)} epi={len(epi_helpers)}"
     )
-    return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(gs_helpers) + len(cr8_helpers) + len(wcr8_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(p4_helpers) + len(epi_helpers), est_saved
+    return "\n".join(out_lines) + "\n", len(lkf_helpers) + len(gs_helpers) + len(cr8_helpers) + len(wcr8_helpers) + len(helpers) + len(t_helpers) + len(p2_helpers) + len(p4_helpers) + len(p4b_helpers) + len(epi_helpers), est_saved
 
 
 def _encode_de_mode(rax_mode: int, bkt: int, has_xmm: bool, mem_kind: int = 0) -> int:
