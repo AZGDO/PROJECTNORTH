@@ -5858,5 +5858,269 @@ test "batch71 RtlIsElevatedRid, IoUpdateLinkShareAccessEx, RemoveLock, AppContai
     assert b71_app_container_sid_type_slice(1u8, 10u8, auth_ok, 2u32, mut ty) == STATUS_NOT_APPCONTAINER_B71 && ty[0] == 3u32
 }
 
+test "batch72 rundown, zone init/extend, and RtlUdiv128 all vectors" {
+    // §3.1 ExInitializeRundownProtectionCacheAware (alignment = 64)
+    let rca: [u64; 5] = [0u64; 5]
+    b72_init_rundown_ca_pure(0x10000u64, 0x20u64, 64u32, mut rca)
+    assert rca[0] == 0x10018u64 && rca[1] == 0x0BAD_CA11u64 && rca[2] == 8u64 && rca[3] == 1u64 && rca[4] == 0u64
+    // QUIRK-EX-0072-01: upper 32 bits ignored
+    b72_init_rundown_ca_pure(0x10000u64, 0x0001_0000_0020u64, 64u32, mut rca)
+    assert rca[0] == 0x10018u64 && rca[1] == 0x0BAD_CA11u64 && rca[2] == 8u64 && rca[3] == 1u64 && rca[4] == 0u64
+    b72_init_rundown_ca_pure(0x10000u64, 0x100u64, 64u32, mut rca)
+    assert rca[0] == 0x10040u64 && rca[1] == 0x0BAD_CA11u64 && rca[2] == 64u64 && rca[3] == 2u64 && rca[4] == 1u64
+    b72_init_rundown_ca_pure(0x10010u64, 0x118u64, 64u32, mut rca)
+    assert rca[0] == 0x10040u64 && rca[1] == 0x0BAD_CA11u64 && rca[2] == 64u64 && rca[3] == 3u64 && rca[4] == 1u64
+    b72_init_rundown_ca_pure(0x10000u64, 0x98u64, 64u32, mut rca)
+    assert rca[0] == 0x10040u64 && rca[1] == 0x0BAD_CA11u64 && rca[2] == 64u64 && rca[3] == 1u64 && rca[4] == 1u64
+    // QUIRK-EX-0072-04: underflow count == 0xFFFFFFFF
+    b72_init_rundown_ca_pure(0x10000u64, 0x57u64, 64u32, mut rca)
+    assert rca[0] == 0x10040u64 && rca[1] == 0x0BAD_CA11u64 && rca[2] == 64u64 && rca[3] == 0xFFFF_FFFFu64 && rca[4] == 1u64
+
+    // §3.2 ExInitializeZone all 6 vectors
+    let zh: [u64; 4] = [0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64]
+    let seg: [u64; 10] = [0xDEADu64; 10]
+    assert b72_init_zone_slice(mut zh, 16u32, 0x2000u64, 64u32, mut seg) == STATUS_SUCCESS_B72
+    assert zh[0] == 0x2030u64 && zh[1] == 0x2000u64 && zh[2] == 16u64 && zh[3] == 64u64
+    assert seg[0] == 0u64 && seg[1] == 0u64 && seg[2] == 0u64 && seg[4] == 0x2010u64 && seg[6] == 0x2020u64
+
+    let zh2: [u64; 4] = [0u64; 4]
+    let seg2: [u64; 10] = [0xDEADu64; 10]
+    assert b72_init_zone_slice(mut zh2, 16u32, 0x2000u64, 24u32, mut seg2) == STATUS_SUCCESS_B72
+    assert zh2[0] == 0u64 && zh2[1] == 0x2000u64 && zh2[3] == 16u64
+
+    let zh3: [u64; 4] = [0u64; 4]
+    let seg3: [u64; 10] = [0xDEADu64; 10]
+    assert b72_init_zone_slice(mut zh3, 16u32, 0x2000u64, 32u32, mut seg3) == STATUS_SUCCESS_B72
+    assert zh3[0] == 0x2010u64 && zh3[1] == 0x2000u64 && zh3[3] == 32u64 && seg3[2] == 0u64
+
+    let zh_bad: [u64; 4] = [0x11u64, 0x22u64, 0x33u64, 0x44u64]
+    assert b72_init_zone_slice(mut zh_bad, 12u32, 0x2000u64, 64u32, mut seg3) == STATUS_INVALID_PARAMETER_B72
+    assert zh_bad[0] == 0x11u64 && zh_bad[3] == 0x44u64
+    assert b72_init_zone_slice(mut zh_bad, 16u32, 0x2004u64, 64u32, mut seg3) == STATUS_INVALID_PARAMETER_B72
+    assert b72_init_zone_slice(mut zh_bad, 64u32, 0x2000u64, 32u32, mut seg3) == STATUS_INVALID_PARAMETER_B72
+    // QUIRK-EX-0072-08: SegmentSize unaligned still accepted by ExInitializeZone
+    assert b72_init_zone_slice(mut zh3, 16u32, 0x2000u64, 36u32, mut seg3) == STATUS_SUCCESS_B72
+
+    // §3.3 ExExtendZone all 5 vectors
+    let zhe: [u64; 4] = [0x2030u64, 0x2000u64, 16u64, 0x40u64]
+    let sege: [u64; 10] = [0x9999u64; 10]
+    assert b72_extend_zone_slice(mut zhe, 0x3000u64, 64u32, mut sege) == STATUS_SUCCESS_B72
+    assert zhe[0] == 0x3030u64 && zhe[1] == 0x3000u64 && sege[0] == 0x2000u64 && sege[1] == 0x9999u64 && zhe[3] == 0x80u64
+    assert sege[2] == 0x2030u64 && sege[4] == 0x3010u64 && sege[6] == 0x3020u64
+
+    let zhe2: [u64; 4] = [0x2030u64, 0x2000u64, 16u64, 0x40u64]
+    let sege2: [u64; 10] = [0x7777u64; 10]
+    assert b72_extend_zone_slice(mut zhe2, 0x3000u64, 24u32, mut sege2) == STATUS_SUCCESS_B72
+    assert zhe2[0] == 0x2030u64 && zhe2[1] == 0x3000u64 && sege2[0] == 0x2000u64 && zhe2[3] == 0x50u64
+
+    let zhe3: [u64; 4] = [0x2030u64, 0x2000u64, 16u64, 0x40u64]
+    assert b72_extend_zone_slice(mut zhe3, 0x3004u64, 64u32, mut sege2) == STATUS_UNSUCCESSFUL_B72
+    assert zhe3[0] == 0x2030u64 && zhe3[3] == 0x40u64
+    assert b72_extend_zone_slice(mut zhe3, 0x3000u64, 60u32, mut sege2) == STATUS_UNSUCCESSFUL_B72
+    let zhe4: [u64; 4] = [0x2030u64, 0x2000u64, 64u64, 0x40u64]
+    assert b72_extend_zone_slice(mut zhe4, 0x3000u64, 32u32, mut sege2) == STATUS_UNSUCCESSFUL_B72
+
+    // §3.4 RtlUdiv128 all 9 Python-verified vectors
+    let rem: [u64; 1] = [0u64]
+    assert b72_udiv128_pure(0u64, 0x64u64, 0x7u64, mut rem) == 0xEu64 && rem[0] == 0x2u64
+    assert b72_udiv128_pure(1u64, 0u64, 2u64, mut rem) == 0x8000_0000_0000_0000u64 && rem[0] == 0u64
+    assert b72_udiv128_pure(1u64, 0u64, 3u64, mut rem) == 0x5555_5555_5555_5555u64 && rem[0] == 1u64
+    assert b72_udiv128_pure(5u64, 0x1234_5678_9ABC_DEF0u64, 0x10u64, mut rem) == 0x5123_4567_89AB_CDEFu64 && rem[0] == 0u64
+    assert b72_udiv128_pure(0x1234_5678u64, 0x9ABC_DEF0_1234_5678u64, 0xFFFF_FFFFu64, mut rem) == 0x1234_5678_ACF1_3568u64 && rem[0] == 0xBF25_8BE0u64
+    assert b72_udiv128_pure(0x8000_0000_0000_0000u64, 1u64, 0x8000_0000_0000_0001u64, mut rem) == 0xFFFF_FFFF_FFFF_FFFEu64 && rem[0] == 3u64
+    assert b72_udiv128_pure(0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64, mut rem) == 0x8000_0000_0000_0000u64 && rem[0] == 0x7FFF_FFFF_FFFF_FFFFu64
+    assert b72_udiv128_pure(0u64, 0u64, 1u64, mut rem) == 0u64 && rem[0] == 0u64
+    assert b72_udiv128_pure(1u64, 0u64, 0u64, mut rem) == 0xFFFF_FFFF_FFFF_FFFFu64 && rem[0] == 0u64
+
+}
+
+test "batch72 affinity, bitmap intersect, and IoGetRelatedDeviceObject" {
+    // §4.1 KeIsEqualAffinityEx all 6 vectors
+    let ae0: [u64; 1] = [0u64]
+    let aff_ff: [u64; 1] = [0xFFu64]
+    let aff_ff00: [u64; 3] = [0xFFu64, 0u64, 0u64]
+    let aff_ff01: [u64; 3] = [0xFFu64, 0u64, 1u64]
+    let aff_0f10: [u64; 2] = [0x0Fu64, 0x10u64]
+    let aff_0f20: [u64; 2] = [0x0Fu64, 0x20u64]
+    assert b72_is_equal_affinity_slice(ae0, 0u16, ae0, 0u16) == 1u8
+    assert b72_is_equal_affinity_slice(aff_ff, 1u16, aff_ff, 1u16) == 1u8
+    assert b72_is_equal_affinity_slice(aff_ff, 1u16, aff_ff00, 3u16) == 1u8
+    assert b72_is_equal_affinity_slice(aff_ff01, 3u16, aff_ff, 1u16) == 0u8
+    assert b72_is_equal_affinity_slice(aff_0f10, 2u16, aff_0f20, 2u16) == 0u8
+    assert b72_is_equal_affinity_slice(ae0, 1u16, ae0, 0u16) == 1u8
+
+    // §4.3 RtlIntersectBitMaps all 5 Python-verified vectors
+    let bm1: [u32; 1] = [0xFFFF_FFFFu32]
+    let bm2_z: [u32; 1] = [0u32]
+    b72_intersect_bitmaps_slice(mut bm1, 0u32, bm2_z, 32u32)
+    assert bm1[0] == 0xFFFF_FFFFu32
+
+    let bm1b: [u32; 1] = [0xFFFF_FFFFu32]
+    let bm2b: [u32; 1] = [0x0000_0AAAu32]
+    b72_intersect_bitmaps_slice(mut bm1b, 12u32, bm2b, 20u32)
+    assert bm1b[0] == 0xFFFF_FAAAu32
+
+    let bm1c: [u32; 2] = [0xDEAD_BEEFu32, 0xFFFF_FFFFu32]
+    let bm2c: [u32; 2] = [0x0F0F_0F0Fu32, 0x0000_0015u32]
+    b72_intersect_bitmaps_slice(mut bm1c, 37u32, bm2c, 40u32)
+    assert bm1c[0] == 0x0E0D_0E0Fu32 && bm1c[1] == 0xFFFF_FFF5u32
+
+    let bm1d: [u32; 2] = [0xF0F0_F0F0u32, 0x1234_5678u32]
+    let bm2d: [u32; 2] = [0x00FF_00FFu32, 0x0000_FFFFu32]
+    b72_intersect_bitmaps_slice(mut bm1d, 64u32, bm2d, 64u32)
+    assert bm1d[0] == 0x00F0_00F0u32 && bm1d[1] == 0x0000_5678u32
+
+    let bm1e: [u32; 1] = [0xFFFF_FFFFu32]
+    let bm2e: [u32; 1] = [0x0000_0055u32]
+    b72_intersect_bitmaps_slice(mut bm1e, 32u32, bm2e, 7u32)
+    assert bm1e[0] == 0xFFFF_FFD5u32
+
+    // §5.1 IoGetRelatedDeviceObject all 5 test cases
+    // 1=dev0, 2=fs_dev, 3=filt1, 4=filt2, 5=other_dev, 6=fs_dev2
+    let att_none: [u32; 7] = [0u32; 7]
+    let att_chain: [u32; 7] = [0u32, 0u32, 3u32, 4u32, 0u32, 0u32, 0u32]
+    assert b72_get_related_device_slice(1u32, 0u32, 0x800u32, 6u32, att_none, 0u32) == 1u32
+    assert b72_get_related_device_slice(1u32, 2u32, 0u32, 0u32, att_chain, 0u32) == 4u32
+    assert b72_get_related_device_slice(1u32, 2u32, 0u32, 0u32, att_chain, 3u32) == 3u32
+    assert b72_get_related_device_slice(1u32, 2u32, 0u32, 0u32, att_chain, 5u32) == 4u32
+    assert b72_get_related_device_slice(1u32, 0u32, 0u32, 6u32, att_none, 0u32) == 6u32
+
+}
+
+test "batch72 generic IRP extension set/get and EA buffer validity" {
+    // §5.2 IoSetGenericIrpExtension & IoGetGenericIrpExtension all 11 matrix rows
+    let irpf: [u8; 1] = [0u8]
+    let extf: [u16; 1] = [0u16]
+    let gext: [u32; 2] = [0u32; 2]
+    assert b72_set_generic_irp_ext_pure(mut irpf, false, false, mut extf, 5u16, 1u8, mut gext) == STATUS_INVALID_PARAMETER_B72
+    irpf[0] = 0u8; extf[0] = 0u16
+    assert b72_set_generic_irp_ext_pure(mut irpf, false, false, mut extf, 4u16, 0u8, mut gext) == STATUS_SUCCESS_B72
+    assert irpf[0] == 0x80u8 && gext[0] == 1u32 && gext[1] == 4u32
+    irpf[0] = 0x80u8; extf[0] = 0u16
+    assert b72_set_generic_irp_ext_pure(mut irpf, false, true, mut extf, 4u16, 0u8, mut gext) == STATUS_ALREADY_COMMITTED_B72
+    assert b72_set_generic_irp_ext_pure(mut irpf, false, true, mut extf, 4u16, 1u8, mut gext) == STATUS_SUCCESS_B72
+    assert gext[0] == 1u32 && gext[1] == 4u32
+    irpf[0] = 0u8; extf[0] = 0u16
+    assert b72_set_generic_irp_ext_pure(mut irpf, true, false, mut extf, 4u16, 0u8, mut gext) == STATUS_SUCCESS_B72
+    assert (extf[0] & 0x04u16) != 0u16 && gext[0] == 2u32 && gext[1] == 4u32
+    assert b72_set_generic_irp_ext_pure(mut irpf, true, false, mut extf, 4u16, 0u8, mut gext) == STATUS_ALREADY_COMMITTED_B72
+
+    assert b72_get_generic_irp_ext_pure(0u8, false, 0u16, 5u16, mut gext) == STATUS_INVALID_PARAMETER_B72
+    assert b72_get_generic_irp_ext_pure(0u8, false, 0u16, 4u16, mut gext) == STATUS_NOT_FOUND_B72
+    assert b72_get_generic_irp_ext_pure(0u8, true, 0u16, 4u16, mut gext) == STATUS_NOT_FOUND_B72
+    assert b72_get_generic_irp_ext_pure(0x80u8, false, 0u16, 4u16, mut gext) == STATUS_SUCCESS_B72 && gext[0] == 1u32 && gext[1] == 4u32
+    assert b72_get_generic_irp_ext_pure(0u8, true, 0x04u16, 2u16, mut gext) == STATUS_SUCCESS_B72 && gext[0] == 2u32 && gext[1] == 2u32
+
+    // §5.3 IoCheckEaBufferValidity all 11 Python-verified vectors
+    let ea_err: [u32; 1] = [0xDEADu32]
+    let ea_valid: [u8; 14] = [0u8, 0u8, 0u8, 0u8, 0u8, 2u8, 3u8, 0u8, 0x41u8, 0x42u8, 0u8, 0x31u8, 0x32u8, 0x33u8]
+    assert b72_check_ea_buffer_slice(ea_valid, 14u32, mut ea_err) == STATUS_SUCCESS_B72 && ea_err[0] == 0xDEADu32
+    let ea_trail: [u8; 15] = [0u8, 0u8, 0u8, 0u8, 0u8, 2u8, 3u8, 0u8, 0x41u8, 0x42u8, 0u8, 0x31u8, 0x32u8, 0x33u8, 0x99u8]
+    assert b72_check_ea_buffer_slice(ea_trail, 15u32, mut ea_err) == STATUS_SUCCESS_B72 && ea_err[0] == 0xDEADu32
+    let ea_trunc: [u8; 13] = [0u8, 0u8, 0u8, 0u8, 0u8, 2u8, 3u8, 0u8, 0x41u8, 0x42u8, 0u8, 0x31u8, 0x32u8]
+    assert b72_check_ea_buffer_slice(ea_trunc, 13u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 0u32
+    let ea_two: [u8; 27] = [
+        0x10u8, 0u8, 0u8, 0u8, 0u8, 2u8, 3u8, 0u8, 0x41u8, 0x42u8, 0u8, 0x31u8, 0x32u8, 0x33u8, 0u8, 0u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 1u8, 0u8, 0x43u8, 0u8, 0x78u8,
+    ]
+    ea_err[0] = 0xDEADu32
+    assert b72_check_ea_buffer_slice(ea_two, 27u32, mut ea_err) == STATUS_SUCCESS_B72 && ea_err[0] == 0xDEADu32
+    let ea_empty: [u8; 1] = [0u8]
+    assert b72_check_ea_buffer_slice(ea_empty, 0x8000_0000u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 0u32
+    let ea_short7: [u8; 7] = [0u8; 7]
+    assert b72_check_ea_buffer_slice(ea_short7, 7u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 0u32
+    let ea_non_nul: [u8; 12] = [0u8, 0u8, 0u8, 0u8, 0u8, 2u8, 1u8, 0u8, 0x41u8, 0x42u8, 1u8, 0x78u8]
+    assert b72_check_ea_buffer_slice(ea_non_nul, 12u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 0u32
+    let ea_bad_next: [u8; 20] = [
+        0x14u8, 0u8, 0u8, 0u8, 0u8, 2u8, 3u8, 0u8, 0x41u8, 0x42u8, 0u8, 0x31u8, 0x32u8, 0x33u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+    assert b72_check_ea_buffer_slice(ea_bad_next, 20u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 0u32
+    let ea_rem_lt: [u8; 14] = [0x10u8, 0u8, 0u8, 0u8, 0u8, 2u8, 3u8, 0u8, 0x41u8, 0x42u8, 0u8, 0x31u8, 0x32u8, 0x33u8]
+    assert b72_check_ea_buffer_slice(ea_rem_lt, 14u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 0u32
+    let ea_sec_short: [u8; 20] = [
+        0x10u8, 0u8, 0u8, 0u8, 0u8, 2u8, 3u8, 0u8, 0x41u8, 0x42u8, 0u8, 0x31u8, 0x32u8, 0x33u8,
+        0u8, 0u8, 0u8, 0u8, 0u8, 0u8,
+    ]
+    assert b72_check_ea_buffer_slice(ea_sec_short, 20u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 16u32
+    assert b72_check_ea_buffer_slice(ea_empty, 0u32, mut ea_err) == STATUS_EA_LIST_INCONSISTENT_B72 && ea_err[0] == 0u32
+
+}
+
+test "batch72 FsRtl ECP find/alloc, expected NTSTATUS, and filter callbacks" {
+    // §6.1 FsRtlFindExtraCreateParameter (including accessed flag 0x04)
+    let ecp_flink: [u32; 3] = [1u32, 2u32, 0u32]
+    let ecp_glo: [u64; 3] = [0u64, 0x1111u64, 0x2222u64]
+    let ecp_ghi: [u64; 3] = [0u64, 0xAAAAu64, 0xBBBBu64]
+    let ecp_sz: [u32; 3] = [0u32, 0x60u32, 0x88u32]
+    let ecp_fl: [u32; 3] = [0u32, 0x02u32, 0x02u32]
+    let ecp_out: [u32; 2] = [99u32, 99u32]
+    assert b72_find_ecp_slice(ecp_flink, ecp_glo, ecp_ghi, ecp_sz, 0x9999u64, 0x8888u64, mut ecp_fl, mut ecp_out) == STATUS_NOT_FOUND_B72
+    assert ecp_out[0] == 0u32 && ecp_out[1] == 0u32 && ecp_fl[1] == 0x02u32 && ecp_fl[2] == 0x02u32
+    assert b72_find_ecp_slice(ecp_flink, ecp_glo, ecp_ghi, ecp_sz, 0x2222u64, 0xBBBBu64, mut ecp_fl, mut ecp_out) == STATUS_SUCCESS_B72
+    assert ecp_out[0] == 2u32 && ecp_out[1] == 0x40u32 && ecp_fl[2] == 0x06u32
+
+    // §6.2 FsRtlIsNtstatusExpected all 13 blacklist codes + 7 expected codes
+    assert nb_fast_fsrtl_is_ntstatus_expected(0x8000_0001u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0x8000_0002u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0x8000_0003u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0005u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_001Du32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0046u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0047u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_008Cu32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0094u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0096u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_00AAu32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0409u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0420u32.to_i32()) == 0u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0x0000_0000i32) == 1u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_000Du32.to_i32()) == 1u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_009Au32.to_i32()) == 1u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0x8000_0004u32.to_i32()) == 1u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xC000_0048u32.to_i32()) == 1u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0x7FFF_FFFFi32) == 1u8
+    assert nb_fast_fsrtl_is_ntstatus_expected(0xFFFF_FFFFu32.to_i32()) == 1u8
+
+    // §6.3 FsRtlAllocateExtraCreateParameterList all 4 matrix rows + bitmask quirk
+    let el_out: [u32; 6] = [0u32; 6]
+    assert b72_alloc_ecp_list_pure(0x00u8, true, mut el_out) == STATUS_SUCCESS_B72
+    assert el_out[0] == 1u32 && el_out[4] == 0x4C70_6345u32 && el_out[5] == 6u32
+    assert b72_alloc_ecp_list_pure(0x02u8, true, mut el_out) == STATUS_SUCCESS_B72
+    assert el_out[0] == 1u32 && el_out[5] == 6u32
+    assert b72_alloc_ecp_list_pure(0x01u8, true, mut el_out) == STATUS_SUCCESS_B72
+    assert el_out[0] == 2u32 && el_out[1] == 0x103u32 && el_out[2] == 0x18u32 && el_out[3] == 0x6C65_5346u32 && el_out[4] == 0x4C70_6345u32 && el_out[5] == 2u32
+    assert b72_alloc_ecp_list_pure(0x00u8, false, mut el_out) == STATUS_INSUFFICIENT_RESOURCES_B72 && el_out[4] == 0u32
+    assert b72_alloc_ecp_list_pure(0x01u8, false, mut el_out) == STATUS_INSUFFICIENT_RESOURCES_B72 && el_out[4] == 0u32
+
+    // §6.4 FsRtlRegisterFileSystemFilterCallbacks all 4 matrix rows
+    let reg_out: [u32; 4] = [0u32; 4]
+    assert b72_register_fs_filter_callbacks_pure(false, true, true, mut reg_out) == STATUS_INVALID_PARAMETER_B72 && reg_out[0] == 0u32
+    assert b72_register_fs_filter_callbacks_pure(true, false, true, mut reg_out) == STATUS_INVALID_PARAMETER_B72 && reg_out[0] == 0u32
+    assert b72_register_fs_filter_callbacks_pure(true, true, false, mut reg_out) == STATUS_INSUFFICIENT_RESOURCES_B72 && reg_out[1] == 0x42u32 && reg_out[2] == 0x676D_5346u32 && reg_out[3] == 0u32
+    assert b72_register_fs_filter_callbacks_pure(true, true, true, mut reg_out) == STATUS_SUCCESS_B72 && reg_out[3] == 1u32
+}
+
+test "batch72 RtlEnumerateGenericTable structural BST traversal" {
+    // Empty table: Restart=0 or 1 -> NULL
+    let root0: [u32; 1] = [0u32]
+    let p0: [u32; 4] = [0u32; 4]
+    let l0: [u32; 4] = [0u32; 4]
+    let r0: [u32; 4] = [0u32; 4]
+    assert b72_enum_generic_table_slice(mut root0, mut p0, mut l0, mut r0, 0u8) == 0u32
+    assert b72_enum_generic_table_slice(mut root0, mut p0, mut l0, mut r0, 1u8) == 0u32
+
+    // 3-node BST: A=1 < B=2 < C=3, root=B
+    let root: [u32; 1] = [2u32]
+    let par: [u32; 4] = [0u32, 2u32, 2u32, 2u32]
+    let left: [u32; 4] = [0u32, 0u32, 1u32, 0u32]
+    let right: [u32; 4] = [0u32, 0u32, 3u32, 0u32]
+    assert b72_enum_generic_table_slice(mut root, mut par, mut left, mut right, 1u8) == 1u32 && root[0] == 1u32
+    assert b72_enum_generic_table_slice(mut root, mut par, mut left, mut right, 0u8) == 2u32 && root[0] == 2u32
+    assert b72_enum_generic_table_slice(mut root, mut par, mut left, mut right, 0u8) == 3u32 && root[0] == 3u32
+    // After C, RealSuccessor is NULL and TableRoot remains C (3)
+    assert b72_enum_generic_table_slice(mut root, mut par, mut left, mut right, 0u8) == 0u32 && root[0] == 3u32
+}
+
 
 

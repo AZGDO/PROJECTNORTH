@@ -761,5 +761,23 @@ pub fn main() {
     let _ = nb_fast_rtl_is_elevated_rid(0u64)
     let _ = nb_fast_rtl_get_app_container_sid_type(0u64, 0u64)
     }
+    if true {
+    let _ = nb_fast_ke_get_recommended_shared_data_alignment()
+    nb_fast_ex_initialize_rundown_protection_cache_aware(0u64, 0u64)
+    let _ = nb_fast_io_get_related_device_object(0u64)
+    let _ = nb_fast_io_set_generic_irp_extension(0u64, 0u64, 0u16, 0u8)
+    let _ = nb_fast_ke_is_equal_affinity_ex(0u64, 0u64)
+    let _ = nb_fast_fsrtl_find_extra_create_parameter(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_fsrtl_is_ntstatus_expected(0i32)
+    let _ = nb_fast_fsrtl_allocate_extra_create_parameter_list(0u8, 0u64)
+    let _ = nb_fast_ex_initialize_zone(0u64, 0u32, 0u64, 0u32)
+    let _ = nb_fast_rtl_udiv128(0u64, 0u64, 1u64, 0u64)
+    let _ = nb_fast_fsrtl_register_fs_filter_callbacks(0u64, 0u64)
+    let _ = nb_fast_io_check_ea_buffer_validity(0u64, 0u32, 0u64)
+    let _ = nb_fast_rtl_enumerate_generic_table(0u64, 0u8)
+    nb_fast_rtl_intersect_bit_maps(0u64, 0u64)
+    let _ = nb_fast_io_get_generic_irp_extension(0u64, 0u64, 0u16)
+    let _ = nb_fast_ex_extend_zone(0u64, 0u64, 0u32)
+    }
     }
 }
