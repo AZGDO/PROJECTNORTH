@@ -47,14 +47,7 @@ pub fn crc32_byte_step(crc_in: u32, byte_val: u8) -> u32 {
 @export("nb_fast_RtlComputeCrc32")
 @overflow(wrap)
 pub fn nb_fast_rtl_compute_crc32(initial: u32, buf: u64, len: u32) -> u32 needs { Hal } {
-    let crc = initial ^ 0xFFFF_FFFFu32
-    let n = len.to_u64()
-    let i: u64 = 0u64
-    while i < n {
-        crc = crc32_byte_step(crc, Hal.raw_load_u8(buf + i))
-        i = i + 1u64
-    }
-    crc ^ 0xFFFF_FFFFu32
+    b59_crc32_compute_mem(initial, buf, len.to_u64())
 }
 
 @export("nb_fast_RtlEqualLuid")

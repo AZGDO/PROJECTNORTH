@@ -1805,3 +1805,323 @@ test "batch58 CRT-IN all 10 spec vectors (§5.2) and _s size check" {
     assert b58_t_input_s(i_ov, 4i32, f_s, 2i32, false, sz_small, mut ints, mut sbuf, mut nbuf) == 0i32
     assert sbuf[0] == 0u16
 }
+
+fn b59_t_str16_eq(a: [u8], b: [u8]) -> bool {
+    let i: u64 = 0u64
+    while i < 16u64 {
+        if a[i] != b[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+test "batch59 G1 CRC-32 compute, raw kernel, and 4-zero step vectors" {
+    let empty: [u8; 1] = [0u8]
+    assert b59_crc32_compute_slice(0x1234_5678u32, true, empty, 0u64) == 0x0000_0000u32
+    assert b59_crc32_compute_slice(0x1234_5678u32, false, empty, 0u64) == 0x1234_5678u32
+
+    let s123: [u8; 9] = [49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8]
+    assert b59_crc32_compute_slice(0x0000_0000u32, false, s123, 9u64) == 0xCBF4_3926u32
+
+    let hw: [u8; 11] = [104u8, 101u8, 108u8, 108u8, 111u8, 32u8, 119u8, 111u8, 114u8, 108u8, 100u8]
+    assert b59_crc32_compute_slice(0xDEAD_BEEFu32, false, hw, 11u64) == 0x2FC4_FCFBu32
+
+    let seq256: [u8; 256] = [0u8; 256]
+    let i: u64 = 0u64
+    while i < 256u64 {
+        seq256[i] = i.to_u8()
+        i = i + 1u64
+    }
+    assert b59_crc32_compute_slice(0x0000_0000u32, false, seq256, 64u64) == 0x100E_CE8Cu32
+    assert b59_crc32_compute_slice(0x0102_0304u32, false, seq256, 79u64) == 0x6C86_F5F8u32
+    assert b59_crc32_compute_slice(0x0000_0000u32, false, seq256, 255u64) == 0xD32F_9BA0u32
+
+    let zeros64: [u8; 64] = [0u8; 64]
+    let ones128: [u8; 128] = [0xFFu8; 128]
+    assert b59_crc32_compute_slice(0xFFFF_FFFFu32, false, ones128, 128u64) == 0x587A_512Eu32
+
+    // Raw un-inverted PCLMULQDQ kernel (0x469a24) vectors
+    assert b59_crc32_raw_slice(0x0000_0000u32, zeros64, 64u64) == 0x0000_0000u32
+    assert b59_crc32_raw_slice(0xFFFF_FFFFu32, seq256, 64u64) == 0xEFF1_3173u32
+    assert b59_crc32_raw_slice(0x1234_5678u32, seq256, 80u64) == 0xA067_8692u32
+    assert b59_crc32_raw_slice(0x0000_0000u32, ones128, 128u64) == 0xA785_AED1u32
+
+    let pat144: [u8; 144] = [0u8; 144]
+    let j: u64 = 0u64
+    while j < 144u64 {
+        pat144[j] = ((j * 37u64 + 13u64) & 0xFFu64).to_u8()
+        j = j + 1u64
+    }
+    assert b59_crc32_raw_slice(0xDEAD_BEEFu32, pat144, 144u64) == 0x3D60_6FCAu32
+
+    let pat256: [u8; 256] = [0u8; 256]
+    let k: u64 = 0u64
+    while k < 256u64 {
+        pat256[k] = ((k * 73u64) ^ 0x5Au64).to_u8()
+        k = k + 1u64
+    }
+    assert b59_crc32_raw_slice(0xFFFF_FFFFu32, pat256, 256u64) == 0x9AF5_5AC0u32
+
+    // Identity: raw(c, b, n) == !compute(!c, b, n)
+    assert b59_crc32_raw_slice(0x1234_5678u32, seq256, 80u64)
+        == (b59_crc32_compute_slice(0x1234_5678u32 ^ 0xFFFF_FFFFu32, false, seq256, 80u64) ^ 0xFFFF_FFFFu32)
+
+    // 4-zero advance (0x469bfc) vectors
+    assert b59_crc32_4zeros(0x0000_0000u32) == 0x0000_0000u32
+    assert b59_crc32_4zeros(0x0000_0001u32) == 0xB8BC_6765u32
+    assert b59_crc32_4zeros(0x1234_5678u32) == 0x8E29_58CEu32
+    assert b59_crc32_4zeros(0xFFFF_FFFFu32) == 0xDEBB_20E3u32
+    assert b59_crc32_4zeros(0xDEAD_BEEFu32) == 0x3B1E_BF03u32
+}
+
+test "batch59 G2 compression chunk budget and format status codes" {
+    assert b59_compress_budget(0u32) == 0u32
+    assert b59_compress_budget(4096u32) == 3840u32
+    assert b59_compress_budget(65536u32) == 61440u32
+    assert b59_compress_budget(100u32) == 94u32
+
+    assert b59_chunk_format_status(0u16) == STATUS_INVALID_PARAMETER_B59
+    assert b59_chunk_format_status(1u16) == STATUS_INVALID_PARAMETER_B59
+    assert b59_chunk_format_status(2u16) == STATUS_SUCCESS_B59
+    assert b59_chunk_format_status(0x0102u16) == STATUS_SUCCESS_B59
+    assert b59_chunk_format_status(3u16) == STATUS_UNSUPPORTED_COMPRESSION_B59
+    assert b59_chunk_format_status(4u16) == STATUS_UNSUPPORTED_COMPRESSION_B59
+    assert b59_chunk_format_status(8u16) == STATUS_UNSUPPORTED_COMPRESSION_B59
+    assert b59_chunk_format_status(9u16) == STATUS_UNSUPPORTED_COMPRESSION_B59
+    assert b59_chunk_format_status(0x00FFu16) == STATUS_UNSUPPORTED_COMPRESSION_B59
+}
+
+test "batch59 G3 IPv6 parsers all spec vectors and edge cases" {
+    let addr: [u8; 16] = [0u8; 16]
+    let term: [u64; 1] = [0u64]
+    let scope: [u32; 1] = [0u32]
+    let port_be: [u16; 1] = [0u16]
+
+    // "::" -> term=2
+    let v1: [u16; 2] = [58u16, 58u16]
+    let e1: [u8; 16] = [0u8; 16]
+    assert b59_parse_ipv6_slice(v1, 2u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 2u64 && b59_t_str16_eq(addr, e1)
+
+    // "::1" -> term=3
+    let v2: [u16; 3] = [58u16, 58u16, 49u16]
+    let e2: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    assert b59_parse_ipv6_slice(v2, 3u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 3u64 && b59_t_str16_eq(addr, e2)
+
+    // "fe80::1" -> term=7
+    let v3: [u16; 7] = [102u16,101u16,56u16,48u16,58u16,58u16,49u16]
+    let e3: [u8; 16] = [0xFEu8,0x80u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    assert b59_parse_ipv6_slice(v3, 7u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 7u64 && b59_t_str16_eq(addr, e3)
+
+    // "2001:db8::1" -> term=11
+    let v4: [u16; 11] = [50u16,48u16,48u16,49u16,58u16,100u16,98u16,56u16,58u16,58u16,49u16]
+    let e4: [u8; 16] = [0x20u8,0x01u8,0x0Du8,0xB8u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    assert b59_parse_ipv6_slice(v4, 11u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 11u64 && b59_t_str16_eq(addr, e4)
+
+    // "2001:0db8:85a3:0000:0000:8a2e:0370:7334" -> term=39
+    let v5: [u16; 39] = [
+        50u16,48u16,48u16,49u16,58u16,48u16,100u16,98u16,56u16,58u16,
+        56u16,53u16,97u16,51u16,58u16,48u16,48u16,48u16,48u16,58u16,
+        48u16,48u16,48u16,48u16,58u16,56u16,97u16,50u16,101u16,58u16,
+        48u16,51u16,55u16,48u16,58u16,55u16,51u16,51u16,52u16,
+    ]
+    let e5: [u8; 16] = [
+        0x20u8,0x01u8,0x0Du8,0xB8u8,0x85u8,0xA3u8,0u8,0u8,
+        0u8,0u8,0x8Au8,0x2Eu8,0x03u8,0x70u8,0x73u8,0x34u8,
+    ]
+    assert b59_parse_ipv6_slice(v5, 39u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 39u64 && b59_t_str16_eq(addr, e5)
+
+    // "::ffff:192.0.2.128" -> term=18
+    let v6: [u16; 18] = [
+        58u16,58u16,102u16,102u16,102u16,102u16,58u16,
+        49u16,57u16,50u16,46u16,48u16,46u16,50u16,46u16,49u16,50u16,56u16,
+    ]
+    let e6: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0xFFu8,0xFFu8,192u8,0u8,2u8,128u8]
+    assert b59_parse_ipv6_slice(v6, 18u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 18u64 && b59_t_str16_eq(addr, e6)
+
+    // "1:2:3:4::" -> term=9
+    let v7: [u16; 9] = [49u16,58u16,50u16,58u16,51u16,58u16,52u16,58u16,58u16]
+    let e7: [u8; 16] = [0u8,1u8,0u8,2u8,0u8,3u8,0u8,4u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8]
+    assert b59_parse_ipv6_slice(v7, 9u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 9u64 && b59_t_str16_eq(addr, e7)
+
+    // "2001:db8:0:0:1::1" -> term=17
+    let v8: [u16; 17] = [
+        50u16,48u16,48u16,49u16,58u16,100u16,98u16,56u16,58u16,
+        48u16,58u16,48u16,58u16,49u16,58u16,58u16,49u16,
+    ]
+    let e8: [u8; 16] = [0x20u8,0x01u8,0x0Du8,0xB8u8,0u8,0u8,0u8,0u8,0u8,1u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    assert b59_parse_ipv6_slice(v8, 17u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 17u64 && b59_t_str16_eq(addr, e8)
+
+    // "::192.0.2.1" -> term=11
+    let v9: [u16; 11] = [58u16,58u16,49u16,57u16,50u16,46u16,48u16,46u16,50u16,46u16,49u16]
+    let e9: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,192u8,0u8,2u8,1u8]
+    assert b59_parse_ipv6_slice(v9, 11u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 11u64 && b59_t_str16_eq(addr, e9)
+
+    // "fe80::1%12" -> term=7
+    let v10: [u16; 10] = [102u16,101u16,56u16,48u16,58u16,58u16,49u16,37u16,49u16,50u16]
+    assert b59_parse_ipv6_slice(v10, 10u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 7u64 && b59_t_str16_eq(addr, e3)
+
+    // "2001:db8::1::2" -> term=11
+    let v11: [u16; 14] = [
+        50u16,48u16,48u16,49u16,58u16,100u16,98u16,56u16,58u16,58u16,49u16,58u16,58u16,50u16,
+    ]
+    assert b59_parse_ipv6_slice(v11, 14u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 11u64 && b59_t_str16_eq(addr, e4)
+
+    // "1:2:3:4:5:6:7:8:9" -> term=15
+    let v12: [u16; 17] = [
+        49u16,58u16,50u16,58u16,51u16,58u16,52u16,58u16,
+        53u16,58u16,54u16,58u16,55u16,58u16,56u16,58u16,57u16,
+    ]
+    let e12: [u8; 16] = [0u8,1u8,0u8,2u8,0u8,3u8,0u8,4u8,0u8,5u8,0u8,6u8,0u8,7u8,0u8,8u8]
+    assert b59_parse_ipv6_slice(v12, 17u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 15u64 && b59_t_str16_eq(addr, e12)
+
+    // Leading-zero IPv4 octets are base 10, not octal: "::010.000.002.001"
+    let vd: [u16; 17] = [
+        58u16,58u16,48u16,49u16,48u16,46u16,48u16,48u16,48u16,46u16,
+        48u16,48u16,50u16,46u16,48u16,48u16,49u16,
+    ]
+    let ed: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,10u8,0u8,2u8,1u8]
+    assert b59_parse_ipv6_slice(vd, 17u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 17u64 && b59_t_str16_eq(addr, ed)
+
+    // Error vectors for RtlIpv6StringToAddressW
+    let er1: [u16; 16] = [58u16,49u16,58u16,50u16,58u16,51u16,58u16,52u16,58u16,53u16,58u16,54u16,58u16,55u16,58u16,56u16]
+    assert b59_parse_ipv6_slice(er1, 16u64, mut addr, mut term) == STATUS_INVALID_PARAMETER_B59
+    assert term[0u64] == 0u64
+
+    let er2: [u16; 19] = [
+        49u16,58u16,50u16,58u16,51u16,58u16,52u16,58u16,53u16,58u16,54u16,58u16,55u16,58u16,
+        56u16,57u16,97u16,98u16,99u16,
+    ]
+    assert b59_parse_ipv6_slice(er2, 19u64, mut addr, mut term) == STATUS_INVALID_PARAMETER_B59
+    assert term[0u64] == 19u64
+
+    let er3: [u16; 14] = [49u16,58u16,50u16,58u16,51u16,58u16,52u16,58u16,53u16,58u16,54u16,58u16,55u16,58u16]
+    assert b59_parse_ipv6_slice(er3, 14u64, mut addr, mut term) == STATUS_INVALID_PARAMETER_B59
+    assert term[0u64] == 14u64
+
+    assert b59_parse_ipv6_slice(er3, 13u64, mut addr, mut term) == STATUS_INVALID_PARAMETER_B59
+    assert term[0u64] == 13u64
+
+    let empty16: [u16; 1] = [0u16]
+    assert b59_parse_ipv6_slice(empty16, 0u64, mut addr, mut term) == STATUS_INVALID_PARAMETER_B59
+    assert term[0u64] == 0u64
+
+    // Octet > 255 and incomplete IPv4
+    let er_ov: [u16; 11] = [58u16,58u16,50u16,53u16,54u16,46u16,48u16,46u16,48u16,46u16,49u16]
+    assert b59_parse_ipv6_slice(er_ov, 11u64, mut addr, mut term) == STATUS_INVALID_PARAMETER_B59
+    let er_inc: [u16; 7] = [58u16,58u16,49u16,46u16,50u16,46u16,51u16]
+    assert b59_parse_ipv6_slice(er_inc, 7u64, mut addr, mut term) == STATUS_INVALID_PARAMETER_B59
+
+    // RtlIpv6StringToAddressExW vectors (port_be is memory-order big-endian bytes -> LE u16 swapped)
+    // "[2001:db8::1]:443" -> port_be bytes 01 bb -> LE u16 0xBB01
+    let ex1: [u16; 17] = [
+        91u16,50u16,48u16,48u16,49u16,58u16,100u16,98u16,56u16,58u16,58u16,49u16,93u16,58u16,52u16,52u16,51u16,
+    ]
+    assert b59_parse_ipv6_ex_slice(ex1, 17u64, mut addr, mut scope, mut port_be) == 0i32
+    assert b59_t_str16_eq(addr, e4) && scope[0u64] == 0u32 && port_be[0u64] == 0xBB01u16
+
+    // "[::1]:0x1bb" -> port_be 0xBB01
+    let ex2: [u16; 11] = [91u16,58u16,58u16,49u16,93u16,58u16,48u16,120u16,49u16,98u16,98u16]
+    assert b59_parse_ipv6_ex_slice(ex2, 11u64, mut addr, mut scope, mut port_be) == 0i32
+    assert b59_t_str16_eq(addr, e2) && scope[0u64] == 0u32 && port_be[0u64] == 0xBB01u16
+
+    // "[::1]:0XFF" -> port_be 0xFF00
+    let ex3: [u16; 10] = [91u16,58u16,58u16,49u16,93u16,58u16,48u16,88u16,70u16,70u16]
+    assert b59_parse_ipv6_ex_slice(ex3, 10u64, mut addr, mut scope, mut port_be) == 0i32
+    assert port_be[0u64] == 0xFF00u16
+
+    // "[::1]:010" -> octal 8 -> port_be 0x0800
+    let ex4: [u16; 9] = [91u16,58u16,58u16,49u16,93u16,58u16,48u16,49u16,48u16]
+    assert b59_parse_ipv6_ex_slice(ex4, 9u64, mut addr, mut scope, mut port_be) == 0i32
+    assert port_be[0u64] == 0x0800u16
+
+    // "[::1]:0", "[::1]:", "[::1]:0x" -> port_be 0
+    let ex5: [u16; 7] = [91u16,58u16,58u16,49u16,93u16,58u16,48u16]
+    assert b59_parse_ipv6_ex_slice(ex5, 7u64, mut addr, mut scope, mut port_be) == 0i32 && port_be[0u64] == 0u16
+    assert b59_parse_ipv6_ex_slice(ex5, 6u64, mut addr, mut scope, mut port_be) == 0i32 && port_be[0u64] == 0u16
+    let ex7: [u16; 8] = [91u16,58u16,58u16,49u16,93u16,58u16,48u16,120u16]
+    assert b59_parse_ipv6_ex_slice(ex7, 8u64, mut addr, mut scope, mut port_be) == 0i32 && port_be[0u64] == 0u16
+
+    // "fe80::1%12" -> scope=12, port=0
+    assert b59_parse_ipv6_ex_slice(v10, 10u64, mut addr, mut scope, mut port_be) == 0i32
+    assert b59_t_str16_eq(addr, e3) && scope[0u64] == 12u32 && port_be[0u64] == 0u16
+
+    // "[fe80::1%42]:8080" -> scope=42, port_be bytes 1f 90 -> LE u16 0x901F
+    let ex9: [u16; 17] = [
+        91u16,102u16,101u16,56u16,48u16,58u16,58u16,49u16,37u16,52u16,50u16,93u16,58u16,
+        56u16,48u16,56u16,48u16,
+    ]
+    assert b59_parse_ipv6_ex_slice(ex9, 17u64, mut addr, mut scope, mut port_be) == 0i32
+    assert b59_t_str16_eq(addr, e3) && scope[0u64] == 42u32 && port_be[0u64] == 0x901Fu16
+
+    // Error vectors for ExW
+    let ee1: [u16; 11] = [91u16,58u16,58u16,49u16,93u16,58u16,54u16,53u16,53u16,51u16,54u16] // 65536
+    assert b59_parse_ipv6_ex_slice(ee1, 11u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B59
+    let ee2: [u16; 4] = [91u16,58u16,58u16,49u16] // "[::1"
+    assert b59_parse_ipv6_ex_slice(ee2, 4u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B59
+    let ee3: [u16; 4] = [58u16,58u16,49u16,93u16] // "::1]"
+    assert b59_parse_ipv6_ex_slice(ee3, 4u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B59
+    let ee4: [u16; 8] = [102u16,101u16,56u16,48u16,58u16,58u16,49u16,37u16] // "fe80::1%"
+    assert b59_parse_ipv6_ex_slice(ee4, 8u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B59
+    let ee5: [u16; 18] = [
+        102u16,101u16,56u16,48u16,58u16,58u16,49u16,37u16,
+        52u16,50u16,57u16,52u16,57u16,54u16,55u16,50u16,57u16,54u16, // 4294967296
+    ]
+    assert b59_parse_ipv6_ex_slice(ee5, 18u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B59
+    let ee6: [u16; 8] = [91u16,58u16,58u16,49u16,93u16,58u16,48u16,56u16] // "[::1]:08"
+    assert b59_parse_ipv6_ex_slice(ee6, 8u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B59
+}
+
+test "batch59 G4 shifted RTL_BITMAP copy vectors and overlap safety" {
+    // Vector 1 (byte-aligned): src=[0x12345678], dst=[0xffffffff], target=8, num=16 -> [0xff5678ff]
+    let b1: [u32; 2] = [0x1234_5678u32, 0xFFFF_FFFFu32]
+    b59_copy_bitmap_shifted_slice(mut b1, 0u64, 1u64, 8u32, 16u32)
+    assert b1[1u64] == 0xFF56_78FFu32
+
+    // Vector 2 (unaligned): src=[0x00000abc], dst=[0], target=5, num=12 -> [0x00015780]
+    let b2: [u32; 2] = [0x0000_0ABCu32, 0u32]
+    b59_copy_bitmap_shifted_slice(mut b2, 0u64, 1u64, 5u32, 12u32)
+    assert b2[1u64] == 0x0001_5780u32
+
+    // Vector 3 (cross-word): src=[0xdeadbeef, 0x0000ff], dst=[0,0,0], target=13, num=40
+    let b3: [u32; 5] = [0xDEAD_BEEFu32, 0x0000_00FFu32, 0u32, 0u32, 0u32]
+    b59_copy_bitmap_shifted_slice(mut b3, 0u64, 2u64, 13u32, 40u32)
+    assert b3[2u64] == 0xB7DD_E000u32
+    assert b3[3u64] == 0x001F_FBD5u32
+    assert b3[4u64] == 0u32
+
+    // Vector 4 (num_bits == 0): no-op
+    let b4: [u32; 2] = [0xFFFF_FFFFu32, 0x1234_5678u32]
+    b59_copy_bitmap_shifted_slice(mut b4, 0u64, 1u64, 7u32, 0u32)
+    assert b4[1u64] == 0x1234_5678u32
+
+    // Vector 5 (high-bit boundary): src=[0b101], dst=[0b11111000], target=29, num=3 -> [0xa00000f8]
+    let b5: [u32; 2] = [5u32, 0xF8u32]
+    b59_copy_bitmap_shifted_slice(mut b5, 0u64, 1u64, 29u32, 3u32)
+    assert b5[1u64] == 0xA000_00F8u32
+
+    // Overlap-safe in-place upward shift: src_off == dst_off == 0, target=13, num=40
+    let bo: [u32; 3] = [0xDEAD_BEEFu32, 0x0000_00FFu32, 0u32]
+    b59_copy_bitmap_shifted_slice(mut bo, 0u64, 0u64, 13u32, 40u32)
+    assert (bo[0u64] & 0xFFFF_E000u32) == 0xB7DD_E000u32
+    assert (bo[0u64] & 0x0000_1FFFu32) == 0x0000_1EEFu32
+    assert bo[1u64] == 0x001F_FBD5u32
+
+    // Overlap-safe downward shift: dst_off < src_off (dst=0, src=1, target=5, num=40)
+    let bd: [u32; 3] = [0u32, 0xDEAD_BEEFu32, 0x0000_00FFu32]
+    b59_copy_bitmap_shifted_slice(mut bd, 1u64, 0u64, 5u32, 40u32)
+    assert bd[0u64] == 0xD5B7_DDE0u32
+    assert bd[1u64] == 0xDEAD_BFFBu32
+}

@@ -552,6 +552,18 @@ pub fn main() {
     let _ = nb_fast_sub_140506e7c(0u64, 0u64, 0u64)
     let _ = nb_fast_sub_140507b60(0u64, 0u64, 0u64)
     let _ = nb_fast_sub_140508948(0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_1404696f8(0u32, 0u64, 0u32)
+    let _ = nb_fast_sub_14046971c(0u32, 0u64, 0u64)
+    let _ = nb_fast_sub_140469a24(0u64, 0u64, 0u32)
+    let _ = nb_fast_sub_140469bfc(0u32)
+    let _ = nb_fast_rtl_compress_chunks(0u64, 0u32, 0u64, 0u32, 0u64, 0u32, 0u64)
+    let _ = nb_fast_rtl_decompress_chunks(0u64, 0u32, 0u64, 0u32, 0u64, 0u32, 0u64)
+    let _ = nb_fast_rtl_decompress_fragment(0u16, 0u64, 0u32, 0u64, 0u32, 0u32, 0u64, 0u64)
+    let _ = nb_fast_rtl_describe_chunk(0u16, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_reserve_chunk(0u16, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_ipv6_string_to_address_w(0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_ipv6_string_to_address_ex_w(0u64, 0u64, 0u64, 0u64)
+    nb_fast_sub_14046a3a0(0u64, 0u64, 0u32, 0u32)
     }
     }
 }
