@@ -8793,3 +8793,175 @@ test "batch84 H03 threshold, bitstream copy (0x794688), multi-NUL (0x45a368), an
     assert b84_lz_match_copy_slice(mut z5, 5u64, 5u32, 8u32) == 13u64
     assert z5[5u64] == 65u8 && z5[9u64] == 69u8 && z5[10u64] == 65u8 && z5[12u64] == 67u8
 }
+
+test "batch85 Huffman canonical code builder (0x7958f4, QUIRK-BATCH85-0001) and bitrev8 table (0x0034880)" {
+    // 0x0034880 bit-reversal lookup vectors
+    assert b85_bitrev8_pure(0x01u8) == 0x80u8
+    assert b85_bitrev8_pure(0x80u8) == 0x01u8
+    assert b85_bitrev8_pure(0x0Fu8) == 0xF0u8
+    assert b85_bitrev8_pure(0x00u8) == 0x00u8
+    assert b85_bitrev8_pure(0xFFu8) == 0xFFu8
+    assert b85_bitrev8_pure(0x06u8) == 0x60u8
+
+    // freqs=[0, 0], max_bits=15 -> total_bits=0, codes=[0, 0]
+    let f0: [u32; 2] = [0u32, 0u32]
+    let c0: [u32; 2] = [0u32, 0u32]
+    let l0: [u8; 2] = [0u8, 0u8]
+    assert b85_huffman_build_slice(f0, 2u32, 15u32, mut c0, mut l0) == 0u32
+    assert c0[0u64] == 0u32 && c0[1u64] == 0u32
+
+    // freqs=[5, 0], max_bits=15 -> total_bits=5, codes=[1, 0] (QUIRK-BATCH85-0001)
+    let f1: [u32; 2] = [5u32, 0u32]
+    let c1: [u32; 2] = [0u32, 0u32]
+    let l1: [u8; 2] = [0u8, 0u8]
+    assert b85_huffman_build_slice(f1, 2u32, 15u32, mut c1, mut l1) == 5u32
+    assert c1[0u64] == 1u32 && c1[1u64] == 0u32
+
+    // freqs=[1, 2, 4, 8], max_bits=15 -> total_bits=25, lengths=[3, 3, 2, 1], codes=[99, 227, 34, 1]
+    let f2: [u32; 4] = [1u32, 2u32, 4u32, 8u32]
+    let c2: [u32; 4] = [0u32; 4]
+    let l2: [u8; 4] = [0u8; 4]
+    assert b85_huffman_build_slice(f2, 4u32, 15u32, mut c2, mut l2) == 25u32
+    assert l2[0u64] == 3u8 && l2[1u64] == 3u8 && l2[2u64] == 2u8 && l2[3u64] == 1u8
+    assert c2[0u64] == 99u32 && c2[1u64] == 227u32 && c2[2u64] == 34u32 && c2[3u64] == 1u32
+
+    // freqs=[1, 1, 1, 1], max_bits=15 -> total_bits=8, lengths=[2, 2, 2, 2], codes=[2, 66, 34, 98]
+    let f3: [u32; 4] = [1u32, 1u32, 1u32, 1u32]
+    let c3: [u32; 4] = [0u32; 4]
+    let l3: [u8; 4] = [0u8; 4]
+    assert b85_huffman_build_slice(f3, 4u32, 15u32, mut c3, mut l3) == 8u32
+    assert l3[0u64] == 2u8 && l3[1u64] == 2u8 && l3[2u64] == 2u8 && l3[3u64] == 2u8
+    assert c3[0u64] == 2u32 && c3[1u64] == 66u32 && c3[2u64] == 34u32 && c3[3u64] == 98u32
+
+    // freqs=[1, 2, 4, 8], max_bits=2 -> total_bits=30, lengths=[2, 2, 2, 2], codes=[2, 66, 34, 98]
+    let f4: [u32; 4] = [1u32, 2u32, 4u32, 8u32]
+    let c4: [u32; 4] = [0u32; 4]
+    let l4: [u8; 4] = [0u8; 4]
+    assert b85_huffman_build_slice(f4, 4u32, 2u32, mut c4, mut l4) == 30u32
+    assert l4[0u64] == 2u8 && l4[1u64] == 2u8 && l4[2u64] == 2u8 && l4[3u64] == 2u8
+    assert c4[0u64] == 2u32 && c4[1u64] == 66u32 && c4[2u64] == 34u32 && c4[3u64] == 98u32
+}
+
+test "batch85 x86 SHLD emulator (0x576e80, QUIRK-BATCH85-0004) and nibble popcount table (0x001a400)" {
+    let expected_pop: [u8; 16] = [0u8, 1u8, 1u8, 2u8, 1u8, 2u8, 2u8, 3u8, 1u8, 2u8, 2u8, 3u8, 2u8, 3u8, 3u8, 4u8]
+    let i: u64 = 0u64
+    while i < 16u64 {
+        assert b85_nibble_popcnt_pure(i.to_u8()) == expected_pop[i]
+        i = i + 1u64
+    }
+
+    // 32-bit, cnt=1
+    let r1 = b85_shld_emu_pure(0x8000_0001u32, 0x8000_0000u32, 3u32, 1u8, 0u32)
+    assert r1.0 == 0x0000_0003u32 && r1.1 == 0x0805u32
+
+    // 32-bit, cnt=8
+    let r2 = b85_shld_emu_pure(0x1234_5678u32, 0xFEDC_BA98u32, 3u32, 8u8, 0u32)
+    assert r2.0 == 0x3456_78FEu32 && r2.1 == 0x0000u32
+
+    // 16-bit, cnt=1
+    let r3 = b85_shld_emu_pure(0x8001u32, 0xC000u32, 1u32, 1u8, 0u32)
+    assert r3.0 == 0x0003u32 && r3.1 == 0x0805u32
+
+    // 16-bit, cnt=20 (>16 branch)
+    let r4 = b85_shld_emu_pure(0x1234u32, 0xABCDu32, 1u32, 20u8, 0u32)
+    assert r4.0 == 0xBCD0u32 && r4.1 == 0x0080u32
+
+    // count=0 preserves operand and eflags
+    let r5 = b85_shld_emu_pure(0xCAFE_BABEu32, 0x1111_2222u32, 3u32, 0u8, 0x0845u32)
+    assert r5.0 == 0xCAFE_BABEu32 && r5.1 == 0x0845u32
+
+    // 16-bit, cnt=16 boundary
+    let r6 = b85_shld_emu_pure(0x0001u32, 0x0000u32, 1u32, 16u8, 0u32)
+    assert r6.0 == 0x0000u32 && r6.1 == 0x0045u32 // CF=1, PF=1, ZF=1
+}
+
+test "batch85 H09 surrogate decode, H07 reciprocal multiply & clamp, H04 synth status, and policy/trie/pkt/SMBIOS helpers" {
+    // H09 UTF-16 surrogate pair decode
+    let u_bmp: [u16; 1] = [0x0041u16]
+    let d0 = b85_h09_decode_surrogate_slice(u_bmp, 0u64)
+    assert d0.0 == 0x0000_0041u32 && d0.1 == 0u64
+
+    let u_sur: [u16; 2] = [0xD83Du16, 0xDE00u16]
+    let d1 = b85_h09_decode_surrogate_slice(u_sur, 0u64)
+    assert d1.0 == 0x0001_F600u32 && d1.1 == 1u64
+    let d2 = b85_h09_decode_surrogate_slice(u_sur, 1u64)
+    assert d2.0 == 0x0001_F600u32 && d2.1 == 0u64
+
+    // H07 reciprocal multiply vectors
+    assert b85_h07_win_size_pure(1000u32) == 26624u32
+    assert b85_h07_win_size_pure(10000u32) == 266240u32
+    let tc = b85_thr_clamp_pure(120000u32, 20000u32, 20000u32, 120000u32, 0xFFFF_FFFFu32, 0xFFFF_FFFFu32, 0xFFFF_FFFFu32, 10000u32)
+    assert tc.5 == 110000u32 && tc.6 == 0x41000u32 && tc.7 == (0x41000u32 >> 3u32)
+
+    // Small values clamped up to minimums
+    let tc2 = b85_thr_clamp_pure(500u32, 5u32, 5u32, 500u32, 0xFFFF_FFFFu32, 0xFFFF_FFFFu32, 0x100u32, 0u32)
+    assert tc2.0 == 2000u32 && tc2.1 == 20u32 && tc2.2 == 20u32 && tc2.3 == 2000u32
+    assert tc2.4 == 0u32 && tc2.5 == 0u32 && tc2.6 == 0x2000u32 && tc2.7 == 0x400u32
+
+    // H04 synth header status mapping
+    assert b85_h04_validate_pkt_pure(0x40u8, 0u8) == STATUS_PENDING_B85
+    assert b85_h04_validate_pkt_pure(0x01u8, 0u8) == STATUS_SUCCESS_B85
+    assert b85_h04_validate_pkt_pure(0x0Au8, 0x19u8) == STATUS_BUFFER_TOO_SMALL_B85
+    assert b85_h04_validate_pkt_pure(0x0Au8, 0x00u8) == STATUS_UNSUCCESSFUL_B85
+    assert b85_h04_validate_pkt_pure(0x0Bu8, 0u8) == STATUS_BUFFER_TOO_SMALL_B85
+    assert b85_h04_validate_pkt_pure(0x05u8, 0u8) == STATUS_UNSUCCESSFUL_B85
+
+    // H10 normalization trie lookup
+    let l1: [u8; 4] = [1u8, 1u8, 0u8, 0u8]
+    let l2: [u8; 256] = [0u8; 256]
+    l2[0x41u64] = 0xC5u8 // qc=0xC0, ccc=0x05
+    let nt = b85_norm_trie_pure(l1, l2, 0x41u32)
+    assert nt.0 == 0x05u8 && nt.1 == 0xC0u8
+
+    // 0003 self-relative size calculation & overflow
+    let slens: [u32; 7] = [3u32, 0u32, 5u32, 0u32, 0u32, 0u32, 0u32]
+    let spres: [bool; 7] = [true, false, true, false, false, false, false]
+    let sr = b85_selfrel_calc_size_pure(slens, spres)
+    assert sr.0 && sr.1 == 0xB8u32
+    let sov_l: [u32; 7] = [0xFFFF_FFF0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let sov_p: [bool; 7] = [true, false, false, false, false, false, false]
+    assert !b85_selfrel_calc_size_pure(sov_l, sov_p).0
+
+    // 0014 boot mitigation policy word
+    let mp1 = b85_mitig_policy_pure(0u64, 3u32, 1u32, false, (1u64 << 21u64) | (1u64 << 46u64))
+    assert (mp1.0 & (3u64 << 21u64)) == (3u64 << 21u64)
+    assert (mp1.0 & (1u64 << 25u64)) != 0u64
+    assert (mp1.0 & (1u64 << 27u64)) != 0u64
+    assert (mp1.0 & (1u64 << 8u64)) != 0u64
+    assert (mp1.0 & (1u64 << 24u64)) != 0u64
+    assert mp1.1 == -1i8
+    let mp2 = b85_mitig_policy_pure(0u64, 0u32, 0u32, true, 1u64 << 24u64)
+    assert (mp2.0 & (3u64 << 26u64)) == 0u64
+    assert (mp2.0 & (1u64 << 9u64)) != 0u64
+    assert mp2.1 == 0i8
+
+    // 0023 packet encoder (mode 0 with opt, mode 1 raw, invalid flag)
+    let body: [u8; 3] = [0xAAu8, 0xBBu8, 0xCCu8]
+    let opt: [u8; 2] = [0x11u8, 0x22u8]
+    let pkt: [u8; 32] = [0u8; 32]
+    assert b85_pkt_encode_slice(body, 3u64, opt, true, 2u64, 0u32, mut pkt, 32u64) == 0u32
+    assert pkt[0u64] == 0x00u8 && pkt[1u64] == 0x01u8 && pkt[2u64] == 0xFFu8
+    // eff_len = 3 + 2 + 4 + 2 = 11; pad = 32 - 11 - 3 = 18; sep at 20
+    assert pkt[20u64] == 0x00u8
+    assert pkt[21u64] == 0x30u8 && pkt[22u64] == 9u8
+    assert pkt[23u64] == 0x30u8 && pkt[24u64] == 2u8
+    assert pkt[25u64] == 0x11u8 && pkt[26u64] == 0x22u8
+    assert pkt[27u64] == 0x04u8 && pkt[28u64] == 3u8
+    assert pkt[29u64] == 0xAAu8 && pkt[30u64] == 0xBBu8 && pkt[31u64] == 0xCCu8
+    assert b85_pkt_encode_slice(body, 3u64, opt, false, 0u64, 2u32, mut pkt, 32u64) == ERR_PKT_INVALID_B85
+    assert b85_pkt_encode_slice(body, 3u64, opt, false, 2u64, 0u32, mut pkt, 32u64) == ERR_PKT_INVALID_B85
+    assert b85_pkt_encode_slice(body, 3u64, opt, false, 0u64, 1u32, mut pkt, 13u64) == ERR_PKT_INVALID_B85
+
+    // H05/H06 SMBIOS find & sanitize
+    let smb: [u8; 16] = [
+        0x00u8, 0x06u8, 0x00u8, 0x00u8, 0x01u8, 0x02u8,
+        0x41u8, 0x42u8, 0x00u8, // "AB"
+        0x58u8, 0x59u8, 0x5Au8, 0x00u8, // "XYZ"
+        0x00u8, 0x00u8, 0x00u8,
+    ]
+    assert b85_smbios_find_and_sanitize_slice(mut smb, 15u32, 0u8, 2u32) == STATUS_SUCCESS_B85
+    assert smb[6u64] == 0x41u8 && smb[7u64] == 0x42u8
+    assert smb[9u64] == 0x5Fu8 && smb[10u64] == 0x5Fu8 && smb[11u64] == 0x5Fu8
+    assert b85_smbios_find_and_sanitize_slice(mut smb, 15u32, 0u8, 3u32) == STATUS_OBJECT_NAME_NOT_FOUND_B85
+    assert b85_smbios_find_and_sanitize_slice(mut smb, 15u32, 9u8, 1u32) == STATUS_OBJECT_NAME_NOT_FOUND_B85
+}

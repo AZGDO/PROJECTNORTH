@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v103_seh_span6_p4b_sysv_unescaped_frame_cni
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v43_seh_try_cpx_ec"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v64_seh_try_cpx_ec_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v65_isel_nv_dead_ra_pp_ol_seh_try_cpx_ec_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -218,6 +218,12 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_140794688",
     "nb_fast_sub_140b5e694",
     "nb_fast_sub_1404186f0",
+    "nb_fast_sub_140524c30",
+    "nb_fast_sub_140666760",
+    "nb_fast_sub_1407958f4",
+    "nb_fast_sub_1407b1704",
+    "nb_fast_sub_140c38e68",
+    "nb_fast_sub_140c6b698",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -7686,6 +7692,94 @@ def _dedup_chunk_slice_allocas_ir(text: str) -> tuple[str, int, int]:
     return (res[1:] if lead_nl and res.startswith("\n") else res), n_fns, n_removed
 
 
+_NV_ISEL_BB_RE = re.compile(r'^([A-Za-z0-9_.$"-]+):')
+_NV_ISEL_LBL_RE = re.compile(r'label %([A-Za-z0-9_.$"-]+)')
+_NV_ISEL_BARRIER_TOKS = ("call ", "atomicrmw", "cmpxchg", "fence", "pause", "asm ")
+
+
+def _strip_non_seh_volatile_for_isel_ir(text: str) -> tuple[str, int, int, int]:
+    """Drop `volatile` on `load`/`store` post-`opt` strictly for x86-64 ISel folding
+    (`cmp [mem]`, `test [mem]`, `add [mem]`, etc.) while preserving full SMP/SEH safety:
+      - Never touches `atomicrmw volatile`, `cmpxchg volatile`, `fence`, or `asm sideeffect`.
+      - Skips every Win64 SEH handler proc (`personality ptr @__C_specific_handler` or `@flex_seh_`).
+      - Keeps `volatile` inside every basic block belonging to a barrier-free back-edge loop
+        (any back-edge span containing none of `call `, `atomicrmw`, `cmpxchg`, `fence`,
+        `pause`, `asm `) so `MachineLICM` can never hoist a bare spin-wait load out of a loop.
+    Returns `(new_text, n_fns, n_loads, n_stores)`.
+    """
+    if " volatile " not in text:
+        return text, 0, 0, 0
+    lead_nl = not text.startswith("\n")
+    chunks = ("\n" + text if lead_nl else text).split("\ndefine ")
+    out_parts = [chunks[0]]
+    n_fns = n_ld = n_st = 0
+    for ch in chunks[1:]:
+        if " volatile " not in ch:
+            out_parts.append(ch)
+            continue
+        lines = ch.splitlines()
+        hdr = lines[0] if lines else ""
+        if "personality ptr @__C_specific_handler" in hdr or "@flex_seh_" in ch:
+            out_parts.append(ch)
+            continue
+        bbs: list[list[str]] = []
+        bb_idx: dict[str, int] = {}
+        pre: list[str] = []
+        cur_bb: list[str] | None = None
+        for ln in lines:
+            bm = _NV_ISEL_BB_RE.match(ln)
+            if bm is not None:
+                bb_idx[bm.group(1)] = len(bbs)
+                cur_bb = [ln]
+                bbs.append(cur_bb)
+            elif cur_bb is not None:
+                cur_bb.append(ln)
+            else:
+                pre.append(ln)
+        bare_bb = [False] * len(bbs)
+        for bi, bls in enumerate(bbs):
+            for ln in bls:
+                if "br " in ln or "switch " in ln:
+                    for tgt in _NV_ISEL_LBL_RE.findall(ln):
+                        ti = bb_idx.get(tgt)
+                        if ti is not None and ti <= bi:
+                            has_bar = False
+                            for k in range(ti, bi + 1):
+                                for bl in bbs[k]:
+                                    if any(tok in bl for tok in _NV_ISEL_BARRIER_TOKS):
+                                        has_bar = True
+                                        break
+                                if has_bar:
+                                    break
+                            if not has_bar:
+                                for k in range(ti, bi + 1):
+                                    bare_bb[k] = True
+        fn_ld = fn_st = 0
+        new_lines = list(pre)
+        for bi, bls in enumerate(bbs):
+            if bare_bb[bi]:
+                new_lines.extend(bls)
+                continue
+            for ln in bls:
+                if " = load volatile " in ln:
+                    new_lines.append(ln.replace(" = load volatile ", " = load ", 1))
+                    fn_ld += 1
+                elif ln.lstrip().startswith("store volatile "):
+                    new_lines.append(ln.replace("store volatile ", "store ", 1))
+                    fn_st += 1
+                else:
+                    new_lines.append(ln)
+        if fn_ld or fn_st:
+            n_fns += 1
+            n_ld += fn_ld
+            n_st += fn_st
+            out_parts.append("\n".join(new_lines))
+        else:
+            out_parts.append(ch)
+    res = "\ndefine ".join(out_parts)
+    return (res[1:] if lead_nl and res.startswith("\n") else res), n_fns, n_ld, n_st
+
+
 def _strip_private_frame_volatile_ir(text: str) -> tuple[str, int, int, int]:
     """Drop `volatile` only on loads/stores strictly inside a function's own private stack frame.
 
@@ -9816,6 +9910,209 @@ def _shrink_post_opt_lkf_allocas_ir(text: str) -> tuple[str, int, int]:
         return hdr + "\n".join(out_lines) + "\n" + end_b
 
     return _LKF_ANY_FN_DEF_RE.sub(_proc_fn, text), n_fns, b_saved
+
+
+_RA_STORE_RE = re.compile(
+    r"^\s*store\s+(?:volatile\s+)?i64\s+ptrtoint\s+\(ptr\s+getelementptr\s+\(i8,\s+ptr\s+@__nt_rva_0,\s+i64\s+\d+\)\s+to\s+i64\),\s+ptr\s+(%[\w.$-]+),"
+)
+_RA_P2I_LKF_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*ptrtoint\s+ptr\s+(%__lkf_\d+)\s+to\s+i64\s*$")
+_RA_ADD_OFF_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*(?:add|or\s+disjoint)\s+i64\s+(%[\w.$-]+),\s+(-?\d+)\s*$")
+_RA_I2P_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*inttoptr\s+i64\s+(%[\w.$-]+)\s+to\s+ptr\s*$")
+_RA_CALL_TGT_RE = re.compile(r'\b(?:tail\s+|musttail\s+)?call\s+[^\n]*@("?[^\s("]+"?)\(')
+_RA_STORE_ANY_RE = re.compile(r"^\s*store\s+(?:volatile\s+)?(?:i\d+|ptr)\s+[^\n]+,\s+ptr\s+(%[\w.$-]+),")
+_RA_LOAD_ANY_RE = re.compile(r"^\s*%[\w.$-]+\s*=\s*load\s+(?:volatile\s+)?(?:i\d+|ptr)\s*,\s*ptr\s+(%[\w.$-]+)\b")
+_RA_ENTER_NO_RA_RE = re.compile(r'\bcall\s+\{\s*i64,\s*ptr\s*\}\s+asm\s+sideeffect\s+"call\s+flex_lkf_enter(?:_s2|_s16|_s24)?"')
+_RA_NOARG0_RE = re.compile(r"^(?:nb_fast_|nb_sysv_)")
+
+
+def _scrub_dead_retaddr_stores_ir(
+    text: str,
+    lkf_no_ra_names: frozenset[str] | set[str] = frozenset(),
+    reads_retaddr_keys: frozenset[str] | set[str] = frozenset(),
+) -> tuple[str, int, int]:
+    """Delete provably dead fake stock return-address stores into private `%__lkf_*` frames.
+
+    Matches `store [volatile] i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 RVA) to i64), ptr %p`
+    only when:
+      1. The enclosing function is NOT a Win64 SEH handler proc (`personality @__C_specific_handler`).
+      2. `%p` is strictly derived from a local `%__lkf_*` alloca at a known constant byte offset.
+      3. Before any intervening read of that slot (or any unknown/aliased load, escape, or branch),
+         the basic block hits one of:
+         - `ret ...` (local `%__lkf_*` frame dies);
+         - an overwriting `store` to the exact same `(lkf_base, offset)` 8-byte slot;
+         - a call to `nb_fast_*` / `nb_sysv_*` (no `%arg_0` parameter) with no `%__lkf_*` arg;
+         - a call to a defined function proven to immediately replace `(%arg_0)` with its own
+           `%__lkf_*` without reading incoming `[entry_sp+0]` (never `flex_lkf_enter_ra*` and
+           never in `reads_retaddr_keys`), with no other `%__lkf_*`-derived argument passed.
+    Returns `(new_text, n_fns, n_stores_deleted)`.
+    """
+    if "@__nt_rva_0" not in text or "%__lkf_" not in text:
+        return text, 0, 0
+    ra_set = set(reads_retaddr_keys)
+    ra_46 = {k[:46] for k in ra_set if len(k) >= 46}
+
+    def _is_ra_sensitive(sym: str) -> bool:
+        s = sym.strip('"')
+        if s in ra_set:
+            return True
+        m_fn = re.search(r"(f_[A-Za-z0-9_]+)(?:\$|$)", s)
+        if m_fn is not None:
+            fn_k = m_fn.group(1)
+            if fn_k in ra_set or (len(fn_k) == 46 and fn_k in ra_46):
+                return True
+        return False
+
+    # Collect defined callees proven to ignore incoming [entry_sp+0] (never flex_lkf_enter_ra*).
+    no_ra_callees: set[str] = set()
+    for nm in lkf_no_ra_names:
+        s = nm.strip('"')
+        if not _is_ra_sensitive(s):
+            no_ra_callees.add(s)
+    for m in _LKF_ANY_FN_DEF_RE.finditer(text):
+        hdr, nm, body = m.group(1), m.group(2).strip('"'), m.group(3)
+        if "%arg_0" not in hdr or "flex_lkf_enter_ra" in body or _is_ra_sensitive(nm):
+            continue
+        if _RA_ENTER_NO_RA_RE.search(body):
+            no_ra_callees.add(nm)
+    for nm in _find_lkf_preserves_arg0_any(text):
+        s = nm.strip('"')
+        if not _is_ra_sensitive(s):
+            no_ra_callees.add(s)
+    # Remove any callee whose definition contains `flex_lkf_enter_ra` (belt-and-suspenders).
+    for m in _LKF_ANY_FN_DEF_RE.finditer(text):
+        if "flex_lkf_enter_ra" in m.group(3):
+            no_ra_callees.discard(m.group(2).strip('"'))
+
+    lead_nl = not text.startswith("\n")
+    chunks = ("\n" + text if lead_nl else text).split("\ndefine ")
+    out_parts = [chunks[0]]
+    n_fns = 0
+    n_del = 0
+    for ch in chunks[1:]:
+        if "@__nt_rva_0" not in ch or "%__lkf_" not in ch:
+            out_parts.append(ch)
+            continue
+        lines = ch.splitlines()
+        if lines and "personality ptr @__C_specific_handler" in lines[0]:
+            out_parts.append(ch)
+            continue
+        lkf_int: dict[str, tuple[str, int]] = {}
+        lkf_ptr: dict[str, tuple[str, int]] = {}
+        for ln in lines:
+            mp = _RA_P2I_LKF_RE.match(ln)
+            if mp is not None:
+                lkf_int[mp.group(1)] = (mp.group(2), 0)
+        if not lkf_int:
+            out_parts.append(ch)
+            continue
+        for _ in range(4):
+            changed = False
+            for ln in lines:
+                ma = _RA_ADD_OFF_RE.match(ln)
+                if ma is not None and ma.group(2) in lkf_int and ma.group(1) not in lkf_int:
+                    b, o = lkf_int[ma.group(2)]
+                    lkf_int[ma.group(1)] = (b, o + int(ma.group(3)))
+                    changed = True
+            if not changed:
+                break
+        for ln in lines:
+            mi = _RA_I2P_RE.match(ln)
+            if mi is not None and mi.group(2) in lkf_int:
+                lkf_ptr[mi.group(1)] = lkf_int[mi.group(2)]
+        if not lkf_ptr:
+            out_parts.append(ch)
+            continue
+        # Any SSA var derived from an `%__lkf_*` (ptr or int) cannot be passed directly to a call.
+        lkf_vars: set[str] = set(lkf_int) | set(lkf_ptr)
+        for ln in lines:
+            m_al = re.match(r"^\s*(%__lkf_\d+)\s*=\s*alloca\b", ln)
+            if m_al is not None:
+                lkf_vars.add(m_al.group(1))
+        # Also mark any pointer passed to a store/gep/call other than %arg_0 / RA store.
+        def _has_lkf_var_arg(call_ln: str) -> bool:
+            cp_idx = call_ln.find("(")
+            if cp_idx < 0:
+                return True
+            args_part = call_ln[cp_idx + 1 :]
+            for v in re.findall(r"%[\w.$-]+", args_part):
+                if v in lkf_vars:
+                    return True
+            return False
+
+        kill: set[int] = set()
+        n_ln = len(lines)
+        for i, ln in enumerate(lines):
+            sm = _RA_STORE_RE.match(ln)
+            if sm is None:
+                continue
+            pv = sm.group(1)
+            slot = lkf_ptr.get(pv)
+            if slot is None:
+                continue
+            base_k, off_k = slot
+            dead = False
+            for j in range(i + 1, n_ln):
+                jl = lines[j]
+                sj = jl.strip()
+                if not sj:
+                    continue
+                if sj.endswith(":") or sj.startswith(("br ", "switch ", "unreachable", "invoke ", "indirectbr ")):
+                    break
+                if sj.startswith("ret "):
+                    dead = True
+                    break
+                cm = _RA_CALL_TGT_RE.search(jl)
+                if cm is not None:
+                    if " asm " in jl or "indirect" in jl:
+                        break
+                    tgt = cm.group(1).strip('"')
+                    if _has_lkf_var_arg(jl):
+                        break
+                    if _RA_NOARG0_RE.match(tgt) or tgt in no_ra_callees:
+                        dead = True
+                    break
+                if " atomicrmw " in jl or " cmpxchg " in jl or " fence " in jl or " asm " in jl:
+                    break
+                # Check loads: only non-overlapping proven lkf_ptr or %arg_0 loads are safe.
+                lm = _RA_LOAD_ANY_RE.match(jl)
+                if lm is not None:
+                    lpv = lm.group(1)
+                    if lpv == "%arg_0":
+                        continue
+                    lslot = lkf_ptr.get(lpv)
+                    if lslot is not None and (lslot[0] != base_k or abs(lslot[1] - off_k) >= 8):
+                        continue
+                    break
+                # Check stores: exact overwrite of same 8 B slot proves the prior store dead;
+                # non-overlapping proven lkf_ptr or %arg_0 stores are safe; anything else aborts.
+                stm = _RA_STORE_ANY_RE.match(jl)
+                if stm is not None:
+                    spv = stm.group(1)
+                    if spv == "%arg_0":
+                        continue
+                    sslot = lkf_ptr.get(spv)
+                    if sslot is not None:
+                        if sslot[0] == base_k and sslot[1] == off_k and (
+                            " i64 " in jl or " ptr " in jl
+                        ):
+                            dead = True
+                            break
+                        if sslot[0] != base_k or abs(sslot[1] - off_k) >= 8:
+                            continue
+                    break
+                # If `pv` itself is referenced by anything else (e.g. gep/phi/select/icmp), abort.
+                if pv in jl and re.search(rf"{re.escape(pv)}(?![\w.$-])", jl):
+                    break
+            if dead:
+                kill.add(i)
+        if kill:
+            n_fns += 1
+            n_del += len(kill)
+            out_parts.append("\n".join(ln for i, ln in enumerate(lines) if i not in kill))
+        else:
+            out_parts.append(ch)
+    res = "\ndefine ".join(out_parts)
+    return (res[1:] if lead_nl and res.startswith("\n") else res), n_fns, n_del
 
 
 def _eliminate_dead_lkf_sp_pairs(
@@ -15040,17 +15337,25 @@ def build_payload_dll(
                                 _post_lkf_ok.add(_nm_ck.strip('"'))
                         ol_ir_txt, n_post_sp = _eliminate_dead_lkf_sp_pairs(ol_ir_txt, _post_lkf_ok, allow_empty=True)
                         n_post_sp += n_pre_sp
+                        ol_ir_txt, n_ra_fn, n_ra_st = _scrub_dead_retaddr_stores_ir(
+                            ol_ir_txt,
+                            lkf_no_ra_names=_post_lkf_ok,
+                            reads_retaddr_keys=local_kf_ra,
+                        )
                         ol_ir_txt, n_lkfs_fn, n_lkfs_b = _shrink_post_opt_lkf_allocas_ir(ol_ir_txt)
                         ol_ir_txt, n_cs_fn, n_cs_rm = _dedup_chunk_slice_allocas_ir(ol_ir_txt)
                         n_rc_d = n_rc_c = 0
                         if regcall_internal:
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
+                        ol_ir_txt, n_nv3_fn, n_nv3_ld, n_nv3_st = _strip_non_seh_volatile_for_isel_ir(ol_ir_txt)
                         ol_ir_txt, n_zc_h, n_zc_s, n_zc_st = _coalesce_zero_stores_ir(ol_ir_txt)
                         ol_ir_txt, n_nbf_sv2 = _rewrite_nb_fast_calls_to_sysv_ir(ol_ir_txt, nb_sysv_set)
                         ol_ir_txt, n_sd_fn, n_sd_mg = _dedup_identical_seh_catchpads_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s or n_nbf_sv2 or n_sd_mg:
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_nv3_ld or n_nv3_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_ra_st or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s or n_nbf_sv2 or n_sd_mg:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
+                            if n_nv3_ld or n_nv3_st:
+                                print(f"  post-opt isel nonvol pass: fns={n_nv3_fn:,} ld={n_nv3_ld:,} st={n_nv3_st:,}")
                             if n_sd_mg:
                                 print(f"  seh catchpad dedup pass: fns={n_sd_fn:,} merged={n_sd_mg:,}")
                             if n_cs_rm:
@@ -15073,6 +15378,8 @@ def build_payload_dll(
                                 print(f"  bthnk-only lkf_orig pass: fns={n_uorig_fn:,} ops={n_uorig_op:,}")
                             if n_post_sp:
                                 print(f"  post-opt dead lkf sp pass: deleted_stores={n_post_sp:,}")
+                            if n_ra_st:
+                                print(f"  dead retaddr store pass: fns={n_ra_fn:,} deleted_stores={n_ra_st:,}")
                             if n_lkfs_b:
                                 print(f"  post-opt lkf alloca shrink: fns={n_lkfs_fn:,} saved={n_lkfs_b:,} B")
                             if n_rc_d or n_rc_c:
@@ -15972,6 +16279,30 @@ _PP_MOVQ_MEM_RE = re.compile(
 )
 
 
+def _pp_encoded_bytes(ins: str, raw_sz: int) -> int:
+    """Return encoded byte length of `ins` after `_peephole_push_pop_imm8_asm`."""
+    ml = _PP_MOVL_RE.match(ins)
+    if ml is not None:
+        val = int(ml.group(2), 0)
+        if 1 <= val <= 127:
+            r64 = _PP_REG32_TO_64[ml.group(3)]
+            return 4 if (r64.startswith("r") and r64[1:].isdigit()) else 3
+    mq = _PP_MOVQ_RE.match(ins)
+    if mq is not None:
+        val = int(mq.group(2), 0)
+        if -128 <= val <= 127 and val != 0:
+            r64 = mq.group(3)
+            return 4 if (r64.startswith("r") and r64[1:].isdigit()) else 3
+    mm = _PP_MOVQ_MEM_RE.match(ins)
+    if mm is not None:
+        mem = mm.group(3).strip()
+        if "%rsp" not in mem and "%rip" not in mem and "%gs:" not in mem and "%fs:" not in mem:
+            val = int(mm.group(2), 0)
+            if -128 <= val <= 127:
+                return max(3, raw_sz - 3)
+    return raw_sz
+
+
 def _peephole_push_pop_imm8_asm(asm_text: str) -> tuple[str, int, int]:
     """Shrink `movl $1..127, %reg32` (5/6->3/4 B) and `movq $-128..127 (!=0), %reg64`
     (7->3/4 B) into `pushq $imm; popq %reg64` (EFLAGS-preserving, `-mno-red-zone` safe).
@@ -16599,13 +16930,15 @@ def _outline_seh_safe_asm(
     if clang_exe is not None and t_sites:
         uniq_t = {x for _, ins, _, _, _ in t_sites for x in ins}
         exact_sizes = _measure_x64_insn_bytes(uniq_t, clang_exe)
-        for _, ins, bsz, _, _ in t_sites:
+        for l_idxs, ins, bsz, _, _ in t_sites:
             for k, x in enumerate(ins):
-                bsz[k] = exact_sizes[x]
+                rsz = exact_sizes[x]
+                bsz[k] = rsz if l_idxs[k] in skip_seh_lines else _pp_encoded_bytes(x, rsz)
     else:
-        for _, ins, bsz, _, _ in t_sites:
+        for l_idxs, ins, bsz, _, _ in t_sites:
             for k, x in enumerate(ins):
-                bsz[k] = _estimate_x64_insn_bytes(x)
+                rsz = _estimate_x64_insn_bytes(x)
+                bsz[k] = rsz if l_idxs[k] in skip_seh_lines else _pp_encoded_bytes(x, rsz)
 
     t_freq: dict[tuple[str, tuple[str, ...]], int] = {}
     t_pb: dict[tuple[str, tuple[str, ...]], int] = {}
@@ -16617,7 +16950,8 @@ def _outline_seh_safe_asm(
                 continue
             key = (tgt, tuple(ins[L - k :]))
             t_freq[key] = t_freq.get(key, 0) + 1
-            if key not in t_pb:
+            prev_pb = t_pb.get(key)
+            if prev_pb is None or pb < prev_pb:
                 t_pb[key] = pb
     t_cands = [
         (cnt * t_pb[key] - (t_pb[key] + 5), len(key[1]), key)
@@ -16776,13 +17110,15 @@ def _outline_seh_safe_asm(
         missing_p2 = {x for _, ins, _ in runs for x in ins if x not in exact_sizes}
         if missing_p2:
             exact_sizes.update(_measure_x64_insn_bytes(missing_p2, clang_exe))
-        for _, ins, bsz in runs:
+        for l_idxs, ins, bsz in runs:
             for k, x in enumerate(ins):
-                bsz[k] = exact_sizes[x]
+                rsz = exact_sizes[x]
+                bsz[k] = rsz if l_idxs[k] in skip_seh_lines else _pp_encoded_bytes(x, rsz)
     else:
-        for _, ins, bsz in runs:
+        for l_idxs, ins, bsz in runs:
             for k, x in enumerate(ins):
-                bsz[k] = _estimate_x64_insn_bytes(x)
+                rsz = _estimate_x64_insn_bytes(x)
+                bsz[k] = rsz if l_idxs[k] in skip_seh_lines else _pp_encoded_bytes(x, rsz)
 
     helpers: list[tuple[str, ...]] = []
     if runs:
@@ -16799,7 +17135,8 @@ def _outline_seh_safe_asm(
                         continue
                     t = tuple(ins[i : i + n])
                     freq[t] = freq.get(t, 0) + 1
-                    if t not in pat_bytes:
+                    prev_pb = pat_bytes.get(t)
+                    if prev_pb is None or pb < prev_pb:
                         pat_bytes[t] = pb
 
         cands: list[tuple[int, int, tuple[str, ...]]] = []
@@ -17116,10 +17453,11 @@ def _outline_seh_safe_asm(
         raw_helpers.append((f"__pn_ol_t_{tid}", pat + (f"jmp\t{tgt}",)))
     for h2, pat in enumerate(p2_helpers):
         raw_helpers.append((f"__pn_ol2_{h2}", tuple(f"callq\t{tgt}" for tgt in pat[:-1]) + (f"jmp\t{pat[-1]}",)))
+    pp_sizes = {x: _pp_encoded_bytes(x, sz) for x, sz in exact_sizes.items()} if exact_sizes else None
     folded_lines, n_ff, n_pf = _suffix_fold_helpers(
         raw_helpers,
         min_jmp_save=1,
-        insn_sizes=exact_sizes if exact_sizes else None,
+        insn_sizes=pp_sizes,
     )
     # Pass 4 (zero-.pdata, non-RSP canonicalized `callq A; callq B` -> `callq __pn_cc_k`):
     # Runs after `_suffix_fold_helpers` so alias labels resolving to the same `__pn_sf_*`

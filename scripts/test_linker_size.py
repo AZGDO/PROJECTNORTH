@@ -5344,6 +5344,99 @@ exit:
             ah_p.write_text(fpl._emit_seh_helpers_asm(0x4FCEE0, rip_rel_nt_base=True), encoding="utf-8")
             subprocess.check_call([str(clang), f"--target={fpl.TARGET_TRIPLE}", "-c", str(ah_p), "-o", str(ao_p)])
 
+    def test_pp_encoded_bytes_and_scrub_dead_retaddr_stores(self) -> None:
+        # 1. Post-peephole sizing shrinks imm8 movs accurately and leaves rsp/rip mem untouched.
+        self.assertEqual(fpl._pp_encoded_bytes("movl\t$1, %eax", 5), 3)
+        self.assertEqual(fpl._pp_encoded_bytes("movl\t$1, %r8d", 6), 4)
+        self.assertEqual(fpl._pp_encoded_bytes("movq\t$-1, %rax", 7), 3)
+        self.assertEqual(fpl._pp_encoded_bytes("movq\t$4, %r12", 7), 4)
+        self.assertEqual(fpl._pp_encoded_bytes("movq\t$1, 0x10(%rbx)", 8), 5)
+        self.assertEqual(fpl._pp_encoded_bytes("movq\t$1, 0x10(%rsp)", 8), 8)
+        self.assertEqual(fpl._pp_encoded_bytes("movq\t$0, %rax", 7), 7)
+
+        # 2. Dead fake stock return-address store scrubber:
+        #    - deletes stores before `nb_fast_*` and non-RA `lkf` callee
+        #    - deletes overwritten stores to the same `(lkf_base, off)` slot
+        #    - preserves stores before `reads_retaddr_keys` callee and `flex_lkf_enter_ra*` callee
+        #    - preserves stores before SEH procs / unknown reads / non-lkf pointers
+        ir = """@__nt_rva_0 = external dso_local global i8
+declare i64 @nb_fast_leaf(i64)
+define internal x86_64_sysvcc i64 @callee_nora(ptr %arg_0, i64 %a) {
+entry_alloca:
+  %__lkf_1 = alloca [32 x i8], align 16
+  %__lkf_orig_1 = load i64, ptr %arg_0, align 8
+  %__lkf_base_1 = ptrtoint ptr %__lkf_1 to i64
+  %__lkf_nsp_1 = add i64 %__lkf_base_1, 24
+  store i64 %__lkf_nsp_1, ptr %arg_0, align 8
+  store i64 %__lkf_orig_1, ptr %arg_0, align 8
+  ret i64 %a
+}
+define internal x86_64_sysvcc i64 @callee_ra(ptr %arg_0, i64 %a) {
+entry_alloca:
+  %__lkf_2 = alloca [32 x i8], align 16
+  %__lkf_r_2 = call { i64, ptr } asm sideeffect "call flex_lkf_enter_ra_nosargs", "={rax},={r10},{rdi},1,{r11},~{r9},~{dirflag},~{fpsr},~{flags},~{memory}"(ptr %arg_0, ptr %__lkf_2, i64 24)
+  ret i64 %a
+}
+define internal x86_64_sysvcc i64 @caller(ptr %arg_0, ptr %ext_p, i64 %x) {
+entry_alloca:
+  %__lkf_0 = alloca [64 x i8], align 16
+  %__lkf_base_0 = ptrtoint ptr %__lkf_0 to i64
+  %sp1 = or disjoint i64 %__lkf_base_0, 8
+  %p1 = inttoptr i64 %sp1 to ptr
+  store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 100) to i64), ptr %p1, align 8
+  %r1 = call i64 @nb_fast_leaf(i64 %x)
+  store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 200) to i64), ptr %p1, align 8
+  %r2 = call x86_64_sysvcc i64 @callee_nora(ptr %arg_0, i64 %r1)
+  store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 300) to i64), ptr %p1, align 8
+  %r3 = call x86_64_sysvcc i64 @callee_ra(ptr %arg_0, i64 %r2)
+  store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 400) to i64), ptr %ext_p, align 8
+  store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 500) to i64), ptr %p1, align 8
+  store i64 0, ptr %p1, align 8
+  ret i64 %r3
+}
+"""
+        out, nf, nd = fpl._scrub_dead_retaddr_stores_ir(ir)
+        self.assertEqual(nf, 1)
+        self.assertEqual(nd, 3)
+        self.assertNotIn("i64 100", out)
+        self.assertNotIn("i64 200", out)
+        self.assertIn("i64 300", out)
+        self.assertIn("i64 400", out)
+        self.assertNotIn("i64 500", out)
+
+    def test_strip_non_seh_volatile_for_isel_ir(self) -> None:
+        ir = """define internal i64 @normal(ptr %p) {
+entry:
+  %v1 = load volatile i64, ptr %p, align 1
+  store volatile i64 %v1, ptr %p, align 1
+  %a1 = atomicrmw volatile add ptr %p, i64 1 seq_cst, align 8
+  br label %spin
+spin:
+  %s = load volatile i64, ptr %p, align 8
+  %c = icmp eq i64 %s, 0
+  br i1 %c, label %spin, label %done
+done:
+  %v2 = load volatile i64, ptr %p, align 1
+  ret i64 %v2
+}
+define internal i64 @seh_fn(ptr %p) personality ptr @__C_specific_handler {
+entry:
+  %v = load volatile i64, ptr %p, align 1
+  store volatile i64 %v, ptr %p, align 1
+  ret i64 %v
+}
+"""
+        out, nf, nl, ns = fpl._strip_non_seh_volatile_for_isel_ir(ir)
+        self.assertEqual((nf, nl, ns), (1, 2, 1))
+        # Normal entry + done stripped; atomicrmw kept; bare spin-loop kept; SEH kept.
+        self.assertIn("%v1 = load i64, ptr %p", out)
+        self.assertIn("store i64 %v1, ptr %p", out)
+        self.assertIn("atomicrmw volatile add", out)
+        self.assertIn("%s = load volatile i64, ptr %p", out)
+        self.assertIn("%v2 = load i64, ptr %p", out)
+        self.assertIn("%v = load volatile i64, ptr %p", out)
+        self.assertIn("store volatile i64 %v, ptr %p", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
