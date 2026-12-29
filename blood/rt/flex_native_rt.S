@@ -1780,6 +1780,28 @@ FLEX_SARG_LD flex_sarg_ld16, 2, "movzwq  (%rdx), %rax", 0xffe
 FLEX_SARG_LD flex_sarg_ld32, 4, "movl    (%rdx), %eax", 0xffc
 FLEX_SARG_LD flex_sarg_ld64, 8, "movq    (%rdx), %rax", 0xff8
 
+/* Hardware x86-64 div/idiv helpers for `__try` scopes (`x86_64_sysvcc`).
+ * Raises real architectural `#DE` on divide-by-zero or signed overflow so
+ * Win64 SEH catchpads/cleanuppads handle `STATUS_INTEGER_DIVIDE_BY_ZERO` /
+ * `STATUS_INTEGER_OVERFLOW` faithfully instead of returning 0.
+ */
+.macro FLEX_SEH_DIV_FN name, body
+.global \name
+.def \name; .scl 2; .type 32; .endef
+\name:
+    \body
+    ret
+.endmacro
+
+FLEX_SEH_DIV_FN flex_seh_div64_u,  "movq %rdi, %rax; xorl %edx, %edx; divq %rsi"
+FLEX_SEH_DIV_FN flex_seh_rem64_u,  "movq %rdi, %rax; xorl %edx, %edx; divq %rsi; movq %rdx, %rax"
+FLEX_SEH_DIV_FN flex_seh_div64_s,  "movq %rdi, %rax; cqto; idivq %rsi"
+FLEX_SEH_DIV_FN flex_seh_rem64_s,  "movq %rdi, %rax; cqto; idivq %rsi; movq %rdx, %rax"
+FLEX_SEH_DIV_FN flex_seh_div128_u, "movq %rdx, %rcx; movq %rdi, %rdx; movq %rsi, %rax; divq %rcx"
+FLEX_SEH_DIV_FN flex_seh_rem128_u, "movq %rdx, %rcx; movq %rdi, %rdx; movq %rsi, %rax; divq %rcx; movq %rdx, %rax"
+FLEX_SEH_DIV_FN flex_seh_div128_s, "movq %rdx, %rcx; movq %rdi, %rdx; movq %rsi, %rax; idivq %rcx"
+FLEX_SEH_DIV_FN flex_seh_rem128_s, "movq %rdx, %rcx; movq %rdi, %rdx; movq %rsi, %rax; idivq %rcx; movq %rdx, %rax"
+
 /* MSVC x64 ABI float-use marker referenced by LLVM for real SSE2 FP conversions
  * (cvtps2pd / cvtdq2ps / cvtdq2pd). Read-only to keep .data minimal.
  */

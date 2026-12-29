@@ -4748,6 +4748,66 @@ entry_alloca:
             )
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_seh_4c0_fin_a40_and_hw_div_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "@__nt_rva_0 = external global i8\n"
+            'declare fastcc i64 @"blood$fear_out_fear_out.fear_div_u$deadbeef"(i64, i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_4c0_fin$deadbeef"(i64, i64, i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_a40$deadbeef"(i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64)\n'
+            "declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp0(i64, i64, i64, i64, i64, i64)\n"
+            "define dso_local x86_64_sysvcc i64 @flex_nx_0_testdiv(ptr %arg_0, i64 %a0, i64 %a1) nounwind {\n"
+            "entry:\n"
+            "  br label %bb_1\n"
+            "bb_1:\n"
+            '  %e1 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_4c0_fin$deadbeef"(i64 1, i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 1234) to i64), i64 %a0)\n'
+            '  %q = call fastcc i64 @"blood$fear_out_fear_out.fear_div_u$deadbeef"(i64 %a0, i64 %a1)\n'
+            '  %l1 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 1)\n'
+            '  %e2 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_a40$deadbeef"(i64 2)\n'
+            '  %q2 = call fastcc i64 @"blood$fear_out_fear_out.fear_div_u$deadbeef"(i64 %q, i64 %a1)\n'
+            '  %l2 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 2)\n'
+            "  ret i64 %q2\n"
+            "}\n"
+        )
+        out_ir, n = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
+        self.assertEqual(n, 2)
+        self.assertIn("invoke x86_64_sysvcc i64 @flex_seh_div64_u(", out_ir)
+        self.assertIn("@__pn_seh_flt_4c0_flex_nx_0_testdiv", out_ir)
+        self.assertIn("@__pn_seh_flt_a40_flex_nx_0_testdiv", out_ir)
+        self.assertIn("unwind label %seh_disp_fin_shared", out_ir)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "t.ll"
+            obj_p = pathlib.Path(td) / "t.obj"
+            ll_p.write_text(out_ir)
+            r = subprocess.run(
+                ["clang", "-c", "-O2", "-target", "x86_64-pc-windows-msvc", str(ll_p), "-o", str(obj_p)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_strip_private_frame_volatile_lkf_sp_extractvalue(self) -> None:
+        ir = (
+            "define dso_local x86_64_sysvcc i64 @f_lkf_sp(ptr %arg_0, i64 %a0) {\n"
+            "entry:\n"
+            "  %__lkf_25 = alloca [240 x i8], align 16\n"
+            '  %__lkf_r_25 = call { i64, ptr } asm sideeffect "call flex_lkf_enter", "={rax},={r10},{rdi},1,{r11},~{memory}"(ptr nonnull %arg_0, ptr nonnull %__lkf_25, i64 168)\n'
+            "  %__lkf_sp_7 = extractvalue { i64, ptr } %__lkf_r_25, 1\n"
+            "  %r_4 = ptrtoint ptr %__lkf_sp_7 to i64\n"
+            "  %a_in = add i64 %r_4, 16\n"
+            "  %p_in = inttoptr i64 %a_in to ptr\n"
+            "  store volatile i64 %a0, ptr %p_in, align 1\n"
+            "  %a_oob = add i64 %r_4, 72\n"
+            "  %p_oob = inttoptr i64 %a_oob to ptr\n"
+            "  %v_oob = load volatile i64, ptr %p_oob, align 1\n"
+            "  ret i64 %v_oob\n"
+            "}\n"
+        )
+        out_ir, n_fn, n_ld, n_st = fpl._strip_private_frame_volatile_ir(ir)
+        self.assertEqual((n_fn, n_ld, n_st), (1, 0, 1))
+        self.assertIn("store i64 %a0, ptr %p_in, align 1", out_ir)
+        self.assertIn("load volatile i64, ptr %p_oob, align 1", out_ir)
+
 
 
 
