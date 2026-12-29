@@ -6780,7 +6780,7 @@ def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple
 
 
 _NB_FAST_DEF_SIG_RE = re.compile(
-    r"^define\s+[^\n]*?\b(?:ccc|win64cc|fastcc)\s+((?:(?:zeroext|signext|noundef|nonnull|align\s+\d+)\s+)*[A-Za-z0-9_{}\[\]<> *]+?)\s+@\"?(nb_fast_[A-Za-z0-9_.$]+)\"?\(([^)]*)\)",
+    r"^define\s+(?:(?:dso_local|hidden|weak|linkonce_odr|ccc|win64cc|fastcc)\s+)*((?:(?:zeroext|signext|noundef|nonnull|align\s+\d+)\s+)*[A-Za-z0-9_{}\[\]<> *]+?)\s+@\"?(nb_fast_[A-Za-z0-9_.$]+)\"?\(([^)]*)\)",
     re.MULTILINE,
 )
 
@@ -6868,7 +6868,8 @@ def _build_nb_fast_sysv_obj(
                                 f"define dso_local win64cc {rty_raw} @{nsym}({p_hdr}) nounwind {{\n"
                                 f"entry:\n  %r = tail call x86_64_sysvcc {rty_bare} @{ssym}({p_arg})\n  ret {rty_bare} %r\n}}"
                             )
-                        line = re.sub(r"\b(ccc|win64cc|fastcc)\b", "x86_64_sysvcc", line)
+                        line = re.sub(r"\b(?:ccc|win64cc|fastcc)\s+", "", line)
+                        line = re.sub(r"^define\s+(?:dso_local\s+)?", "define dso_local x86_64_sysvcc ", line, count=1)
                         line = line.replace(f"@{nsym}", f"@{ssym}")
                         return line
             return line
@@ -6897,7 +6898,9 @@ def _build_nb_fast_sysv_obj(
             if sym not in sysv_syms:
                 return m.group(0)
             return f"{kw} x86_64_sysvcc {mid}@nb_sysv_{sym[len('nb_fast_'):]}"
-        t2 = re.sub(r"\b(call|invoke|tail\s+call)\s+(?:fastcc|ccc|win64cc)\s+([^\n@]*?)@(nb_fast_[A-Za-z0-9_.$]+)(?=\()", _fix_icall, t2)
+        t2 = re.sub(r"\b(call|invoke|tail\s+call)\s+(?:(?:fastcc|ccc|win64cc)\s+)?([^\n@]*?)@(nb_fast_[A-Za-z0-9_.$]+)(?=\()", _fix_icall, t2)
+    else:
+        raise RuntimeError(f"_build_nb_fast_sysv_obj matched 0 @nb_fast_ definitions across {len(lls)} pp_*.ll files")
     t2 = re.sub(r"\b(call|invoke|tail\s+call)\s+fastcc\s+([^\n@]*?)@(\"?)blood\$", r"\1 x86_64_sysvcc \2@\3blood$", t2)
     if shims:
         t2 = t2.rstrip() + "\n\n" + "\n\n".join(shims) + "\n"
