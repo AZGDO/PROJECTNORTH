@@ -7888,3 +7888,220 @@ test "batch79 poly hash, Montgomery P-192 & P-384, sorted key-merge, event schem
     pkt[8] = 0x21u8
     assert b79_validate_event_schema_slice(guid, pkt, 104u32) == STATUS_INVALID_PARAMETER_B79
 }
+
+test "batch80 FsRtlNormalizeNtstatus, bounded bitmap clear, WHEA MCA, ALU flags, packet hdr, CT select, UTF-16 split" {
+    // NT-BATCH80-0008 FsRtlNormalizeNtstatus
+    let st_av = 0xC000_0005u32.to_i32() // unexpected (STATUS_ACCESS_VIOLATION)
+    let st_gen = 0xC000_0001u32.to_i32()
+    let st_exp = 0xC000_000Du32.to_i32() // expected (STATUS_INVALID_PARAMETER)
+    assert nb_fast_fsrtl_normalize_ntstatus(st_av, st_gen) == st_gen
+    assert nb_fast_fsrtl_normalize_ntstatus(st_exp, st_gen) == st_exp
+
+    // NT-BATCH80-0015 sub_140595a64 bounded bitmap clear w/ counter & quirk
+    let w1: [u64; 2] = [0xFFFF_FFFF_FFFF_FFFFu64, 0x0Fu64]
+    let r1 = b80_clear_bits_bounded_slice(128u64, mut w1, true, 60u64, 8u64, 0u8)
+    assert r1.0 == STATUS_SUCCESS_B80 && r1.1 == 8u64
+    assert w1[0] == 0x0FFF_FFFF_FFFF_FFFFu64 && w1[1] == 0x00u64
+
+    // Quirk: only bit 70 > end=67 set -> still cleared and counted once
+    let w2: [u64; 2] = [0u64, 0x40u64]
+    let r2 = b80_clear_bits_bounded_slice(128u64, mut w2, true, 60u64, 8u64, 0u8)
+    assert r2.0 == STATUS_SUCCESS_B80 && r2.1 == 1u64
+    assert w2[0] == 0u64 && w2[1] == 0u64
+
+    let w3: [u64; 1] = [0xFFu64]
+    let r3 = b80_clear_bits_bounded_slice(64u64, mut w3, true, 60u64, 8u64, 0u8)
+    assert r3.0 == STATUS_INVALID_ADDRESS_B80 && r3.1 == 0u64 && w3[0] == 0xFFu64
+
+    let w4: [u64; 1] = [0xF000_0000_0000_000Fu64]
+    let r4 = b80_clear_bits_bounded_slice(64u64, mut w4, true, 60u64, 8u64, 1u8)
+    assert r4.0 == STATUS_SUCCESS_B80 && r4.1 == 4u64 && w4[0] == 0x0Fu64
+
+    let w5: [u64; 1] = [0xFFu64]
+    let r5 = b80_clear_bits_bounded_slice(64u64, mut w5, true, 64u64, 4u64, 1u8)
+    assert r5.0 == STATUS_SUCCESS_B80 && r5.1 == 0u64 && w5[0] == 0xFFu64
+
+    let w6: [u64; 1] = [0xFFu64]
+    let r6 = b80_clear_bits_bounded_slice(64u64, mut w6, false, 0u64, 4u64, 0u8)
+    assert r6.0 == STATUS_SUCCESS_B80 && w6[0] == 0xF0u64
+
+    // NT-BATCH80-0016 sub_14053fd24 WHEA MCA decoder (6 vectors incl. mask quirk)
+    let m1 = b80_whea_decode_mca_pure(0x0001u64, 0x00u8, 0u64, 0u64, 0x0Fu8)
+    assert m1.0 == 0x14u64 && m1.1 == 8u8 && !m1.2 && m1.4 == 0x00u8 && !m1.5 && !m1.7
+
+    let m2 = b80_whea_decode_mca_pure(0x000Du64, 0x00u8, 0u64, 0u64, 0x0Fu8)
+    assert m2.0 == 0x34u64 && m2.1 == 1u8 && !m2.2 && m2.4 == 0x00u8 && m2.5 && m2.6 == 1u8
+
+    let m3 = b80_whea_decode_mca_pure(0x0012u64, 0x00u8, 0u64, 0u64, 0x0Fu8)
+    assert m3.0 == 0x34u64 && m3.1 == 2u8 && !m3.2 && m3.4 == 0x00u8 && m3.5 && m3.6 == 2u8
+
+    let m4 = b80_whea_decode_mca_pure(0x0131u64, 0x02u8, 0x1234_5678u64, 0u64, 0x0Fu8)
+    assert m4.0 == 0x103Cu64 && m4.1 == 1u8 && m4.2 && m4.3 == 1u8
+    assert m4.4 == 0x00u8 && m4.5 && m4.6 == 1u8 && m4.7 && m4.8 == 0x1234_5678u64
+
+    let m5 = b80_whea_decode_mca_pure(0x0842u64, 0x00u8, 0u64, 0u64, 0x0Fu8)
+    assert m5.0 == 0x3Cu64 && m5.1 == 4u8 && m5.2 && m5.3 == 2u8
+    assert m5.4 == 0x00u8 && m5.5 && m5.6 == 2u8 && !m5.7
+
+    let m6 = b80_whea_decode_mca_pure(0x6200_0000_0000_0001u64, 0x00u8, 0u64, 0u64, 0x0Fu8)
+    assert m6.0 == 0x14u64 && m6.1 == 8u8 && m6.4 == 0x04u8
+
+    // NT-BATCH80-0017 sub_140577848 8/16/32-bit subtract ALU flags (incl. ADD-style OF quirk)
+    assert b80_alu_sub_flags_pure(0x000u32, 0x01u32, 0x01u32, 0u32) == 0x0000_0044u32
+    assert b80_alu_sub_flags_pure(0x000u32, 0x05u32, 0x03u32, 0u32) == 0x0000_0881u32
+    assert b80_alu_sub_flags_pure(0x000u32, 0x80u32, 0x7Fu32, 0u32) == 0x0000_0085u32
+    assert b80_alu_sub_flags_pure(0x000u32, 0x100u32, 0x100u32, 1u32) == 0x0000_0044u32
+    assert b80_alu_sub_flags_pure(0xFFFu32, 0x01u32, 0x00u32, 3u32) == 0x0000_0FAFu32
+    assert b80_alu_sub_flags_pure(0x100u32, 0x05u32, 0x03u32, 2u32) == 0x0000_0104u32
+
+    // NT-BATCH80-0018 sub_140798eb4 compact packet header encoder (5 vectors)
+    let p1 = b80_encode_packet_hdr_pure(0x006Cu16, 0u32)
+    assert p1.0 == STATUS_SUCCESS_B80 && p1.1 == PACKET_HEADER_MAGIC_B80 && p1.2 == 0x0000u16
+    let p2 = b80_encode_packet_hdr_pure(0x4098u16, 0u32)
+    assert p2.0 == STATUS_SUCCESS_B80 && p2.1 == PACKET_HEADER_MAGIC_B80 && p2.2 == 0x400Fu16
+    let p3 = b80_encode_packet_hdr_pure(0x0070u16, 2u32)
+    assert p3.0 == STATUS_NOT_IMPLEMENTED_B80 && p3.1 == PACKET_HEADER_MAGIC_B80 && p3.2 == 0x0003u16
+    let p4 = b80_encode_packet_hdr_pure(0x006Bu16, 0u32)
+    assert p4.0 == STATUS_INVALID_PARAMETER_B80 && p4.1 == PACKET_HEADER_MAGIC_B80 && p4.2 == 0x0000u16
+    let p5 = b80_encode_packet_hdr_pure(0x004Cu16, 0u32)
+    assert p5.0 == STATUS_INVALID_PARAMETER_B80 && p5.1 == PACKET_HEADER_MAGIC_B80 && p5.2 == 0x0000u16
+
+    // NT-BATCH80-0019 sub_14053aa94 constant-time 128-byte table selector
+    let tbl: [u64; 64] = [0u64; 64] // 4 entries * 16 u64s (128 bytes each)
+    let ti: u64 = 0u64
+    while ti < 64u64 {
+        tbl[ti] = ((ti >> 4u64) + 1u64) * 0x0100_0000_0000_0000u64 + ti
+        ti = ti + 1u64
+    }
+    let ct_out: [u64; 16] = [0xDEADu64; 16]
+    b80_ct_select128_slice(tbl, 4u32, 0u32, mut ct_out)
+    assert ct_out[0] == 0x0100_0000_0000_0000u64 && ct_out[15] == 0x0100_0000_0000_000Fu64
+    b80_ct_select128_slice(tbl, 4u32, 2u32, mut ct_out)
+    assert ct_out[0] == 0x0300_0000_0000_0020u64 && ct_out[15] == 0x0300_0000_0000_002Fu64
+    b80_ct_select128_slice(tbl, 4u32, 7u32, mut ct_out)
+    assert ct_out[0] == 0u64 && ct_out[15] == 0u64
+
+    // NT-BATCH80-0020 sub_140703944 semicolon-delimited UTF-16 splitter (4 vectors incl. quirk)
+    let so: [u16; 8] = [0u16; 8]
+    let sl: [u16; 8] = [0u16; 8]
+    // "foo;bar;baz" (no trailing NUL)
+    let u1: [u16; 11] = [102u16, 111u16, 111u16, 59u16, 98u16, 97u16, 114u16, 59u16, 98u16, 97u16, 122u16]
+    let sp1 = b80_split_utf16_semicolon_slice(u1, 22u32, mut so, mut sl)
+    assert sp1.0 == STATUS_SUCCESS_B80 && sp1.1 == 3u16 && sp1.2 == 94u64
+    assert so[0] == 0u16 && sl[0] == 3u16
+    assert so[1] == 4u16 && sl[1] == 3u16
+    assert so[2] == 8u16 && sl[2] == 2u16
+
+    // "onlyone" (no trailing NUL)
+    let u2: [u16; 7] = [111u16, 110u16, 108u16, 121u16, 111u16, 110u16, 101u16]
+    let sp2 = b80_split_utf16_semicolon_slice(u2, 14u32, mut so, mut sl)
+    assert sp2.0 == STATUS_SUCCESS_B80 && sp2.1 == 1u16 && sp2.2 == 54u64
+    assert so[0] == 0u16 && sl[0] == 6u16
+
+    // "a;b\0c;d"
+    let u3: [u16; 7] = [97u16, 59u16, 98u16, 0u16, 99u16, 59u16, 100u16]
+    let sp3 = b80_split_utf16_semicolon_slice(u3, 14u32, mut so, mut sl)
+    assert sp3.0 == STATUS_SUCCESS_B80 && sp3.1 == 2u16 && sp3.2 == 64u64
+    assert so[0] == 0u16 && sl[0] == 1u16
+    assert so[1] == 2u16 && sl[1] == 1u16
+
+    // "a;" (no trailing NUL -> final len wraps to 0xFFFF)
+    let u4: [u16; 2] = [97u16, 59u16]
+    let sp4 = b80_split_utf16_semicolon_slice(u4, 4u32, mut so, mut sl)
+    assert sp4.0 == STATUS_SUCCESS_B80 && sp4.1 == 2u16 && sp4.2 == 60u64
+    assert so[0] == 0u16 && sl[0] == 1u16
+    assert so[1] == 2u16 && sl[1] == 0xFFFFu16
+}
+
+test "batch80 Xpress Huffman LZ77 tokenizers min_match=3 and min_match=4" {
+    let rep: [u32; 4] = [0u32; 4]
+    let sym_hist: [u32; 704] = [0u32; 704]
+    let ext_hist: [u32; 256] = [0u32; 256]
+    let h1: [u64; 3826] = [0u64; 3826]
+    let h2: [u64; 4846] = [0u64; 4846]
+    let dst: [u8; 256] = [0u8; 256]
+
+    // Vector 1: "A" * 60
+    let sa: [u8; 60] = [65u8; 60]
+    let ra3 = b80_xpress_lz77_slice(3u32, 16u32, mut rep, mut sym_hist, mut ext_hist, mut h1, mut h2, sa, 60u64, mut dst, 256u64)
+    assert ra3.0 == 5u32 && ra3.1 == 0u32
+    assert rep[0] == 1u32 && rep[1] == 0u32 && rep[2] == 0u32 && rep[3] == 0u32
+    assert dst[0] == 0x41u8 && dst[1] == 0x00u8 && dst[2] == 0x4Fu8 && dst[3] == 0x01u8 && dst[4] == 0x29u8
+
+    rep[0] = 0u32; rep[1] = 0u32; rep[2] = 0u32; rep[3] = 0u32
+    let ra4 = b80_xpress_lz77_slice(4u32, 16u32, mut rep, mut sym_hist, mut ext_hist, mut h1, mut h2, sa, 60u64, mut dst, 256u64)
+    assert ra4.0 == 5u32 && ra4.1 == 0u32
+    assert rep[0] == 1u32 && rep[1] == 0u32 && rep[2] == 0u32 && rep[3] == 0u32
+    assert dst[0] == 0x41u8 && dst[1] == 0x00u8 && dst[2] == 0x4Fu8 && dst[3] == 0x01u8 && dst[4] == 0x28u8
+
+    // Vector 2: "ABCD" * 20
+    let sab: [u8; 80] = [0u8; 80]
+    let i: u64 = 0u64
+    while i < 80u64 {
+        sab[i] = (65u64 + (i & 3u64)).to_u8()
+        i = i + 1u64
+    }
+    rep[0] = 0u32; rep[1] = 0u32; rep[2] = 0u32; rep[3] = 0u32
+    let rb3 = b80_xpress_lz77_slice(3u32, 16u32, mut rep, mut sym_hist, mut ext_hist, mut h1, mut h2, sab, 80u64, mut dst, 256u64)
+    assert rb3.0 == 15u32 && rb3.1 == 2u32
+    assert rep[0] == 4u32 && rep[1] == 0u32
+    assert dst[0] == 0x41u8 && dst[1] == 0x00u8 && dst[2] == 0x42u8 && dst[3] == 0x00u8
+    assert dst[4] == 0x43u8 && dst[5] == 0x00u8 && dst[6] == 0x44u8 && dst[7] == 0x00u8
+    assert dst[8] == 0x6Fu8 && dst[9] == 0x01u8 && dst[10] == 0x3Au8
+    assert dst[11] == 0u8 && dst[12] == 0u8 && dst[13] == 0u8 && dst[14] == 0u8
+
+    rep[0] = 0u32; rep[1] = 0u32; rep[2] = 0u32; rep[3] = 0u32
+    let rb4 = b80_xpress_lz77_slice(4u32, 16u32, mut rep, mut sym_hist, mut ext_hist, mut h1, mut h2, sab, 80u64, mut dst, 256u64)
+    assert rb4.0 == 15u32 && rb4.1 == 2u32
+    assert rep[0] == 4u32 && rep[1] == 0u32
+    assert dst[8] == 0x6Fu8 && dst[9] == 0x01u8 && dst[10] == 0x39u8
+    assert dst[11] == 0u8 && dst[12] == 0u8 && dst[13] == 0u8 && dst[14] == 0u8
+
+    // Vector 3: "Z" * 300
+    let sz: [u8; 300] = [90u8; 300]
+    rep[0] = 0u32; rep[1] = 0u32; rep[2] = 0u32; rep[3] = 0u32
+    let rz3 = b80_xpress_lz77_slice(3u32, 16u32, mut rep, mut sym_hist, mut ext_hist, mut h1, mut h2, sz, 300u64, mut dst, 256u64)
+    assert rz3.0 == 9u32 && rz3.1 == 5u32
+    assert rep[0] == 1u32
+    assert dst[0] == 0x5Au8 && dst[1] == 0x00u8 && dst[2] == 0x4Fu8 && dst[3] == 0x01u8
+    assert dst[4] == 0xEDu8 && dst[5] == 0x12u8 && dst[6] == 0u8 && dst[7] == 0u8 && dst[8] == 0u8
+
+    rep[0] = 0u32; rep[1] = 0u32; rep[2] = 0u32; rep[3] = 0u32
+    let rz4 = b80_xpress_lz77_slice(4u32, 16u32, mut rep, mut sym_hist, mut ext_hist, mut h1, mut h2, sz, 300u64, mut dst, 256u64)
+    assert rz4.0 == 9u32 && rz4.1 == 5u32
+    assert rep[0] == 1u32
+    assert dst[0] == 0x5Au8 && dst[1] == 0x00u8 && dst[2] == 0x4Fu8 && dst[3] == 0x01u8
+    assert dst[4] == 0xEDu8 && dst[5] == 0x11u8 && dst[6] == 0u8 && dst[7] == 0u8 && dst[8] == 0u8
+
+    // Vector 4 (min_match=3): "ABCD"*5 + "XYZ!" + "ABCD"*5 + "PQRS" + "ABCD"*5 + "W"*50 (118 bytes)
+    let sm: [u8; 118] = [87u8; 118]
+    let k: u64 = 0u64
+    while k < 20u64 {
+        let ch = (65u64 + (k & 3u64)).to_u8()
+        sm[k] = ch
+        sm[24u64 + k] = ch
+        sm[48u64 + k] = ch
+        k = k + 1u64
+    }
+    sm[20] = 88u8; sm[21] = 89u8; sm[22] = 90u8; sm[23] = 33u8 // "XYZ!"
+    sm[44] = 80u8; sm[45] = 81u8; sm[46] = 82u8; sm[47] = 83u8 // "PQRS"
+    let exp4: [u8; 50] = [
+        0x41u8, 0x00u8, 0x42u8, 0x00u8, 0x43u8, 0x00u8, 0x44u8, 0x00u8,
+        0x6Du8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+        0x58u8, 0x00u8, 0x59u8, 0x00u8, 0x5Au8, 0x00u8, 0x21u8, 0x00u8,
+        0x8Du8, 0x01u8, 0x04u8, 0x00u8, 0x00u8, 0x00u8,
+        0x11u8, 0x01u8,
+        0x50u8, 0x00u8, 0x51u8, 0x00u8, 0x52u8, 0x00u8, 0x53u8, 0x00u8,
+        0x8Fu8, 0x01u8, 0x02u8, 0x08u8, 0x00u8, 0x00u8, 0x00u8,
+        0x57u8, 0x00u8, 0x4Fu8, 0x01u8, 0x1Fu8,
+    ]
+    rep[0] = 0u32; rep[1] = 0u32; rep[2] = 0u32; rep[3] = 0u32
+    let rm3 = b80_xpress_lz77_slice(3u32, 16u32, mut rep, mut sym_hist, mut ext_hist, mut h1, mut h2, sm, 118u64, mut dst, 256u64)
+    assert rm3.0 == 50u32 && rm3.1 == 10u32
+    assert rep[0] == 1u32 && rep[1] == 24u32 && rep[2] == 4u32 && rep[3] == 20u32
+    let ei: u64 = 0u64
+    while ei < 50u64 {
+        assert dst[ei] == exp4[ei]
+        ei = ei + 1u64
+    }
+}

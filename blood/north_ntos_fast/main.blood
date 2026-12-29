@@ -928,5 +928,27 @@ pub fn main() {
     nb_fast_sub_140662ec0(0u64)
     let _ = nb_fast_sub_1409e5470(0u64, 0u64, 0u64)
     }
+    if true {
+    let _ = nb_fast_po_directed_drips_clear_device_flags(0u64, 0u32)
+    let _ = nb_fast_se_auditing_file_events(0u8)
+    nb_fast_ke_processor_group_affinity(0u64, 0u32)
+    nb_fast_ke_remove_processor_affinity_ex(0u64, 0u32)
+    let _ = nb_fast_ke_check_processor_group_affinity(0u64, 0u32)
+    nb_fast_cc_set_dirty_page_threshold(0u64, 0u32)
+    let _ = nb_fast_io_get_oplock_key_context(0u64)
+    let _ = nb_fast_fsrtl_normalize_ntstatus(0i32, 0i32)
+    let _ = nb_fast_ke_count_set_bits_affinity_ex(0u64)
+    nb_fast_ke_initialize_device_queue(0u64)
+    let _ = nb_fast_sub_140796fec(0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_140797744(0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_1405c53f8(0u64, 0u64, 0u8, 0u64)
+    nb_fast_sub_14072a7bc(0u64, 0u32, 0u64, 0u8)
+    let _ = nb_fast_sub_140595a64(0u64, 0u64, 0u64, 0u64, 0u8)
+    let _ = nb_fast_sub_14053fd24(0u64, 0u64)
+    nb_fast_sub_140577848(0u64)
+    let _ = nb_fast_sub_140798eb4(0u64, 0u64)
+    nb_fast_sub_14053aa94(0u64, 0u32, 0u64)
+    let _ = nb_fast_sub_140703944(0u64, 0u64)
+    }
     }
 }
