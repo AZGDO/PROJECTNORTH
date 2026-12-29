@@ -6779,9 +6779,138 @@ def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple
     return out
 
 
+_NB_FAST_DEF_SIG_RE = re.compile(
+    r"^define\s+[^\n]*?\b(?:ccc|win64cc|fastcc)\s+((?:(?:zeroext|signext|noundef|nonnull|align\s+\d+)\s+)*[A-Za-z0-9_{}\[\]<> *]+?)\s+@\"?(nb_fast_[A-Za-z0-9_.$]+)\"?\(([^)]*)\)",
+    re.MULTILINE,
+)
+
+
+def _rewrite_nb_fast_calls_to_sysv_ir(text: str, sysv_syms: set[str]) -> tuple[str, int]:
+    """Rewrite `win64cc @nb_fast_<X>` calls/invokes/declares to `x86_64_sysvcc @nb_sysv_<X>`."""
+    if not sysv_syms or "@nb_fast_" not in text:
+        return text, 0
+    cnt = 0
+
+    def _repl(m: re.Match[str]) -> str:
+        nonlocal cnt
+        pfx, mid, sym = m.group(1), m.group(2), m.group(3)
+        if sym not in sysv_syms:
+            return m.group(0)
+        cnt += 1
+        return f"{pfx} x86_64_sysvcc {mid}@nb_sysv_{sym[len('nb_fast_'):]}"
+
+    out = re.sub(
+        r"\b(declare|tail\s+call|musttail\s+call|notail\s+call|call|invoke)\s+win64cc\s+([^\n@]*?)@(nb_fast_[A-Za-z0-9_.$]+)(?=\()",
+        _repl,
+        text,
+    )
+    return out, cnt
+
+
+def _build_nb_fast_sysv_obj(
+    fast_dir: pathlib.Path,
+    out_obj: pathlib.Path,
+    llvm_link_exe: str,
+    opt_exe: str,
+    llc_exe: str,
+) -> tuple[set[str], set[str]]:
+    """Build `nb_sysv.obj` from `fast_dir/pp_*.ll` with `x86_64_sysvcc` `@nb_sysv_<X>` bodies
+    and thin `win64cc` `@nb_fast_<X>` tail-call shims so internal `flex_n*` callers drop 32 B
+    MS-x64 outgoing shadow space and register shuffling without duplicating `nb_fast` bodies.
+    Returns `(sysv_syms_set_of_nb_fast_names, replaced_obj_names)`.
+    """
+    lls = sorted(fast_dir.glob("pp_*.ll"))
+    if not lls:
+        return set(), set()
+    replaced_objs = {f"{p.stem[3:]}.obj" for p in lls if p.stem.startswith("pp_")}
+    work = out_obj.parent
+    work.mkdir(parents=True, exist_ok=True)
+    merged_ll = work / "nb_sysv_merged.ll"
+    sysv_ll = work / "nb_sysv.ll"
+    sysv_bc = work / "nb_sysv.bc"
+    subprocess.run([llvm_link_exe, "-S", *[str(p) for p in lls], "-o", str(merged_ll)], check=True)
+    t = merged_ll.read_text(encoding="utf-8")
+    sysv_syms: set[str] = set()
+    shims: list[str] = []
+
+    def _fix_def(m: re.Match[str]) -> str:
+        line = m.group(0)
+        if "@nb_fast_" in line:
+            sm = _NB_FAST_DEF_SIG_RE.match(line)
+            if sm is not None and "..." not in sm.group(3) and "byval" not in sm.group(3) and "sret" not in sm.group(3):
+                rty_raw, nsym, params_raw = sm.group(1).strip(), sm.group(2), sm.group(3).strip()
+                # Strip return attributes like zeroext/signext/noundef to get bare type.
+                rty_bare = rty_raw.split()[-1] if rty_raw else "void"
+                if rty_bare in ("void", "i8", "i16", "i32", "i64", "ptr"):
+                    ps: list[str] = []
+                    p_calls: list[str] = []
+                    ok = True
+                    if params_raw:
+                        for pi, pitem in enumerate(params_raw.split(",")):
+                            toks = pitem.strip().split()
+                            if len(toks) < 2 or not toks[-1].startswith("%"):
+                                ok = False
+                                break
+                            p_calls.append(" ".join(toks))
+                            ps.append(pitem.strip())
+                    if ok:
+                        sysv_syms.add(nsym)
+                        ssym = "nb_sysv_" + nsym[len("nb_fast_"):]
+                        p_hdr = ", ".join(ps)
+                        p_arg = ", ".join(p_calls)
+                        if rty_bare == "void":
+                            shims.append(
+                                f"define dso_local win64cc {rty_raw} @{nsym}({p_hdr}) nounwind {{\n"
+                                f"entry:\n  tail call x86_64_sysvcc void @{ssym}({p_arg})\n  ret void\n}}"
+                            )
+                        else:
+                            shims.append(
+                                f"define dso_local win64cc {rty_raw} @{nsym}({p_hdr}) nounwind {{\n"
+                                f"entry:\n  %r = tail call x86_64_sysvcc {rty_bare} @{ssym}({p_arg})\n  ret {rty_bare} %r\n}}"
+                            )
+                        line = re.sub(r"\b(ccc|win64cc|fastcc)\b", "x86_64_sysvcc", line)
+                        line = line.replace(f"@{nsym}", f"@{ssym}")
+                        return line
+            return line
+        if re.search(r"@\"?blood\$", line):
+            line = re.sub(r"\b(internal|private|weak|linkonce_odr|dso_local|hidden)\b\s*", "", line)
+            line = line.replace("define ", "define internal ", 1)
+            line = re.sub(r"\b(fastcc|ccc)\b", "x86_64_sysvcc", line)
+            return line
+        return line
+
+    t2 = re.sub(r"^define [^\n]+\{", _fix_def, t, flags=re.MULTILINE)
+
+    def _fix_glb(m: re.Match[str]) -> str:
+        nm, rest = m.group(1), m.group(2)
+        if any(k in nm for k in ("__blood_", "g_flex_", "__nt_rva_", "llvm.")):
+            return m.group(0)
+        if re.match(r"^(external|private|internal|available_externally)\b", rest):
+            return m.group(0)
+        rest = re.sub(r"\b(weak|linkonce_odr|dso_local|hidden|external|common)\b\s*", "", rest)
+        return f"{nm} = internal {rest}"
+
+    t2 = re.sub(r"^(@\"?[A-Za-z0-9_.$]+\"?)\s*=\s*([^\n]+)", _fix_glb, t2, flags=re.MULTILINE)
+    if sysv_syms:
+        def _fix_icall(m: re.Match[str]) -> str:
+            kw, mid, sym = m.group(1), m.group(2), m.group(3)
+            if sym not in sysv_syms:
+                return m.group(0)
+            return f"{kw} x86_64_sysvcc {mid}@nb_sysv_{sym[len('nb_fast_'):]}"
+        t2 = re.sub(r"\b(call|invoke|tail\s+call)\s+(?:fastcc|ccc|win64cc)\s+([^\n@]*?)@(nb_fast_[A-Za-z0-9_.$]+)(?=\()", _fix_icall, t2)
+    t2 = re.sub(r"\b(call|invoke|tail\s+call)\s+fastcc\s+([^\n@]*?)@(\"?)blood\$", r"\1 x86_64_sysvcc \2@\3blood$", t2)
+    if shims:
+        t2 = t2.rstrip() + "\n\n" + "\n\n".join(shims) + "\n"
+    sysv_ll.write_text(t2, encoding="utf-8")
+    subprocess.run([opt_exe, "-passes=default<Oz>", str(sysv_ll), "-o", str(sysv_bc)], check=True)
+    subprocess.run([llc_exe, "-O2", "-filetype=obj", str(sysv_bc), "-o", str(out_obj)], check=True)
+    return sysv_syms, replaced_objs
+
+
 def _redirect_internal_nb_fast_ir(
     text: str,
     redirect_map: dict[str, tuple[str, str, list[str], bool]],
+    sysv_syms: set[str] | None = None,
 ) -> tuple[str, int]:
     """Replace duplicate `fear_out` definitions matching pure-Blood `nb_fast_*` routines
     with tiny `win64cc` forwarding bodies so LLVM inlines/eliminates the bloated copies.
@@ -6831,18 +6960,21 @@ def _redirect_internal_nb_fast_ir(
                 lines.append(f"  %t{i} = load {aty}, ptr %nbf_sp{i}, align 1")
                 call_args.append(f"{aty}{a_attr} %t{i}")
         args_str = ", ".join(call_args)
+        use_sysv = bool(sysv_syms and nsym in sysv_syms)
+        cc_kw = "x86_64_sysvcc" if use_sysv else "win64cc"
+        tgt_sym = ("nb_sysv_" + nsym[len("nb_fast_"):]) if use_sysv else nsym
         if rty == "void":
-            lines.append(f"  call win64cc void @{nsym}({args_str})")
+            lines.append(f"  call {cc_kw} void @{tgt_sym}({args_str})")
             lines.append("  ret i64 0")
         elif rty == "i64":
-            lines.append(f"  %r = tail call win64cc i64 @{nsym}({args_str})")
+            lines.append(f"  %r = tail call {cc_kw} i64 @{tgt_sym}({args_str})")
             lines.append("  ret i64 %r")
         else:
             ext_op = "sext" if sext_r else "zext"
-            lines.append(f"  %r = call win64cc {rty} @{nsym}({args_str})")
+            lines.append(f"  %r = call {cc_kw} {rty} @{tgt_sym}({args_str})")
             lines.append(f"  %rx = {ext_op} {rty} %r to i64")
             lines.append("  ret i64 %rx")
-        used_decls[nsym] = (rty, atys)
+        used_decls[tgt_sym] = (cc_kw, rty, atys)
         n_rw += 1
         out_hdr = hdr
         if out_hdr.startswith("define weak hidden "):
@@ -6859,9 +6991,9 @@ def _redirect_internal_nb_fast_ir(
     if not used_decls:
         return text, 0
     decls = [
-        f"declare win64cc {rty} @{nsym}({', '.join(a + (' zeroext' if a in ('i8', 'i16') else '') for a in atys)})"
-        for nsym, (rty, atys) in sorted(used_decls.items())
-        if f"@{nsym}(" not in text
+        f"declare {cc_kw} {rty} @{dsym}({', '.join(a + (' zeroext' if a in ('i8', 'i16') else '') for a in atys)})"
+        for dsym, (cc_kw, rty, atys) in sorted(used_decls.items())
+        if f"@{dsym}(" not in text
     ]
     if decls:
         out = out.rstrip() + "\n" + "\n".join(decls) + "\n"
@@ -11995,6 +12127,7 @@ def build_payload_dll(
     fast_dir: pathlib.Path | None = None,
     skip_iroutliner: bool = True,
     reuse_sup_obj: bool = False,
+    nb_sysv_syms: set[str] | None = None,
 ) -> tuple[pathlib.Path, list[pathlib.Path], list[pathlib.Path]]:
     """Compile flex --native-x64 Blood IR + flex_native_rt.{c,S} into a cached PE32+ payload.dll."""
     t0 = time.perf_counter()
@@ -12572,7 +12705,8 @@ def build_payload_dll(
                     "mergefunc,globaldce"
                 )
                 nb_fast_rmap = _load_nb_fast_redirect_map(fast_dir)
-                nb_fast_dig = hashlib.sha256(json.dumps(sorted(nb_fast_rmap.items())).encode("utf-8")).hexdigest()[:12] if nb_fast_rmap else "off"
+                nb_sysv_set = nb_sysv_syms or set()
+                nb_fast_dig = hashlib.sha256(json.dumps([sorted(nb_fast_rmap.items()), sorted(nb_sysv_set)]).encode("utf-8")).hexdigest()[:12] if (nb_fast_rmap or nb_sysv_set) else "off"
                 sh_key = hashlib.sha256()
                 sh_base = hashlib.sha256()
                 sh_base.update(
@@ -12748,7 +12882,8 @@ def build_payload_dll(
                         dm_txt, n_sv = _convert_internal_fastcc_to_sysv(dm_txt, api_syms=api_set)
                         dm_txt, n_vw_ops, n_vw_hlp, n_vw_w64 = _specialize_fear_vec_sse2_ir(dm_txt)
                         dm_txt, n_gs_ro = _mark_gs_base_readonly_ir(dm_txt)
-                        dm_txt, n_nbf = _redirect_internal_nb_fast_ir(dm_txt, nb_fast_rmap)
+                        dm_txt, n_nbf = _redirect_internal_nb_fast_ir(dm_txt, nb_fast_rmap, sysv_syms=nb_sysv_set)
+                        dm_txt, n_nbf_sv = _rewrite_nb_fast_calls_to_sysv_ir(dm_txt, nb_sysv_set)
                         dm_txt, n_bc_nr = _mark_bugcheck_noreturn_ir(dm_txt)
                         dm_txt = _ensure_eh_asynch_flag_ir(dm_txt)
                         full_dm_ll.write_text(dm_txt, encoding="utf-8")
@@ -12759,7 +12894,7 @@ def build_payload_dll(
                             f"sargs_hoist={n_hs_fn:,} fns / {n_hs_ops:,} ops / -{n_hs_b:,} B "
                             f"lkf_promoted={n_lp_fn:,} fns / {n_lp_ops:,} ops "
                             f"vec_sse2={n_vw_ops:,} ops / {n_vw_hlp} hlp / {n_vw_w64} win64 "
-                            f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st gs_ro={n_gs_ro} bc_nr={n_bc_nr} nbf_rw={n_nbf} sysv_rw={n_sv:,}"
+                            f"priv_nv={n_nv_fn:,} fns / {n_nv_ld:,} ld / {n_nv_st:,} st gs_ro={n_gs_ro} bc_nr={n_bc_nr} nbf_rw={n_nbf} nbf_sv={n_nbf_sv} sysv_rw={n_sv:,}"
                         )
                     _t_opt = time.perf_counter()
                     bbe.run([
@@ -12813,7 +12948,8 @@ def build_payload_dll(
                         if regcall_internal:
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
                         ol_ir_txt, n_zc_h, n_zc_s, n_zc_st = _coalesce_zero_stores_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s:
+                        ol_ir_txt, n_nbf_sv2 = _rewrite_nb_fast_calls_to_sysv_ir(ol_ir_txt, nb_sysv_set)
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s or n_nbf_sv2:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
                             if n_cs_rm:
@@ -16282,6 +16418,19 @@ def main() -> int:
                 if e.name == "KiInitializeBootStructures" and (e.native_sym or e.export_sym):
                     export_syms.append(e.native_sym or e.export_sym)
         args.build_dir.mkdir(parents=True, exist_ok=True)
+        nb_sysv_syms: set[str] = set()
+        if args.fast_dir is not None:
+            fd_sv = args.fast_dir.resolve()
+            if list(fd_sv.glob("pp_*.ll")):
+                _llvm_link_sv = shutil.which("llvm-link") or "/opt/homebrew/opt/llvm/bin/llvm-link"
+                _opt_sv = shutil.which("opt") or "/opt/homebrew/opt/llvm/bin/opt"
+                _llc_sv = shutil.which("llc") or "/opt/homebrew/opt/llvm/bin/llc"
+                if pathlib.Path(_llvm_link_sv).is_file() and pathlib.Path(_opt_sv).is_file() and pathlib.Path(_llc_sv).is_file():
+                    _sv_obj = args.build_dir.resolve() / "nb_sysv" / "nb_sysv.obj"
+                    nb_sysv_syms, _sv_rep = _build_nb_fast_sysv_obj(fd_sv, _sv_obj, _llvm_link_sv, _opt_sv, _llc_sv)
+                    if nb_sysv_syms:
+                        fast_objs = [p for p in fast_objs if p.name not in _sv_rep] + [_sv_obj]
+                        print(f"[flex-pe-link] nb_fast_sysv: {len(nb_sysv_syms)} syms (replaced {len(_sv_rep)} objs, {_sv_obj.stat().st_size:,} B)")
         seh_cspec_rva = _find_pe_export_rva(base_ntos, "__C_specific_handler") if args.enable_seh_helpers else 0
         if args.enable_seh_helpers and seh_cspec_rva == 0:
             raise SystemExit("ERROR: --enable-seh-helpers requested but __C_specific_handler not found in base ntoskrnl EAT")
@@ -16321,6 +16470,7 @@ def main() -> int:
             nt_size_of_image=nt_size_of_image,
             fast_dir=args.fast_dir.resolve() if args.fast_dir is not None else None,
             regcall_internal=args.regcall_internal,
+            nb_sysv_syms=nb_sysv_syms,
             skip_iroutliner=(not args.enable_iroutliner),
             reuse_sup_obj=args.reuse_sup_obj,
         )

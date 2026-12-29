@@ -4969,6 +4969,23 @@ entry_alloca:
             )
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_nb_fast_sysv_rewrite(self) -> None:
+        ir = (
+            "declare win64cc i64 @nb_fast_foo(i64)\n"
+            "declare win64cc void @nb_fast_bar()\n"
+            "define dso_local x86_64_sysvcc i64 @caller(i64 %a) {\n"
+            "entry:\n"
+            "  %r = call win64cc i64 @nb_fast_foo(i64 %a)\n"
+            "  call win64cc void @nb_fast_bar()\n"
+            "  ret i64 %r\n"
+            "}\n"
+        )
+        out, n = fpl._rewrite_nb_fast_calls_to_sysv_ir(ir, {"nb_fast_foo"})
+        self.assertEqual(n, 2)
+        self.assertIn("declare x86_64_sysvcc i64 @nb_sysv_foo(i64)", out)
+        self.assertIn("call x86_64_sysvcc i64 @nb_sysv_foo(i64 %a)", out)
+        self.assertIn("call win64cc void @nb_fast_bar()", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
