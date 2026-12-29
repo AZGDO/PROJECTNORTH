@@ -724,3 +724,48 @@ test "batch53 dif_needs_lock_b53" {
     assert dif_needs_lock_b53(0u8, 0x800u32)
     assert dif_needs_lock_b53(1u8, 0x800u32)
 }
+
+test "batch54 sha256 fips180-4 vectors and va_upgrade_align_b54" {
+    let iv: [u32; 8] = [
+        0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
+        0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
+    ]
+    // FIPS 180-4 vector: SHA-256("abc")
+    let w_abc: [u32; 16] = [
+        0x61626380u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0x00000018u32,
+    ]
+    let d_abc = sha256_compress_block_b54(iv, w_abc)
+    assert d_abc[0] == 0xba7816bfu32
+    assert d_abc[1] == 0x8f01cfeau32
+    assert d_abc[2] == 0x414140deu32
+    assert d_abc[3] == 0x5dae2223u32
+    assert d_abc[4] == 0xb00361a3u32
+    assert d_abc[5] == 0x96177a9cu32
+    assert d_abc[6] == 0xb410ff61u32
+    assert d_abc[7] == 0xf20015adu32
+
+    // FIPS 180-4 empty message SHA-256("")
+    let w_empty: [u32; 16] = [
+        0x80000000u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32,
+        0u32, 0u32, 0u32, 0u32,
+    ]
+    let d_empty = sha256_compress_block_b54(iv, w_empty)
+    assert d_empty[0] == 0xe3b0c442u32
+    assert d_empty[1] == 0x98fc1c14u32
+    assert d_empty[7] == 0x7852b855u32
+
+    // va_upgrade_align_b54
+    let (a0, u0) = va_upgrade_align_b54(0x2000_0000u32, 0x4000_0000u64, 0x20_0000u64, 0u32)
+    assert a0 == 0x4000_0000u64 && u0
+    let (a1, u1) = va_upgrade_align_b54(0x0040_0000u32, 0x8000_0000u64, 0x1_0000u64, 0x4u32)
+    assert a1 == 0x4000_0000u64 && u1
+    let (a2, u2) = va_upgrade_align_b54(0x0040_0000u32, 0x40_0000u64, 0x1_0000u64, 0x4u32)
+    assert a2 == 0x20_0000u64 && u2
+    let (a3, u3) = va_upgrade_align_b54(0x2040_0000u32, 0x4000_0000u64, 0x20_0000u64, 0x4u32)
+    assert a3 == 0x20_0000u64 && !u3
+}
