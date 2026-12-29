@@ -906,5 +906,27 @@ pub fn main() {
     let _ = nb_fast_sub_140503dbc(0u16)
     let _ = nb_fast_sub_140a5a1cc(0u64, 0u64)
     }
+    if true {
+    let _ = nb_fast_io_get_affinity_interrupt(0u64, 0u64)
+    let _ = nb_fast_rtl_real_predecessor(0u64)
+    let _ = nb_fast_ke_set_target_processor_dpc_ex(0u64, 0u64)
+    let _ = nb_fast_io_csq_initialize(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_io_csq_initialize_ex(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_ver_set_condition_mask(0u64, 0u32, 0u8)
+    let _ = nb_fast_io_size_of_irp_ex(0u64, 0i8)
+    let _ = nb_fast_alpc_get_message_attribute(0u64, 0u32)
+    nb_fast_ke_initialize_guarded_mutex(0u64)
+    let _ = nb_fast_ke_check_processor_affinity_ex(0u64, 0u32)
+    let _ = nb_fast_sub_14026be00(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_1407c1684(0u64, 0u64, 0u32)
+    nb_fast_sub_1406008f8(0u64, 0u64, 0i32)
+    let _ = nb_fast_sub_140600dbc(0u32, 0u64, 0u64)
+    let _ = nb_fast_sub_140a9af84(0u64, 0u64)
+    let _ = nb_fast_sub_140988794(0u64, 0u64, 0u64)
+    nb_fast_sub_14053b1c0(0u64, 0u64, 0u64)
+    nb_fast_sub_1408379e4(0u64, 0u64, 0u64)
+    nb_fast_sub_140662ec0(0u64)
+    let _ = nb_fast_sub_1409e5470(0u64, 0u64, 0u64)
+    }
     }
 }

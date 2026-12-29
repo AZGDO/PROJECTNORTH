@@ -7610,3 +7610,281 @@ test "batch78 ApiSet contract name parser all 8 vectors" {
     assert b78_parse_apiset_slice(a8, 4u16, 1u8, mut out) == 0u8
     assert out[0] == 0u16 && out[1] == 0u16
 }
+
+test "batch79 VerSetConditionMask, IoSizeOfIrpEx, AlpcGetMessageAttribute, masked filter" {
+    // NT-BATCH79-0006 VerSetConditionMask
+    assert nb_fast_ver_set_condition_mask(0x0000_0000_0000_0000u64, 0x0000_0000u32, 5u8) == 0x0000_0000_0000_0000u64
+    assert nb_fast_ver_set_condition_mask(0x0000_0000_0000_0000u64, 0x0000_0001u32, 3u8) == 0x8000_0000_0000_0003u64
+    assert nb_fast_ver_set_condition_mask(0x0000_0000_0000_0000u64, 0x0000_0002u32, 3u8) == 0x8000_0000_0000_0018u64
+    assert nb_fast_ver_set_condition_mask(0x8000_0000_0000_0003u64, 0x0000_0002u32, 2u8) == 0x8000_0000_0000_0013u64
+    assert nb_fast_ver_set_condition_mask(0x0000_0000_0000_0000u64, 0x0000_0080u32, 6u8) == 0x8000_0000_00C0_0000u64
+    assert nb_fast_ver_set_condition_mask(0x0000_0000_0000_0000u64, 0x0020_0000u32, 4u8) == 0x8000_0000_0000_0000u64
+    assert nb_fast_ver_set_condition_mask(0x0000_0000_0000_0000u64, 0x8000_0000u32, 7u8) == 0x8000_0000_E000_0000u64
+
+    // NT-BATCH79-0007 IoSizeOfIrpEx
+    assert b79_io_size_of_irp_ex_pure(false, 0i8) == 0x00D0u16
+    assert b79_io_size_of_irp_ex_pure(false, 1i8) == 0x0118u16
+    assert b79_io_size_of_irp_ex_pure(false, 4i8) == 0x01F0u16
+    assert b79_io_size_of_irp_ex_pure(true, 1i8) == 0x01A8u16
+    assert b79_io_size_of_irp_ex_pure(true, 4i8) == 0x0280u16
+    assert b79_io_size_of_irp_ex_pure(true, 126i8) == 0xDCD0u16
+    assert b79_io_size_of_irp_ex_pure(true, 127i8) == 0xDD18u16
+    assert b79_io_size_of_irp_ex_pure(false, -1i8) == 0x0088u16
+
+    // NT-BATCH79-0008 AlpcGetMessageAttribute pre-mask logic
+    let a1 = b79_alpc_attr_preceding_mask_pure(0x0Fu32, 0x01u32)
+    assert a1.0 && a1.1 == 0x0Eu32
+    let a2 = b79_alpc_attr_preceding_mask_pure(0x0Fu32, 0x04u32)
+    assert a2.0 && a2.1 == 0x08u32
+    let a3 = b79_alpc_attr_preceding_mask_pure(0x0Fu32, 0x08u32)
+    assert a3.0 && a3.1 == 0x00u32
+    assert !b79_alpc_attr_preceding_mask_pure(0x0Fu32, 0x05u32).0
+    assert !b79_alpc_attr_preceding_mask_pure(0x0Fu32, 0x10u32).0
+    assert !b79_alpc_attr_preceding_mask_pure(0x0Fu32, 0x00u32).0
+
+    // NT-BATCH79-0011 sub_14026be00 masked equality filter
+    let vals: [u64; 64] = [0u64; 64]
+    let f0 = b79_masked_eq_filter_slice(0xAAu64, 0u64, vals)
+    assert f0.0 == 0u8 && f0.1 == 0u64
+    vals[0] = 0xAAu64
+    vals[5] = 0xBBu64
+    vals[63] = 0xAAu64
+    let bm = (1u64 << 0u64) | (1u64 << 5u64) | (1u64 << 63u64)
+    let f1 = b79_masked_eq_filter_slice(0xAAu64, bm, vals)
+    assert f1.0 == 1u8 && f1.1 == ((1u64 << 0u64) | (1u64 << 63u64))
+    let f2 = b79_masked_eq_filter_slice(0xCCu64, bm, vals)
+    assert f2.0 == 0u8 && f2.1 == 0u64
+}
+
+test "batch79 Adler-32 checksum all 10 vectors including quirk" {
+    let empty: [u8; 1] = [0u8]
+    assert b79_adler32_slice(0x0000_0001u32, empty, 0u64) == 0x0000_0001u32
+    assert b79_adler32_slice(0x0000_0000u32, empty, 0u64) == 0x0000_0000u32
+    // Unreduced len==0 passthrough quirk
+    assert b79_adler32_slice(0xFFF1_FFF1u32, empty, 0u64) == 0xFFF1_FFF1u32
+
+    // "Wikipedia"
+    let wiki: [u8; 9] = [87u8, 105u8, 107u8, 105u8, 112u8, 101u8, 100u8, 105u8, 97u8]
+    assert b79_adler32_slice(0x0000_0001u32, wiki, 9u64) == 0x11E6_0398u32
+
+    // 32 bytes (0..31), 33 bytes (0..31, 0), and 33 bytes (0..32)
+    let b33: [u8; 33] = [0u8; 33]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        b33[i] = i.to_u8()
+        i = i + 1u64
+    }
+    b33[32] = 0u8
+    assert b79_adler32_slice(0x0000_0001u32, b33, 32u64) == 0x1570_01F1u32
+    assert b79_adler32_slice(0x0000_0001u32, b33, 33u64) == 0x1761_01F1u32
+    b33[32] = 32u8
+    assert b79_adler32_slice(0x0000_0001u32, b33, 33u64) == 0x1781_0211u32
+
+    // 0xFF * 5536, 5552, 6000
+    let ff6k: [u8; 6000] = [0xFFu8; 6000]
+    assert b79_adler32_slice(0x0000_0001u32, ff6k, 5536u64) == 0xAFD0_8B9Cu32
+    assert b79_adler32_slice(0x0000_0001u32, ff6k, 5552u64) == 0xF18F_9B8Cu32
+    assert b79_adler32_slice(0x0000_0001u32, ff6k, 6000u64) == 0xA497_59EAu32
+
+    // Seed 0x12345678, 1000 bytes (i*37+13)&0xff
+    let pat: [u8; 1000] = [0u8; 1000]
+    let j: u64 = 0u64
+    while j < 1000u64 {
+        pat[j] = ((j * 37u64 + 13u64) & 0xFFu64).to_u8()
+        j = j + 1u64
+    }
+    assert b79_adler32_slice(0x1234_5678u32, pat, 1000u64) == 0xB94E_48BAu32
+}
+
+test "batch79 DEFLATE send_tree all 6 vectors" {
+    let bl_code: [u16; 19] = [0u16; 19]
+    let bl_len: [u16; 19] = [5u16; 19]
+    let bi: u64 = 0u64
+    while bi < 19u64 {
+        bl_code[bi] = bi.to_u16()
+        bi = bi + 1u64
+    }
+    let pbuf: [u8; 32] = [0u8; 32]
+
+    // single_zero: [0, 0xffff]
+    let t1: [u16; 2] = [0u16, 0xFFFFu16]
+    let r1 = b79_send_tree_slice(bl_code, bl_len, t1, 0i32, mut pbuf, 0u32, 0u16, 0u32)
+    assert r1.0 == 0u32 && r1.1 == 0x0000u16 && r1.2 == 5u32
+
+    // three_zeros: [0, 0, 0, 0xffff]
+    let t2: [u16; 4] = [0u16, 0u16, 0u16, 0xFFFFu16]
+    let r2 = b79_send_tree_slice(bl_code, bl_len, t2, 2i32, mut pbuf, 0u32, 0u16, 0u32)
+    assert r2.0 == 0u32 && r2.1 == 0x0011u16 && r2.2 == 8u32
+
+    // eleven_zeros: [0]*11 + [0xffff]
+    let t3: [u16; 12] = [0u16; 12]
+    t3[11] = 0xFFFFu16
+    let r3 = b79_send_tree_slice(bl_code, bl_len, t3, 10i32, mut pbuf, 0u32, 0u16, 0u32)
+    assert r3.0 == 0u32 && r3.1 == 0x0012u16 && r3.2 == 12u32
+
+    // repeat_nz_5: [3]*5 + [0xffff]
+    let t4: [u16; 6] = [3u16, 3u16, 3u16, 3u16, 3u16, 0xFFFFu16]
+    let r4 = b79_send_tree_slice(bl_code, bl_len, t4, 4i32, mut pbuf, 0u32, 0u16, 0u32)
+    assert r4.0 == 0u32 && r4.1 == 0x0603u16 && r4.2 == 12u32
+
+    // repeat_nz_8: [3]*8 + [0xffff] -> bytes [0x03, 0x3e], bi_buf=0, bi_valid=1
+    let t5: [u16; 9] = [3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 3u16, 0xFFFFu16]
+    let r5 = b79_send_tree_slice(bl_code, bl_len, t5, 7i32, mut pbuf, 0u32, 0u16, 0u32)
+    assert r5.0 == 2u32 && pbuf[0] == 0x03u8 && pbuf[1] == 0x3Eu8
+    assert r5.1 == 0x0000u16 && r5.2 == 1u32
+
+    // mixed: [0]*4 + [5]*7 + [0]*12 + [0xffff] -> bytes [0x31, 0x05], bi_buf=0x032e, bi_valid=16
+    let t6: [u16; 24] = [0u16; 24]
+    let k: u64 = 4u64
+    while k < 11u64 {
+        t6[k] = 5u16
+        k = k + 1u64
+    }
+    t6[23] = 0xFFFFu16
+    let r6 = b79_send_tree_slice(bl_code, bl_len, t6, 22i32, mut pbuf, 0u32, 0u16, 0u32)
+    assert r6.0 == 2u32 && pbuf[0] == 0x31u8 && pbuf[1] == 0x05u8
+    assert r6.1 == 0x032Eu16 && r6.2 == 16u32
+}
+
+test "batch79 poly hash, Montgomery P-192 & P-384, sorted key-merge, event schema" {
+    // NT-BATCH79-0016 sub_140988794 hash table vectors
+    let k0: [u8; 32] = [0u8; 32]
+    let h0 = b79_poly_hash_key32_slice(k0)
+    assert h0 == 0x4F6D_51A3_0CD2_0FAFu64
+    let b0 = b79_poly_bucket_pure(h0, (16u32 << 5u32) | 0u32)
+    assert b0.0 == 0x4F6D_51A3_0CD2_0FAFu64 && b0.2 == 11u32
+
+    let k1: [u8; 32] = [0u8; 32]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        k1[i] = i.to_u8()
+        i = i + 1u64
+    }
+    let h1 = b79_poly_hash_key32_slice(k1)
+    assert h1 == 0x6764_301C_1BAD_629Fu64
+    let b1 = b79_poly_bucket_pure(h1, (64u32 << 5u32) | 4u32)
+    assert b1.0 == 0x6764_301C_1BAD_6290u64 && b1.2 == 0u32
+
+    let k2: [u8; 32] = [0xFFu8; 32]
+    let h2 = b79_poly_hash_key32_slice(k2)
+    assert h2 == 0xA7FF_0EB3_CDA4_45CFu64
+    let b2 = b79_poly_bucket_pure(h2, (32u32 << 5u32) | 8u32)
+    assert b2.0 == 0xA7FF_0EB3_CDA4_4500u64 && b2.2 == 16u32
+
+    // NT-BATCH79-0017 sub_14053b1c0 NIST P-192 (N=3, n0=1)
+    let p192: [u64; 3] = [
+        0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFEu64,
+        0xFFFF_FFFF_FFFF_FFFFu64,
+    ]
+    let t192: [u64; 6] = [0u64; 6]
+    let out192: [u64; 3] = [0u64; 3]
+    // x = 0 -> 0
+    b79_montgomery_reduce_slice(1u64, p192, mut t192, mut out192, 3u64)
+    assert out192[0] == 0u64 && out192[1] == 0u64 && out192[2] == 0u64
+    // x = 1 -> 0xffffffffffffffff0000000000000000
+    t192[0] = 1u64; t192[1] = 0u64; t192[2] = 0u64; t192[3] = 0u64; t192[4] = 0u64; t192[5] = 0u64
+    b79_montgomery_reduce_slice(1u64, p192, mut t192, mut out192, 3u64)
+    assert out192[0] == 0u64 && out192[1] == 0xFFFF_FFFF_FFFF_FFFFu64 && out192[2] == 0u64
+    // x = m -> 0
+    t192[0] = p192[0]; t192[1] = p192[1]; t192[2] = p192[2]; t192[3] = 0u64; t192[4] = 0u64; t192[5] = 0u64
+    b79_montgomery_reduce_slice(1u64, p192, mut t192, mut out192, 3u64)
+    assert out192[0] == 0u64 && out192[1] == 0u64 && out192[2] == 0u64
+    // x = m + 5 -> 0x4fffffffffffffffb0000000000000000
+    t192[0] = 4u64; t192[1] = 0xFFFF_FFFF_FFFF_FFFFu64; t192[2] = 0xFFFF_FFFF_FFFF_FFFFu64
+    t192[3] = 0u64; t192[4] = 0u64; t192[5] = 0u64
+    b79_montgomery_reduce_slice(1u64, p192, mut t192, mut out192, 3u64)
+    assert out192[0] == 0u64 && out192[1] == 0xFFFF_FFFF_FFFF_FFFBu64 && out192[2] == 4u64
+    // x = (1 << 380) + 0xdeadbeef -> 0x10000000deadbeeeffffffff215241110000000000000000
+    t192[0] = 0xDEAD_BEEFu64; t192[1] = 0u64; t192[2] = 0u64
+    t192[3] = 0u64; t192[4] = 0u64; t192[5] = 0x1000_0000_0000_0000u64
+    b79_montgomery_reduce_slice(1u64, p192, mut t192, mut out192, 3u64)
+    assert out192[0] == 0u64 && out192[1] == 0xFFFF_FFFF_2152_4111u64 && out192[2] == 0x1000_0000_DEAD_BEEEu64
+
+    // NT-BATCH79-0017 sub_14053b1c0 NIST P-384 (N=6, n0=0x0000000100000001)
+    let p384: [u64; 6] = [
+        0x0000_0000_FFFF_FFFFu64,
+        0xFFFF_FFFF_0000_0000u64,
+        0xFFFF_FFFF_FFFF_FFFEu64,
+        0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64,
+    ]
+    let n0_384: u64 = 0x0000_0001_0000_0001u64
+    let t384: [u64; 12] = [0u64; 12]
+    let out384: [u64; 6] = [0u64; 6]
+    // x = 1
+    t384[0] = 1u64
+    b79_montgomery_reduce_slice(n0_384, p384, mut t384, mut out384, 6u64)
+    assert out384[0] == 0xFFFF_FFE1_0000_0006u64
+    assert out384[1] == 0xFFFF_FFEB_FFFF_FFD8u64
+    assert out384[2] == 0xFFFF_FFFB_FFFF_FFFDu64
+    assert out384[3] == 0xFFFF_FFFC_FFFF_FFFAu64
+    assert out384[4] == 0x0000_000C_0000_0002u64
+    assert out384[5] == 0x0000_0014_0000_0014u64
+    // x = (m << 1) - 1
+    let zi: u64 = 0u64
+    while zi < 12u64 { t384[zi] = 0u64; zi = zi + 1u64 }
+    t384[0] = 0x0000_0001_FFFF_FFFDu64
+    t384[1] = 0xFFFF_FFFE_0000_0000u64
+    t384[2] = 0xFFFF_FFFF_FFFF_FFFDu64
+    t384[3] = 0xFFFF_FFFF_FFFF_FFFFu64
+    t384[4] = 0xFFFF_FFFF_FFFF_FFFFu64
+    t384[5] = 0xFFFF_FFFF_FFFF_FFFFu64
+    t384[6] = 1u64
+    b79_montgomery_reduce_slice(n0_384, p384, mut t384, mut out384, 6u64)
+    assert out384[0] == 0x0000_001F_FFFF_FFF9u64
+    assert out384[1] == 0x0000_0013_0000_0027u64
+    assert out384[2] == 0x0000_0004_0000_0001u64
+    assert out384[3] == 0x0000_0003_0000_0005u64
+    assert out384[4] == 0xFFFF_FFF3_FFFF_FFFDu64
+    assert out384[5] == 0xFFFF_FFEB_FFFF_FFEBu64
+
+    // NT-BATCH79-0018 sub_1408379e4 sorted key-merge & bitfield sync
+    let ekeys: [u32; 4] = [10u32, 20u32, 30u32, 40u32]
+    let emeta: [u32; 4] = [0xAA00_0000u32, 0xBB00_0000u32, 0xCC00_0000u32, 0xDD00_0000u32]
+    let st: [u32; 4] = [0x17Eu32, 0x101u32, 0x1FFu32, 0x100u32]
+    let ikeys: [u32; 4] = [5u32, 20u32, 25u32, 30u32]
+    let iflags: [u32; 4] = [0x7Fu32, 0x55u32, 0x00u32, 0x4Fu32]
+    b79_sorted_key_merge_slice(ekeys, mut emeta, 4u32, ikeys, iflags, 4u32, true, mut st)
+    assert emeta[0] == 0xAA7F_FF80u32 && st[0] == 0x0000_0100u32
+    assert emeta[1] == 0xBB80_00ABu32 && st[1] == 0x0000_01ABu32
+    assert emeta[2] == 0xCC80_0179u32 && st[2] == 0x0000_019Fu32
+    assert emeta[3] == 0xDD7F_FF80u32 && st[3] == 0x0000_0100u32
+
+    let ekeys2: [u32; 2] = [10u32, 20u32]
+    let emeta2: [u32; 2] = [0xAA80_007Fu32, 0xBB00_0000u32]
+    let st2: [u32; 2] = [0x1FFu32, 0x101u32]
+    b79_sorted_key_merge_slice(ekeys2, mut emeta2, 2u32, ikeys, iflags, 0u32, false, mut st2)
+    assert emeta2[0] == 0xAA7F_FF80u32 && st2[0] == 0x0000_0181u32
+    assert emeta2[1] == 0xBB7F_FF80u32 && st2[1] == 0x0000_0101u32
+
+    // NT-BATCH79-0012 sub_1407c1684 event schema validator (minimal valid 1-value packet)
+    let guid: [u8; 16] = [1u8,2u8,3u8,4u8,5u8,6u8,7u8,8u8,9u8,10u8,11u8,12u8,13u8,14u8,15u8,16u8]
+    let pkt: [u8; 104] = [0u8; 104] // header(56) + 1 val(24) + 1 grp(12) + 1 fld(4) + 1 bkt(4) + utf8("hi\0\0" = 4)
+    pkt[0] = 0x66u8; pkt[1] = 0x1Au8 // magic 0x1a66
+    pkt[2] = 104u8; pkt[3] = 0u8     // total_size
+    pkt[4] = 1u8; pkt[5] = 0u8       // value_count = 1
+    // group_hash_mask = 1 << (5 % 63) = 0x20
+    pkt[8] = 0x20u8
+    let gi: u64 = 0u64
+    while gi < 16u64 { pkt[16u64 + gi] = guid[gi]; gi = gi + 1u64 }
+    pkt[0x20] = 80u8;  pkt[0x22] = 12u8 // groups_off=80, len=12
+    pkt[0x24] = 92u8;  pkt[0x26] = 4u8  // fields_off=92, len=4
+    pkt[0x28] = 96u8;  pkt[0x2A] = 4u8  // buckets_off=96, len=4
+    pkt[0x2C] = 100u8; pkt[0x2E] = 0u8  // utf16_off=100, len=0
+    pkt[0x30] = 100u8; pkt[0x32] = 4u8  // utf8_off=100, len=4
+    // value[0] at 0x38: field_idx=0, pool_off=0, hi=0
+    // group[0] at 80: id=5, max_field_idx=0, field_start=0, field_count=1, bucket_start=0, bucket_count=1
+    pkt[80] = 5u8; pkt[86] = 1u8; pkt[90] = 1u8
+    // field[0] at 92: type_byte=3 (UTF-8)
+    pkt[92] = 3u8
+    // bucket[0] at 96: val_count=1 -> w = 1<<2 = 4, val_start=0
+    pkt[96] = 4u8
+    // utf8 pool at 100: "abc\0"
+    pkt[100] = 97u8; pkt[101] = 98u8; pkt[102] = 99u8; pkt[103] = 0u8
+    assert b79_validate_event_schema_slice(guid, pkt, 104u32) == STATUS_SUCCESS_B79
+    // Wrong hash mask fails
+    pkt[8] = 0x21u8
+    assert b79_validate_event_schema_slice(guid, pkt, 104u32) == STATUS_INVALID_PARAMETER_B79
+}
