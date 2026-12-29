@@ -5155,3 +5155,380 @@ test "batch69 RtlCopySidAndAttributesArray, ClearBitRunEx, SidHashInit, RealSucc
     assert b69_real_successor_slice(par, lf, rt, 4u32) == 0u32
 }
 
+test "batch70 RtlCompressBuffer and RtlDecompressBufferEx format/engine gates" {
+    let inv = STATUS_INVALID_PARAMETER_B70.to_u32()
+    let unsup = STATUS_UNSUPPORTED_COMPRESSION_B70.to_u32()
+    let o: [u32; 3] = [0u32; 3]
+
+    b70_compress_gate_pure(0x0000u16, mut o)
+    assert o[0] == inv
+    b70_compress_gate_pure(0x0001u16, mut o)
+    assert o[0] == inv
+    b70_compress_gate_pure(0x0101u16, mut o)
+    assert o[0] == inv
+    b70_compress_gate_pure(0x0002u16, mut o)
+    assert o[0] == 0u32 && o[1] == 2u32 && o[2] == 0x0000u32
+    b70_compress_gate_pure(0x0102u16, mut o)
+    assert o[0] == 0u32 && o[1] == 2u32 && o[2] == 0x0100u32
+    b70_compress_gate_pure(0x0004u16, mut o)
+    assert o[0] == 0u32 && o[1] == 4u32 && o[2] == 0x0000u32
+    b70_compress_gate_pure(0x0006u16, mut o)
+    assert o[0] == 0u32 && o[1] == 6u32 && o[2] == 0x0000u32
+    b70_compress_gate_pure(0x0008u16, mut o)
+    assert o[0] == 0u32 && o[1] == 8u32 && o[2] == 0x0000u32
+    b70_compress_gate_pure(0x0009u16, mut o)
+    assert o[0] == unsup
+    b70_compress_gate_pure(0x01FFu16, mut o)
+    assert o[0] == unsup
+
+    b70_decompress_gate_pure(0x0000u16, mut o)
+    assert o[0] == inv
+    b70_decompress_gate_pure(0x0001u16, mut o)
+    assert o[0] == inv
+    b70_decompress_gate_pure(0x0101u16, mut o)
+    assert o[0] == inv
+    b70_decompress_gate_pure(0x0002u16, mut o)
+    assert o[0] == 0u32 && o[1] == 2u32 && o[2] == 0u32
+    b70_decompress_gate_pure(0x0102u16, mut o)
+    assert o[0] == 0u32 && o[1] == 2u32 && o[2] == 0u32
+    b70_decompress_gate_pure(0x0004u16, mut o)
+    assert o[0] == 0u32 && o[1] == 4u32 && o[2] == 0u32
+    b70_decompress_gate_pure(0x0006u16, mut o)
+    assert o[0] == 0u32 && o[1] == 6u32 && o[2] == 0u32
+    b70_decompress_gate_pure(0x0008u16, mut o)
+    assert o[0] == 0u32 && o[1] == 8u32 && o[2] == 0u32
+    b70_decompress_gate_pure(0x0009u16, mut o)
+    assert o[0] == unsup
+    b70_decompress_gate_pure(0x01FFu16, mut o)
+    assert o[0] == unsup
+}
+
+test "batch70 RtlInterlockedClearBitRun and RtlInterlockedSetBitRun (QUIRK-RTL-BITRUN-01)" {
+    let ok: [u32; 4] = [0u32; 4]
+    let oi: [u32; 4] = [0u32; 4]
+    let om: [u32; 4] = [0u32; 4]
+
+    // ClearBitRun vector 1: [0xFFFFFFFF, 0x12345678], start=4, count=8
+    let w1: [u32; 2] = [0xFFFF_FFFFu32, 0x1234_5678u32]
+    assert b70_clear_bit_run_slice(mut w1, 4u32, 8u32, mut ok, mut oi, mut om) == 1u64
+    assert w1[0] == 0xFFFF_F00Fu32 && w1[1] == 0x1234_5678u32
+    assert ok[0] == 2u32 && oi[0] == 0u32 && om[0] == 0xFFFF_F00Fu32
+
+    // ClearBitRun vector 2: count=0 still emits lock_and(0, 0xFFFFFFFF)
+    let w2: [u32; 1] = [0xDEAD_BEEFu32]
+    assert b70_clear_bit_run_slice(mut w2, 5u32, 0u32, mut ok, mut oi, mut om) == 1u64
+    assert w2[0] == 0xDEAD_BEEFu32 && ok[0] == 2u32 && oi[0] == 0u32 && om[0] == 0xFFFF_FFFFu32
+
+    // ClearBitRun vector 3: aligned full word uses plain_store(0, 0)
+    assert b70_clear_bit_run_slice(mut w2, 0u32, 32u32, mut ok, mut oi, mut om) == 1u64
+    assert w2[0] == 0u32 && ok[0] == 1u32 && oi[0] == 0u32 && om[0] == 0u32
+
+    // ClearBitRun vector 4: start=28, count=40 across 3 words
+    let w4: [u32; 3] = [0xFFFF_FFFFu32; 3]
+    assert b70_clear_bit_run_slice(mut w4, 28u32, 40u32, mut ok, mut oi, mut om) == 3u64
+    assert w4[0] == 0x0FFF_FFFFu32 && w4[1] == 0u32 && w4[2] == 0xFFFF_FFF0u32
+    assert ok[0] == 2u32 && oi[0] == 0u32 && om[0] == 0x0FFF_FFFFu32
+    assert ok[1] == 1u32 && oi[1] == 1u32 && om[1] == 0u32
+    assert ok[2] == 2u32 && oi[2] == 2u32 && om[2] == 0xFFFF_FFF0u32
+
+    // ClearBitRun vector 5: start=0, count=35
+    let w5: [u32; 2] = [0xFFFF_FFFFu32; 2]
+    assert b70_clear_bit_run_slice(mut w5, 0u32, 35u32, mut ok, mut oi, mut om) == 2u64
+    assert w5[0] == 0u32 && w5[1] == 0xFFFF_FFF8u32
+    assert ok[0] == 1u32 && oi[0] == 0u32 && om[0] == 0u32
+    assert ok[1] == 2u32 && oi[1] == 1u32 && om[1] == 0xFFFF_FFF8u32
+
+    // SetBitRun vector 1: [0x00000000, 0x12345678], start=4, count=8
+    let s1: [u32; 2] = [0u32, 0x1234_5678u32]
+    assert b70_set_bit_run_slice(mut s1, 4u32, 8u32, mut ok, mut oi, mut om) == 1u64
+    assert s1[0] == 0x0000_0FF0u32 && s1[1] == 0x1234_5678u32
+    assert ok[0] == 3u32 && oi[0] == 0u32 && om[0] == 0x0000_0FF0u32
+
+    // SetBitRun vector 2: count=0 still emits lock_or(0, 0x00000000)
+    let s2: [u32; 1] = [0x1234_5678u32]
+    assert b70_set_bit_run_slice(mut s2, 5u32, 0u32, mut ok, mut oi, mut om) == 1u64
+    assert s2[0] == 0x1234_5678u32 && ok[0] == 3u32 && oi[0] == 0u32 && om[0] == 0u32
+
+    // SetBitRun vector 3: aligned full word uses plain_store(0, 0xFFFFFFFF)
+    let s3: [u32; 1] = [0u32]
+    assert b70_set_bit_run_slice(mut s3, 0u32, 32u32, mut ok, mut oi, mut om) == 1u64
+    assert s3[0] == 0xFFFF_FFFFu32 && ok[0] == 1u32 && oi[0] == 0u32 && om[0] == 0xFFFF_FFFFu32
+
+    // SetBitRun vector 4: start=28, count=40 across 3 words
+    let s4: [u32; 3] = [0x0000_0001u32, 0u32, 0x8000_0000u32]
+    assert b70_set_bit_run_slice(mut s4, 28u32, 40u32, mut ok, mut oi, mut om) == 3u64
+    assert s4[0] == 0xF000_0001u32 && s4[1] == 0xFFFF_FFFFu32 && s4[2] == 0x8000_000Fu32
+    assert ok[0] == 3u32 && oi[0] == 0u32 && om[0] == 0xF000_0000u32
+    assert ok[1] == 1u32 && oi[1] == 1u32 && om[1] == 0xFFFF_FFFFu32
+    assert ok[2] == 3u32 && oi[2] == 2u32 && om[2] == 0x0000_000Fu32
+
+    // SetBitRun vector 5: start=0, count=35
+    let s5: [u32; 2] = [0u32; 2]
+    assert b70_set_bit_run_slice(mut s5, 0u32, 35u32, mut ok, mut oi, mut om) == 2u64
+    assert s5[0] == 0xFFFF_FFFFu32 && s5[1] == 0x0000_0007u32
+    assert ok[0] == 1u32 && oi[0] == 0u32 && om[0] == 0xFFFF_FFFFu32
+    assert ok[1] == 3u32 && oi[1] == 1u32 && om[1] == 0x0000_0007u32
+}
+
+test "batch70 FsRtlLookupLastBaseMcbEntryAndIndex (QUIRK-FSRTL-MCB-01)" {
+    let vo: [u64; 1] = [0u64]
+    let lo: [u64; 1] = [0u64]
+    let ix: [u32; 1] = [99u32]
+    let e_nv: [u32; 1] = [0u32]
+    let e_lbn: [u32; 1] = [0u32]
+
+    // [] with (5, 7) -> HighPart cleared to 0, Index unchanged
+    vo[0] = 0x1234_0000_0000_0005u64
+    lo[0] = 0x5678_0000_0000_0007u64
+    ix[0] = 99u32
+    assert b70_lookup_last_mcb_slice(e_nv, e_lbn, 0u32, mut vo, mut lo, mut ix) == 0u8
+    assert vo[0] == 5u64 && lo[0] == 7u64 && ix[0] == 99u32
+
+    // [] with (0xFFFFFFFF, 0xFFFFFFFF) -> HighPart sign-extended to 0xFFFFFFFF
+    vo[0] = 0x0000_0000_FFFF_FFFFu64
+    lo[0] = 0x0000_0000_FFFF_FFFFu64
+    assert b70_lookup_last_mcb_slice(e_nv, e_lbn, 0u32, mut vo, mut lo, mut ix) == 0u8
+    assert vo[0] == 0xFFFF_FFFF_FFFF_FFFFu64 && lo[0] == 0xFFFF_FFFF_FFFF_FFFFu64 && ix[0] == 99u32
+
+    // [(10, 100)]
+    let nv1: [u32; 1] = [10u32]
+    let lb1: [u32; 1] = [100u32]
+    assert b70_lookup_last_mcb_slice(nv1, lb1, 1u32, mut vo, mut lo, mut ix) == 1u8
+    assert vo[0] == 9u64 && lo[0] == 0x6Du64 && ix[0] == 0u32
+
+    // [(5, 0xFFFFFFFF)]
+    let nv2: [u32; 1] = [5u32]
+    let lb2: [u32; 1] = [0xFFFF_FFFFu32]
+    assert b70_lookup_last_mcb_slice(nv2, lb2, 1u32, mut vo, mut lo, mut ix) == 1u8
+    assert vo[0] == 4u64 && lo[0] == 0xFFFF_FFFF_FFFF_FFFFu64 && ix[0] == 0u32
+
+    // [(10, 100), (16, 500)]
+    let nv3: [u32; 2] = [10u32, 16u32]
+    let lb3: [u32; 2] = [100u32, 500u32]
+    assert b70_lookup_last_mcb_slice(nv3, lb3, 2u32, mut vo, mut lo, mut ix) == 1u8
+    assert vo[0] == 0x0Fu64 && lo[0] == 0x1F9u64 && ix[0] == 1u32
+
+    // [(10, 100), (20, 0xFFFFFFFF)]
+    let nv4: [u32; 2] = [10u32, 20u32]
+    let lb4: [u32; 2] = [100u32, 0xFFFF_FFFFu32]
+    assert b70_lookup_last_mcb_slice(nv4, lb4, 2u32, mut vo, mut lo, mut ix) == 1u8
+    assert vo[0] == 0x13u64 && lo[0] == 0xFFFF_FFFF_FFFF_FFFFu64 && ix[0] == 1u32
+
+    // [(0, 10)]
+    let nv5: [u32; 1] = [0u32]
+    let lb5: [u32; 1] = [10u32]
+    assert b70_lookup_last_mcb_slice(nv5, lb5, 1u32, mut vo, mut lo, mut ix) == 1u8
+    assert vo[0] == 0xFFFF_FFFF_FFFF_FFFFu64 && lo[0] == 9u64 && ix[0] == 0u32
+}
+
+test "batch70 NLS size queries and RtlSuffixUnicodeString" {
+    // RtlMultiByteToUnicodeSize
+    let hello: [u8; 5] = [104u8, 101u8, 108u8, 108u8, 111u8]
+    assert b70_mb_to_unicode_size_slice(hello, 5u32, false, 0x81u8) == 10u32
+    assert b70_mb_to_unicode_size_slice(hello, 0u32, true, 0x81u8) == 0u32
+    let abc: [u8; 3] = [97u8, 98u8, 99u8]
+    assert b70_mb_to_unicode_size_slice(abc, 3u32, true, 0x81u8) == 6u32
+    let db1: [u8; 3] = [0x81u8, 0x40u8, 0x41u8]
+    assert b70_mb_to_unicode_size_slice(db1, 3u32, true, 0x81u8) == 4u32
+    let db2: [u8; 2] = [0x41u8, 0x81u8] // dangling lead
+    assert b70_mb_to_unicode_size_slice(db2, 2u32, true, 0x81u8) == 4u32
+    let db3: [u8; 3] = [0x81u8, 0x81u8, 0x41u8] // lead swallows second 0x81
+    assert b70_mb_to_unicode_size_slice(db3, 3u32, true, 0x81u8) == 4u32
+
+    // RtlSuffixUnicodeString
+    let empty_u: [u16; 1] = [0u16]
+    let abc_u: [u16; 3] = [97u16, 98u16, 99u16]
+    let abcd_u: [u16; 4] = [97u16, 98u16, 99u16, 100u16]
+    let foo_txt: [u16; 7] = [102u16, 111u16, 111u16, 46u16, 116u16, 120u16, 116u16]
+    let TXT_u: [u16; 3] = [84u16, 88u16, 84u16]
+    let bar_u: [u16; 3] = [98u16, 97u16, 114u16]
+    assert b70_suffix_unicode_slice(empty_u, 0u16, abc_u, 6u16, false) == 1u8
+    assert b70_suffix_unicode_slice(abcd_u, 8u16, abc_u, 6u16, false) == 0u8
+    assert b70_suffix_unicode_slice(abc_u, 6u16, abc_u, 6u16, false) == 1u8
+    assert b70_suffix_unicode_slice(TXT_u, 6u16, foo_txt, 14u16, false) == 0u8
+    assert b70_suffix_unicode_slice(TXT_u, 6u16, foo_txt, 14u16, true) == 1u8
+    assert b70_suffix_unicode_slice(bar_u, 6u16, foo_txt, 14u16, true) == 0u8
+
+    // RtlUnicodeStringToAnsiSize
+    let u1: [u16; 3] = [65u16, 0x3042u16, 66u16]
+    let u2: [u16; 2] = [0x3042u16, 65u16]
+    assert b70_unicode_to_ansi_size_slice(u1, 0u32, false, 0x3042u16) == 1u32
+    assert b70_unicode_to_ansi_size_slice(u1, 5u32, false, 0x3042u16) == 3u32
+    assert b70_unicode_to_ansi_size_slice(u1, 0u32, true, 0x3042u16) == 1u32
+    assert b70_unicode_to_ansi_size_slice(u1, 6u32, true, 0x3042u16) == 5u32
+    assert b70_unicode_to_ansi_size_slice(u2, 3u32, true, 0x3042u16) == 3u32
+}
+
+test "batch70 RtlTimeToElapsedTimeFields and sub_140451f70 (QUIRK-RTL-TIME-01)" {
+    let dm: [u32; 2] = [0u32; 2]
+    let f: [u16; 7] = [0u16; 7]
+
+    b70_time_to_elapsed_fields_slice(0i64, mut dm, mut f)
+    assert dm[0] == 0u32 && dm[1] == 0u32
+    assert f[0] == 0u16 && f[1] == 0u16 && f[2] == 0u16 && f[3] == 0u16 && f[4] == 0u16 && f[5] == 0u16 && f[6] == 0u16
+
+    b70_time_to_elapsed_fields_slice(9999i64, mut dm, mut f)
+    assert dm[0] == 0u32 && dm[1] == 0u32 && f[6] == 0u16
+
+    b70_time_to_elapsed_fields_slice(10000i64, mut dm, mut f)
+    assert dm[0] == 0u32 && dm[1] == 1u32 && f[6] == 1u16
+
+    b70_time_to_elapsed_fields_slice(12_345_678_900_000i64, mut dm, mut f)
+    assert dm[0] == 14u32 && dm[1] == 24_967_890u32
+    assert f[0] == 0u16 && f[1] == 0u16 && f[2] == 14u16 && f[3] == 6u16 && f[4] == 56u16 && f[5] == 7u16 && f[6] == 890u16
+
+    b70_time_to_elapsed_fields_slice(864_000_000_000i64, mut dm, mut f)
+    assert dm[0] == 1u32 && dm[1] == 0u32 && f[2] == 1u16 && f[3] == 0u16 && f[4] == 0u16 && f[5] == 0u16 && f[6] == 0u16
+
+    b70_time_to_elapsed_fields_slice(937_845_670_000i64, mut dm, mut f)
+    assert dm[0] == 1u32 && dm[1] == 7_384_567u32
+    assert f[2] == 1u16 && f[3] == 2u16 && f[4] == 3u16 && f[5] == 4u16 && f[6] == 567u16
+
+    b70_time_to_elapsed_fields_slice(56_623_104_000_000_000i64, mut dm, mut f)
+    assert dm[0] == 65536u32 && dm[1] == 0u32 && f[2] == 0u16 && f[3] == 0u16 && f[4] == 0u16 && f[5] == 0u16 && f[6] == 0u16
+
+    b70_time_to_elapsed_fields_slice(-864_005_000_000i64, mut dm, mut f)
+    assert dm[0] == 0xFFFF_FFFFu32 && dm[1] == 0xFFFF_FE0Cu32
+    assert f[2] == 65535u16 && f[3] == 1193u16 && f[4] == 2u16 && f[5] == 46u16 && f[6] == 796u16
+
+    b70_time_to_elapsed_fields_slice(-10000i64, mut dm, mut f)
+    assert dm[0] == 0u32 && dm[1] == 0xFFFF_FFFFu32
+    assert f[2] == 0u16 && f[3] == 1193u16 && f[4] == 2u16 && f[5] == 47u16 && f[6] == 295u16
+}
+
+test "batch70 RtlQueryInformationAcl all 11 vectors (QUIRK-RTL-ACL-01)" {
+    let ok = STATUS_SUCCESS_B70
+    let inv = STATUS_INVALID_PARAMETER_B70
+    let small = STATUS_BUFFER_TOO_SMALL_B70
+    let cls_err = STATUS_INVALID_INFO_CLASS_B70
+    let o: [u32; 3] = [0u32; 3]
+    let e0: [u16; 1] = [0u16]
+
+    assert b70_query_info_acl_slice(1u8, 32u16, e0, 0u16, 0u32, 99u32, mut o) == inv
+    assert b70_query_info_acl_slice(5u8, 32u16, e0, 0u16, 12u32, 2u32, mut o) == inv
+    assert b70_query_info_acl_slice(2u8, 32u16, e0, 0u16, 3u32, 1u32, mut o) == small
+    assert b70_query_info_acl_slice(4u8, 32u16, e0, 0u16, 4u32, 1u32, mut o) == ok && o[0] == 4u32
+    assert b70_query_info_acl_slice(2u8, 32u16, e0, 0u16, 12u32, 3u32, mut o) == cls_err
+    assert b70_query_info_acl_slice(2u8, 32u16, e0, 0u16, 11u32, 2u32, mut o) == small
+
+    assert b70_query_info_acl_slice(2u8, 32u16, e0, 0u16, 12u32, 2u32, mut o) == ok
+    assert o[0] == 0u32 && o[1] == 8u32 && o[2] == 24u32
+
+    let a1: [u16; 2] = [16u16, 20u16]
+    assert b70_query_info_acl_slice(2u8, 64u16, a1, 2u16, 12u32, 2u32, mut o) == ok
+    assert o[0] == 2u32 && o[1] == 44u32 && o[2] == 20u32
+
+    let a2: [u16; 1] = [20u16] // final overshoot clamps to AclSize, free=0
+    assert b70_query_info_acl_slice(2u8, 24u16, a2, 1u16, 12u32, 2u32, mut o) == ok
+    assert o[0] == 1u32 && o[1] == 24u32 && o[2] == 0u32
+
+    let a3: [u16; 2] = [16u16, 8u16] // 2nd ACE starts at end
+    assert b70_query_info_acl_slice(2u8, 24u16, a3, 2u16, 12u32, 2u32, mut o) == inv
+
+    let a4: [u16; 2] = [0u16, 0u16] // AceSize=0 accepted
+    assert b70_query_info_acl_slice(2u8, 16u16, a4, 2u16, 12u32, 2u32, mut o) == ok
+    assert o[0] == 2u32 && o[1] == 8u32 && o[2] == 8u32
+}
+
+test "batch70 RtlGetElementGenericTable, AVL enum, and RtlGetNextRange" {
+    let o: [u32; 3] = [0u32; 3]
+    b70_get_elem_cursor_pure(10u32, 5u32, 0xFFFF_FFFFu32, mut o)
+    assert o[0] == 0u32 && o[2] == 5u32
+    b70_get_elem_cursor_pure(10u32, 5u32, 10u32, mut o)
+    assert o[0] == 0u32 && o[2] == 5u32
+    b70_get_elem_cursor_pure(10u32, 5u32, 4u32, mut o)
+    assert o[0] == 1u32 && o[1] == 0u32 && o[2] == 5u32
+    b70_get_elem_cursor_pure(10u32, 8u32, 5u32, mut o)
+    assert o[0] == 2u32 && o[1] == 2u32 && o[2] == 6u32
+    b70_get_elem_cursor_pure(10u32, 8u32, 3u32, mut o)
+    assert o[0] == 3u32 && o[1] == 4u32 && o[2] == 4u32
+    b70_get_elem_cursor_pure(10u32, 4u32, 6u32, mut o)
+    assert o[0] == 4u32 && o[1] == 3u32 && o[2] == 7u32
+    b70_get_elem_cursor_pure(10u32, 2u32, 8u32, mut o)
+    assert o[0] == 5u32 && o[1] == 2u32 && o[2] == 9u32
+    // True tie when target > which: count=9, which=4, I=6 (target=7) -> dist_fwd=3 == dist_back=3 -> cursor
+    b70_get_elem_cursor_pure(9u32, 4u32, 6u32, mut o)
+    assert o[0] == 4u32 && o[1] == 3u32 && o[2] == 7u32
+
+    // RtlEnumerateGenericTableWithoutSplayingAvl: sentinel=0, root=2 (left=1, right=4(left=3))
+    let par:   [u32; 5] = [0u32, 2u32, 0u32, 4u32, 2u32]
+    let left:  [u32; 5] = [0u32, 0u32, 1u32, 0u32, 3u32]
+    let right: [u32; 5] = [2u32, 0u32, 4u32, 0u32, 0u32]
+    let rk: [u32; 1] = [77u32]
+    assert b70_avl_enum_slice(par, left, right, 0u32, mut rk) == 0u32 && rk[0] == 77u32
+    rk[0] = 0u32
+    assert b70_avl_enum_slice(par, left, right, 4u32, mut rk) == 1u32 && rk[0] == 1u32
+    assert b70_avl_enum_slice(par, left, right, 4u32, mut rk) == 2u32 && rk[0] == 2u32
+    assert b70_avl_enum_slice(par, left, right, 4u32, mut rk) == 3u32 && rk[0] == 3u32
+    assert b70_avl_enum_slice(par, left, right, 4u32, mut rk) == 4u32 && rk[0] == 4u32
+    assert b70_avl_enum_slice(par, left, right, 4u32, mut rk) == 0u32 && rk[0] == 4u32
+
+    // RtlGetNextRange: outer 0 <-> 1 <-> 2(merged: head=3 <-> 4 <-> 5) <-> 6 <-> 0
+    let fl: [u32; 7] = [1u32, 2u32, 6u32, 4u32, 5u32, 3u32, 0u32]
+    let bl: [u32; 7] = [6u32, 0u32, 1u32, 5u32, 3u32, 4u32, 2u32]
+    let im: [u8; 7]  = [0u8,  0u8,  1u8,  0u8,  0u8,  0u8,  0u8]
+    let sh: [u32; 7] = [0u32, 0u32, 3u32, 0u32, 0u32, 0u32, 0u32]
+    let oh: [u32; 7] = [0u32, 0u32, 0u32, 2u32, 0u32, 0u32, 0u32]
+    let st: [u32; 3] = [1u32, 0u32, 7u32]
+    let rng: [u32; 1] = [99u32]
+    // Stale stamp -> STATUS_INVALID_PARAMETER without touching *Range or Iterator
+    assert b70_get_next_range_slice(8u32, fl, bl, im, sh, oh, true, mut st, mut rng) == STATUS_INVALID_PARAMETER_B70
+    assert rng[0] == 99u32 && st[0] == 1u32
+    // Forward through merged sublist: 1 -> 4 -> 5 -> 6 -> END
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, true, mut st, mut rng) == STATUS_SUCCESS_B70 && rng[0] == 4u32 && st[1] == 3u32
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, true, mut st, mut rng) == STATUS_SUCCESS_B70 && rng[0] == 5u32 && st[1] == 3u32
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, true, mut st, mut rng) == STATUS_SUCCESS_B70 && rng[0] == 6u32 && st[1] == 0u32
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, true, mut st, mut rng) == STATUS_NO_MORE_ENTRIES_B70 && rng[0] == 0u32 && st[0] == 0u32
+    // Calling again with Current == NULL -> STATUS_NO_MORE_ENTRIES
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, true, mut st, mut rng) == STATUS_NO_MORE_ENTRIES_B70 && rng[0] == 0u32
+    // Backward through merged sublist: 6 -> 5 -> 4 -> 1 -> END
+    st[0] = 6u32; st[1] = 0u32
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, false, mut st, mut rng) == STATUS_SUCCESS_B70 && rng[0] == 5u32 && st[1] == 3u32
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, false, mut st, mut rng) == STATUS_SUCCESS_B70 && rng[0] == 4u32 && st[1] == 3u32
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, false, mut st, mut rng) == STATUS_SUCCESS_B70 && rng[0] == 1u32 && st[1] == 0u32
+    assert b70_get_next_range_slice(7u32, fl, bl, im, sh, oh, false, mut st, mut rng) == STATUS_NO_MORE_ENTRIES_B70 && rng[0] == 0u32
+}
+
+test "batch70 RtlIsRangeAvailable init quirk and RtlDeleteOwnersRanges status quirk" {
+    let o: [u32; 4] = [0u32; 4]
+    b70_is_range_avail_init_pure(true, false, 0x03u32, mut o)
+    assert o[0] == 1u32
+    b70_is_range_avail_init_pure(false, true, 0x03u32, mut o)
+    assert o[0] == 0u32 && o[1] == 1u32 && o[2] == 1u32 && o[3] == 2u32
+    b70_is_range_avail_init_pure(false, false, 0x01u32, mut o)
+    assert o[0] == 0u32 && o[1] == 0u32 && o[2] == 1u32 && o[3] == 0u32
+
+    // Empty list -> STATUS_SUCCESS
+    let own0: [u64; 1] = [0u64]
+    let m0: [u8; 1] = [0u8]
+    let mr0: [i32; 1] = [0i32]
+    let a0: [u8; 1] = [0u8]
+    let st: [u32; 2] = [0u32, 5u32]
+    assert b70_delete_owners_ranges_slice(0u64, own0, m0, mr0, mut a0, 0xAAu64, mut st) == STATUS_SUCCESS_B70
+    assert st[0] == 0u32 && st[1] == 5u32
+
+    // Merged delete returning positive status 0x00000103 persists when no later unmerged delete runs
+    let own1: [u64; 2] = [0xAAu64, 0xBBu64]
+    let m1: [u8; 2] = [1u8, 0u8]
+    let mr1: [i32; 2] = [0x103i32, 0i32]
+    let a1: [u8; 2] = [1u8, 1u8]
+    st[0] = 2u32; st[1] = 10u32
+    assert b70_delete_owners_ranges_slice(2u64, own1, m1, mr1, mut a1, 0xAAu64, mut st) == 0x103i32
+    assert a1[0] == 0u8 && a1[1] == 1u8 && st[0] == 1u32 && st[1] == 11u32
+
+    // Merged delete followed by unmerged delete resets status to STATUS_SUCCESS
+    let own2: [u64; 2] = [0xAAu64, 0xAAu64]
+    let a2: [u8; 2] = [1u8, 1u8]
+    st[0] = 2u32; st[1] = 10u32
+    assert b70_delete_owners_ranges_slice(2u64, own2, m1, mr1, mut a2, 0xAAu64, mut st) == STATUS_SUCCESS_B70
+    assert a2[0] == 0u8 && a2[1] == 0u8 && st[0] == 0u32 && st[1] == 12u32
+
+    // Negative merged return exits immediately
+    let mr3: [i32; 2] = [STATUS_INVALID_PARAMETER_B70, 0i32]
+    let a3: [u8; 2] = [1u8, 1u8]
+    st[0] = 2u32; st[1] = 10u32
+    assert b70_delete_owners_ranges_slice(2u64, own2, m1, mr3, mut a3, 0xAAu64, mut st) == STATUS_INVALID_PARAMETER_B70
+    assert a3[0] == 1u8 && a3[1] == 1u8 && st[0] == 2u32 && st[1] == 10u32
+}
+
+
