@@ -8105,3 +8105,203 @@ test "batch80 Xpress Huffman LZ77 tokenizers min_match=3 and min_match=4" {
         ei = ei + 1u64
     }
 }
+
+test "batch81 FsRtlIs32BitProcess, ObGetObjectType, MmSizeOfMdl, cp-pair hash, schemaext-, entry28" {
+    // 0x715a00 FsRtlIs32BitProcess
+    assert b81_is_32bit_process_pure(0u64, 0x014Cu16) == 0u8
+    assert b81_is_32bit_process_pure(1u64, 0x014Cu16) == 1u8
+    assert b81_is_32bit_process_pure(1u64, 0x01C4u16) == 1u8
+    assert b81_is_32bit_process_pure(1u64, 0x8664u16) == 0u8
+
+    // 0x9c1cc0 ObGetObjectType index decoding vector
+    assert b81_ob_type_index(0xFFFF_A000_1234_5630u64, 0x42u8, 0x01u8) == 0x15u64
+
+    // 0x460990 MmSizeOfMdl verified vectors
+    assert nb_fast_mm_size_of_mdl(0x1000u64, 0x0u64) == 0x30u64
+    assert nb_fast_mm_size_of_mdl(0x1000u64, 0x1u64) == 0x38u64
+    assert nb_fast_mm_size_of_mdl(0x1000u64, 0x1000u64) == 0x38u64
+    assert nb_fast_mm_size_of_mdl(0x1001u64, 0x1000u64) == 0x40u64
+    assert nb_fast_mm_size_of_mdl(0x1FFFu64, 0x2u64) == 0x40u64
+    assert nb_fast_mm_size_of_mdl(0x1000u64, 0x4000u64) == 0x50u64
+
+    // 0x79197c Unicode codepoint-pair hash & surrogate vectors
+    assert b81_cp_pair_bucket(0x0041u32, 0x0042u32, 17u32) == 7u16
+    assert b81_cp_pair_bucket(0x10400u32, 0x10401u32, 17u32) == 9u16
+    let s1 = b81_cp_to_surrogates(0x10400u32)
+    let s2 = b81_cp_to_surrogates(0x10401u32)
+    assert s1.0 == 0xD801u16 && s1.1 == 0xDC00u16
+    assert s2.0 == 0xD801u16 && s2.1 == 0xDC01u16
+    let cps: [u32; 4] = [0x10000u32, 0x10400u32, 0x1F600u32, 0x10FFFFu32]
+    let ci: u64 = 0u64
+    while ci < 4u64 {
+        let pair = b81_cp_to_surrogates(cps[ci])
+        assert b81_surrogates_to_cp(pair.0, pair.1) == cps[ci]
+        ci = ci + 1u64
+    }
+
+    // 0x662468 schemaext- ASCII prefix matcher
+    let se_ok: [u8; 13] = [83u8, 99u8, 72u8, 101u8, 77u8, 97u8, 101u8, 88u8, 116u8, 45u8, 97u8, 98u8, 99u8] // "ScHeMaExT-abc"
+    let r_ok = b81_schemaext_match_ascii_slice(se_ok, 13u16)
+    assert r_ok.0 && r_ok.1 == 3u16
+    let r_short = b81_schemaext_match_ascii_slice(se_ok, 10u16)
+    assert !r_short.0 && r_short.1 == 0u16
+    let se_nul: [u8; 11] = [115u8, 99u8, 0u8, 101u8, 109u8, 97u8, 101u8, 120u8, 116u8, 45u8, 97u8]
+    assert !b81_schemaext_match_ascii_slice(se_nul, 11u16).0
+    let se_bad: [u8; 11] = [115u8, 99u8, 104u8, 101u8, 109u8, 97u8, 101u8, 120u8, 116u8, 95u8, 97u8]
+    assert !b81_schemaext_match_ascii_slice(se_bad, 11u16).0
+
+    // 0x83b818 28-byte descriptor signed division fast-path vectors
+    assert b81_entry28_fast_idx(0i64, 200u16) == 0i32
+    assert b81_entry28_fast_idx(27i64, 200u16) == 0i32
+    assert b81_entry28_fast_idx(28i64, 200u16) == 1i32
+    assert b81_entry28_fast_idx(55i64, 200u16) == 1i32
+    assert b81_entry28_fast_idx(56i64, 200u16) == 2i32
+    assert b81_entry28_fast_idx(2800i64, 200u16) == 100i32
+    assert b81_entry28_fast_idx(-1i64, 200u16) == 0i32
+    assert b81_entry28_fast_idx(-27i64, 200u16) == 0i32
+    assert b81_entry28_fast_idx(-28i64, 200u16) == -1i32
+    assert b81_entry28_fast_idx(-29i64, 200u16) == -1i32
+    assert b81_entry28_fast_idx(-2800i64, 200u16) == -1i32
+    assert b81_entry28_fast_idx(2800i64, 100u16) == -1i32
+}
+
+test "batch81 Adler-32 (0x5fee14 + QUIRK-ZLIB-0001) and send_all_trees (0x600660)" {
+    let empty: [u8; 1] = [0u8]
+    assert b81_adler32_slice(0x1234_5678u32, empty, 0u64, true) == 0x0000_0001u32
+    assert b81_adler32_slice(1u32, empty, 0u64, false) == 0x0000_0001u32
+
+    // QUIRK-ZLIB-0001: len == 1 takes priority over is_null flag (reads buf[0])
+    let single_a: [u8; 1] = [97u8] // 'a'
+    assert b81_adler32_slice(1u32, single_a, 1u64, true) == 0x0062_0062u32
+    assert b81_adler32_slice(1u32, single_a, 1u64, false) == 0x0062_0062u32
+
+    let hello: [u8; 5] = [104u8, 101u8, 108u8, 108u8, 111u8]
+    assert b81_adler32_slice(1u32, hello, 5u64, false) == 0x062C_0215u32
+
+    let seq64: [u8; 64] = [0u8; 64]
+    let i: u64 = 0u64
+    while i < 64u64 {
+        seq64[i] = i.to_u8()
+        i = i + 1u64
+    }
+    assert b81_adler32_slice(1u32, seq64, 15u64, false) == 0x023F_006Au32
+    assert b81_adler32_slice(1u32, seq64, 16u64, false) == 0x02B8_0079u32
+    assert b81_adler32_slice(1u32, seq64, 64u64, false) == 0xAAE0_07E1u32
+
+    let b5552: [u8; 5552] = [0u8; 5552]
+    let j: u64 = 0u64
+    while j < 5552u64 {
+        b5552[j] = (j & 0xFFu64).to_u8()
+        j = j + 1u64
+    }
+    assert b81_adler32_slice(1u32, b5552, 5552u64, false) == 0x79CC_B23Fu32
+
+    let b6000: [u8; 6000] = [0u8; 6000]
+    let k: u64 = 0u64
+    while k < 6000u64 {
+        b6000[k] = ((k * 37u64) & 0xFFu64).to_u8()
+        k = k + 1u64
+    }
+    assert b81_adler32_slice(0x0001_0002u32, b6000, 6000u64, false) == 0x093F_AB8Fu32
+
+    // 0x600660 send_all_trees header writer vectors
+    let bl_order: [u8; 19] = [
+        16u8, 17u8, 18u8, 0u8, 8u8, 7u8, 9u8, 6u8, 10u8, 5u8,
+        11u8, 4u8, 12u8, 3u8, 13u8, 2u8, 14u8, 1u8, 15u8,
+    ]
+    let bl_len1: [u16; 19] = [3u16; 19]
+    let pbuf: [u8; 32] = [0u8; 32]
+    let h1 = b81_send_all_trees_header_slice(257i32, 1i32, 4i32, bl_order, bl_len1, mut pbuf, 0x0000u16, 0u32)
+    assert h1.0 == 2u32 && h1.1 == 0x01B6u16 && h1.2 == 10u32
+    assert pbuf[0] == 0x00u8 && pbuf[1] == 0xC0u8
+
+    let bl_len2: [u16; 19] = [0u16; 19]
+    let m: u64 = 0u64
+    while m < 19u64 {
+        bl_len2[m] = (m & 7u64).to_u16()
+        m = m + 1u64
+    }
+    let h2 = b81_send_all_trees_header_slice(286i32, 30i32, 19i32, bl_order, bl_len2, mut pbuf, 0x0015u16, 5u32)
+    assert h2.0 == 8u32 && h2.1 == 0x0E72u16 && h2.2 == 12u32
+    assert pbuf[0] == 0xB5u8 && pbuf[1] == 0xF7u8 && pbuf[2] == 0x47u8 && pbuf[3] == 0x04u8
+    assert pbuf[4] == 0x3Cu8 && pbuf[5] == 0x56u8 && pbuf[6] == 0x47u8 && pbuf[7] == 0xAEu8
+}
+
+test "batch81 dir bounds (0x660c28), ACL pass1 (0x606f8c), bitmaps (0x670fb8/0x68b9b4), bsearch (0x662024)" {
+    // 0x660c28 two-level directory validator + QUIRK-BIN-0001
+    let dir: [u8; 64] = [0u8; 64]
+    assert b81_validate_dir_slice(dir, 16u32) == STATUS_0xC00000E4_B81
+    // Valid empty directory (total_len = 0x40, opt_len = 0, dir_count = 0)
+    dir[4] = 0x40u8
+    assert b81_validate_dir_slice(dir, 0x40u32) == STATUS_SUCCESS_B81
+    // OOB opt region (opt_off = 0x38, opt_len = 0x10)
+    dir[8] = 0x38u8; dir[16] = 0x10u8
+    assert b81_validate_dir_slice(dir, 0x40u32) == STATUS_0xC00000E4_B81
+    // Wraparound quirk (opt_off = 0xFFFF_FFF8, opt_len = 0x10) -> STATUS_SUCCESS
+    // Note: off > total_len is checked before wrap, so test via small total_len wrap boundary?
+    // Spec: off <= total_len is checked before wrapping_add(len). So wrap occurs when off=0xFFFF_FFF8 and total_len>=0xFFFF_FFF8.
+    dir[8] = 0xF8u8; dir[9] = 0xFFu8; dir[10] = 0xFFu8; dir[11] = 0xFFu8
+    dir[4] = 0xFCu8; dir[5] = 0xFFu8; dir[6] = 0xFFu8; dir[7] = 0xFFu8
+    assert b81_validate_dir_slice(dir, 0xFFFF_FFFFu32) == STATUS_SUCCESS_B81
+
+    // Valid 1-dir, 1-sub entry
+    let d2: [u8; 80] = [0u8; 80]
+    d2[4] = 80u8    // total_len
+    d2[12] = 0x14u8 // dir_off = 20
+    d2[18] = 1u8    // dir_count = 1
+    d2[20] = 0x38u8 // name_off = 56
+    d2[24] = 0x28u8 // sub_off = 40
+    d2[28] = 4u8    // name_len = 4
+    d2[30] = 1u8    // sub_count = 1
+    d2[40] = 0x3Cu8 // key_off = 60
+    d2[44] = 0x40u8 // val_off = 64
+    d2[48] = 4u8    // key_len = 4
+    d2[50] = 8u8    // val_len = 8
+    assert b81_validate_dir_slice(d2, 80u32) == STATUS_SUCCESS_B81
+    // Break val_len so 64 + 20 > 80 -> 0xC00000E4
+    d2[50] = 20u8
+    assert b81_validate_dir_slice(d2, 80u32) == STATUS_0xC00000E4_B81
+
+    // 0x606f8c ACL pass 1 + QUIRK-SE-0001
+    let acl: [u8; 64] = [0u8; 64]
+    acl[4] = 2u8 // ace_count = 2
+    // ACE 0: type 0 (accepted), size 20, sub_auth_count = 1 -> 24 bytes output
+    acl[8] = 0u8; acl[10] = 20u8; acl[17] = 1u8
+    // ACE 1: type 9 (skipped), size 16 -> still +12 bytes per QUIRK-SE-0001
+    acl[28] = 9u8; acl[30] = 16u8
+    let ap = b81_acl_pass1_slice(acl)
+    assert ap.0 == 1u16 && ap.1 == 36u32
+
+    // 0x670fb8 256 KiB bitmap range query
+    let bmp: [u64; 4] = [0u64; 4]
+    bmp[0] = 1u64 << 5u64
+    bmp[2] = 1u64 << 1u64
+    assert b81_range_bmp_query_slice(bmp, 0u64, 0x40000u64) == 0u32
+    assert b81_range_bmp_query_slice(bmp, 5u64 << 18u64, 0x40000u64) == 1u32
+    assert b81_range_bmp_query_slice(bmp, 4u64 << 18u64, 2u64 << 18u64) == 1u32
+    assert b81_range_bmp_query_slice(bmp, 6u64 << 18u64, 120u64 << 18u64) == 0u32
+    assert b81_range_bmp_query_slice(bmp, 6u64 << 18u64, 125u64 << 18u64) == 1u32
+    assert b81_range_bmp_query_slice(bmp, 0x8000u64 << 18u64, 0x40000u64) == 1u32
+
+    // 0x68b9b4 hinted 32-bit word bitmap next-set allocator
+    let w32: [u32; 2] = [0x0000_0028u32, 0x0000_0002u32] // bits 3, 5, 33
+    let n1 = b81_hinted_bitmap_next_slice(w32, 64u32, 0x1000u64, 0u32, 0x10u32)
+    assert n1.0 == 0x1003u64 && n1.1 == 4u32
+    let n2 = b81_hinted_bitmap_next_slice(w32, 64u32, 0x1000u64, n1.1, 0x10u32)
+    assert n2.0 == 0x1005u64 && n2.1 == 6u32
+    let n3 = b81_hinted_bitmap_next_slice(w32, 64u32, 0x1000u64, n2.1, 0x10u32)
+    assert n3.0 == 0x1021u64 && n3.1 == 34u32
+    let n4 = b81_hinted_bitmap_next_slice(w32, 64u32, 0x1000u64, n3.1, 0x10u32)
+    assert n4.0 == 0xFFFF_FFFF_FFFF_FFFFu64 && n4.1 == 0x10u32
+
+    // 0x662024 binary search + unique secondary-key match
+    let ik: [u32; 5] = [10u32, 20u32, 20u32, 20u32, 40u32]
+    let ir: [u16; 5] = [3u16, 1u16, 4u16, 0u16, 2u16]
+    let rk: [u32; 5] = [77u32, 55u32, 99u32, 11u32, 77u32]
+    let bm = b81_bsearch_unique_slice(ik, ir, rk, 5u16, 20u32, 55u32)
+    assert bm.0 == 1u8 && bm.1 == 1u16
+    let bdup = b81_bsearch_unique_slice(ik, ir, rk, 5u16, 20u32, 77u32)
+    assert bdup.0 == 0u8 && bdup.1 == 0xFFFFu16
+    let bmiss = b81_bsearch_unique_slice(ik, ir, rk, 5u16, 30u32, 11u32)
+    assert bmiss.0 == 0u8 && bmiss.1 == 0xFFFFu16
+}
