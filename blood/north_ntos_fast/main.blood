@@ -576,6 +576,22 @@ pub fn main() {
     let _ = nb_fast_rtl_generate_8dot3_name(0u64, 0u8, 0u64, 0u64)
     let _ = nb_fast_rtl_add_resource_attribute_ace(0u64, 0u32, 0u32, 0u32, 0u64, 0u64, 0u64)
     let _ = nb_fast_fsrtl_is_dbcs_in_expression(0u64, 0u64)
+    let _ = nb_fast_rtl_ipv4_string_to_address_w(0u64, 0u8, 0u64, 0u64)
+    let _ = nb_fast_rtl_ipv4_string_to_address_a(0u64, 0u8, 0u64, 0u64)
+    let _ = nb_fast_rtl_ipv4_string_to_address_ex_w(0u64, 0u8, 0u64, 0u64)
+    let _ = nb_fast_rtl_ipv4_string_to_address_ex_a(0u64, 0u8, 0u64, 0u64)
+    let _ = nb_fast_rtl_ipv6_address_to_string_a(0u64, 0u64)
+    let _ = nb_fast_rtl_ipv6_address_to_string_w(0u64, 0u64)
+    let _ = nb_fast_rtl_ipv6_address_to_string_ex_a(0u64, 0u32, 0u16, 0u64, 0u64)
+    let _ = nb_fast_rtl_ipv6_address_to_string_ex_w(0u64, 0u32, 0u16, 0u64, 0u64)
+    let _ = nb_fast_sub_140794110(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_1407941f0(0u64, 0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_insert_element_generic_table_avl(0u64, 0u64, 0u32, 0u64)
+    let _ = nb_fast_rtl_delete_element_generic_table_avl(0u64, 0u64)
+    nb_fast_rtl_delete_element_generic_table_avl_ex(0u64, 0u64)
+    let _ = nb_fast_rtl_is_name_legal_dos_8dot3(0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_expand_hash_table(0u64)
+    let _ = nb_fast_rtl_convert_sid_to_unicode_string(0u64, 0u64, 0u8)
     }
     }
 }

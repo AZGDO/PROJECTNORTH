@@ -144,6 +144,8 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_RtlUTF8ToUnicodeN",
     "nb_fast_RtlUnicodeToUTF8N",
     "nb_fast_RtlAddResourceAttributeAce",
+    "nb_fast_RtlIpv6AddressToStringExA",
+    "nb_fast_RtlIpv6AddressToStringExW",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).

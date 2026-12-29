@@ -2830,3 +2830,376 @@ test "batch61 FsRtlIsDbcsInExpression SBCS, DBCS, and >=14 state spill logic" {
     assert b61_dbcs_in_expr_slice(many_expr, 20u64, many_name, 16u64, false, lb_sbcs, mut max_st) == 1u8
     assert max_st[0u64] >= 14u32
 }
+
+// ============================================================================
+// Batch-62 Unit Tests (NT-BATCH62-0001..0016 + all 7 quirks)
+// ============================================================================
+
+priv fn b62_t_u8_eq(buf: [u8], blen: u64, exp: [u8], elen: u64) -> bool {
+    if blen != elen { return false }
+    let i: u64 = 0u64
+    while i < elen {
+        if buf[i] != exp[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+priv fn b62_t_u16_eq_ascii(buf: [u16], blen_bytes: u16, exp: [u8], elen: u64) -> bool {
+    if blen_bytes.to_u64() != elen * 2u64 { return false }
+    let i: u64 = 0u64
+    while i < elen {
+        if buf[i] != exp[i].to_u16() { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+test "batch62 G1 IPv4 StrToAddr/Ex all spec vectors and QUIRK-IP-0001/0002" {
+    let out: [u32; 2] = [0u32; 2]
+    let exo: [u32; 2] = [0u32; 2]
+
+    // "192.168.1.1" strict=0
+    let s1: [u8; 11] = [49u8,57u8,50u8,46u8,49u8,54u8,56u8,46u8,49u8,46u8,49u8]
+    assert b62_ipv4_parse_slice(s1, 11u64, 0u8, mut out) == 0i32 && out[0u64] == 0x0101A8C0u32 && out[1u64] == 11u32
+    assert b62_ipv4_parse_ex_slice(s1, 11u64, 0u8, mut exo) == 0i32 && exo[0u64] == 0x0101A8C0u32 && exo[1u64] == 0u32
+
+    // "010.0x10.258" strict=0 / strict=1
+    let s2: [u8; 12] = [48u8,49u8,48u8,46u8,48u8,120u8,49u8,48u8,46u8,50u8,53u8,56u8]
+    assert b62_ipv4_parse_slice(s2, 12u64, 0u8, mut out) == 0i32 && out[0u64] == 0x02011008u32 && out[1u64] == 12u32
+    assert b62_ipv4_parse_ex_slice(s2, 12u64, 0u8, mut exo) == 0i32 && exo[0u64] == 0x02011008u32 && exo[1u64] == 0u32
+    out[0u64] = 0xDEADu32
+    assert b62_ipv4_parse_slice(s2, 12u64, 1u8, mut out) == STATUS_INVALID_PARAMETER_B62 && out[0u64] == 0xDEADu32 && out[1u64] == 1u32
+
+    // "0.0.0.0" strict=1
+    let s3: [u8; 7] = [48u8,46u8,48u8,46u8,48u8,46u8,48u8]
+    assert b62_ipv4_parse_slice(s3, 7u64, 1u8, mut out) == 0i32 && out[0u64] == 0u32 && out[1u64] == 7u32
+
+    // "127.1" strict=0 / strict=1
+    let s4: [u8; 5] = [49u8,50u8,55u8,46u8,49u8]
+    assert b62_ipv4_parse_slice(s4, 5u64, 0u8, mut out) == 0i32 && out[0u64] == 0x0100007Fu32 && out[1u64] == 5u32
+    assert b62_ipv4_parse_slice(s4, 5u64, 1u8, mut out) == STATUS_INVALID_PARAMETER_B62 && out[1u64] == 5u32
+
+    // "0x7f000001"
+    let s5: [u8; 10] = [48u8,120u8,55u8,102u8,48u8,48u8,48u8,48u8,48u8,49u8]
+    assert b62_ipv4_parse_slice(s5, 10u64, 0u8, mut out) == 0i32 && out[0u64] == 0x0100007Fu32 && out[1u64] == 10u32
+
+    // QUIRK-IP-0001: "0x111111111" wraps silently to 0x11111111
+    let s6: [u8; 11] = [48u8,120u8,49u8,49u8,49u8,49u8,49u8,49u8,49u8,49u8,49u8]
+    assert b62_ipv4_parse_slice(s6, 11u64, 0u8, mut out) == 0i32 && out[0u64] == 0x11111111u32 && out[1u64] == 11u32
+
+    // "4294967296" fails at index 9
+    let s7: [u8; 10] = [52u8,50u8,57u8,52u8,57u8,54u8,55u8,50u8,57u8,54u8]
+    assert b62_ipv4_parse_slice(s7, 10u64, 0u8, mut out) == STATUS_INVALID_PARAMETER_B62 && out[1u64] == 9u32
+
+    // "08.1.1.1" fails at index 1
+    let s8: [u8; 8] = [48u8,56u8,46u8,49u8,46u8,49u8,46u8,49u8]
+    assert b62_ipv4_parse_slice(s8, 8u64, 0u8, mut out) == STATUS_INVALID_PARAMETER_B62 && out[1u64] == 1u32
+
+    // Ports: "1.2.3.4:8080", ":0x1f90", ":0100", ":0" (QUIRK-IP-0002), ":00", ":65536", trailing space, bare ":"
+    let p1: [u8; 12] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8,56u8,48u8,56u8,48u8]
+    assert b62_ipv4_parse_ex_slice(p1, 12u64, 0u8, mut exo) == 0i32 && exo[0u64] == 0x04030201u32 && exo[1u64] == 0x901Fu32
+    let p2: [u8; 14] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8,48u8,120u8,49u8,102u8,57u8,48u8]
+    assert b62_ipv4_parse_ex_slice(p2, 14u64, 0u8, mut exo) == 0i32 && exo[0u64] == 0x04030201u32 && exo[1u64] == 0x901Fu32
+    let p3: [u8; 12] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8,48u8,49u8,48u8,48u8]
+    assert b62_ipv4_parse_ex_slice(p3, 12u64, 0u8, mut exo) == 0i32 && exo[0u64] == 0x04030201u32 && exo[1u64] == 0x4000u32
+    let p4: [u8; 9] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8,48u8]
+    exo[1u64] = 0xCAFEu32
+    assert b62_ipv4_parse_ex_slice(p4, 9u64, 0u8, mut exo) == STATUS_INVALID_PARAMETER_B62 && exo[0u64] == 0x04030201u32 && exo[1u64] == 0xCAFEu32
+    let p4b: [u8; 10] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8,48u8,48u8]
+    assert b62_ipv4_parse_ex_slice(p4b, 10u64, 0u8, mut exo) == 0i32 && exo[1u64] == 0u32
+    let p4c: [u8; 10] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8,48u8,120u8]
+    assert b62_ipv4_parse_ex_slice(p4c, 10u64, 0u8, mut exo) == STATUS_INVALID_PARAMETER_B62
+    let p5: [u8; 13] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8,54u8,53u8,53u8,51u8,54u8]
+    assert b62_ipv4_parse_ex_slice(p5, 13u64, 0u8, mut exo) == STATUS_INVALID_PARAMETER_B62
+    let p6: [u8; 8] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,32u8]
+    assert b62_ipv4_parse_ex_slice(p6, 8u64, 0u8, mut exo) == STATUS_INVALID_PARAMETER_B62
+    let p7: [u8; 8] = [49u8,46u8,50u8,46u8,51u8,46u8,52u8,58u8]
+    assert b62_ipv4_parse_ex_slice(p7, 8u64, 0u8, mut exo) == STATUS_INVALID_PARAMETER_B62
+}
+
+test "batch62 G1 IPv6 AddrToStr/Ex all spec vectors and QUIRK-IP-0003" {
+    let out: [u8; 65] = [0u8; 65]
+    let olen: [u32; 1] = [65u32]
+
+    // "::"
+    let a0: [u8; 16] = [0u8; 16]
+    let e0: [u8; 2] = [58u8,58u8]
+    let l0 = b62_ipv6_fmt_slice(a0, mut out, 0u64)
+    assert b62_t_u8_eq(out, l0, e0, 2u64)
+
+    // "::1"
+    let a1: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    let e1: [u8; 3] = [58u8,58u8,49u8]
+    let l1 = b62_ipv6_fmt_slice(a1, mut out, 0u64)
+    assert b62_t_u8_eq(out, l1, e1, 3u64)
+
+    // "::1.2.3.4"
+    let a2: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8,2u8,3u8,4u8]
+    let e2: [u8; 9] = [58u8,58u8,49u8,46u8,50u8,46u8,51u8,46u8,52u8]
+    let l2 = b62_ipv6_fmt_slice(a2, mut out, 0u64)
+    assert b62_t_u8_eq(out, l2, e2, 9u64)
+
+    // QUIRK-IP-0003: ::0.0.1.2 -> "::102"
+    let a3: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8,2u8]
+    let e3: [u8; 5] = [58u8,58u8,49u8,48u8,50u8]
+    let l3 = b62_ipv6_fmt_slice(a3, mut out, 0u64)
+    assert b62_t_u8_eq(out, l3, e3, 5u64)
+
+    // "::ffff:192.0.2.1"
+    let a4: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0xFFu8,0xFFu8,192u8,0u8,2u8,1u8]
+    let e4: [u8; 16] = [58u8,58u8,102u8,102u8,102u8,102u8,58u8,49u8,57u8,50u8,46u8,48u8,46u8,50u8,46u8,49u8]
+    let l4 = b62_ipv6_fmt_slice(a4, mut out, 0u64)
+    assert b62_t_u8_eq(out, l4, e4, 16u64)
+
+    // "::ffff:0:10.0.0.1"
+    let a5: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0xFFu8,0xFFu8,0u8,0u8,10u8,0u8,0u8,1u8]
+    let e5: [u8; 17] = [58u8,58u8,102u8,102u8,102u8,102u8,58u8,48u8,58u8,49u8,48u8,46u8,48u8,46u8,48u8,46u8,49u8]
+    let l5 = b62_ipv6_fmt_slice(a5, mut out, 0u64)
+    assert b62_t_u8_eq(out, l5, e5, 17u64)
+
+    // "fe80::5efe:10.0.0.1"
+    let a6: [u8; 16] = [0xFEu8,0x80u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0x5Eu8,0xFEu8,10u8,0u8,0u8,1u8]
+    let e6: [u8; 19] = [102u8,101u8,56u8,48u8,58u8,58u8,53u8,101u8,102u8,101u8,58u8,49u8,48u8,46u8,48u8,46u8,48u8,46u8,49u8]
+    let l6 = b62_ipv6_fmt_slice(a6, mut out, 0u64)
+    assert b62_t_u8_eq(out, l6, e6, 19u64)
+
+    // "fe80::200:5efe:192.168.1.2"
+    let a7: [u8; 16] = [0xFEu8,0x80u8,0u8,0u8,0u8,0u8,0u8,0u8,2u8,0u8,0x5Eu8,0xFEu8,192u8,168u8,1u8,2u8]
+    let e7: [u8; 26] = [102u8,101u8,56u8,48u8,58u8,58u8,50u8,48u8,48u8,58u8,53u8,101u8,102u8,101u8,58u8,49u8,57u8,50u8,46u8,49u8,54u8,56u8,46u8,49u8,46u8,50u8]
+    let l7 = b62_ipv6_fmt_slice(a7, mut out, 0u64)
+    assert b62_t_u8_eq(out, l7, e7, 26u64)
+
+    // "2001:db8:0:1:2:3:4:5" (single zero not compressed)
+    let a8: [u8; 16] = [0x20u8,0x01u8,0x0Du8,0xB8u8,0u8,0u8,0u8,1u8,0u8,2u8,0u8,3u8,0u8,4u8,0u8,5u8]
+    let e8: [u8; 20] = [50u8,48u8,48u8,49u8,58u8,100u8,98u8,56u8,58u8,48u8,58u8,49u8,58u8,50u8,58u8,51u8,58u8,52u8,58u8,53u8]
+    let l8 = b62_ipv6_fmt_slice(a8, mut out, 0u64)
+    assert b62_t_u8_eq(out, l8, e8, 20u64)
+
+    // "2001::1:0:0:2:3" (tie keeps first run)
+    let a9: [u8; 16] = [0x20u8,0x01u8,0u8,0u8,0u8,0u8,0u8,1u8,0u8,0u8,0u8,0u8,0u8,2u8,0u8,3u8]
+    let e9: [u8; 15] = [50u8,48u8,48u8,49u8,58u8,58u8,49u8,58u8,48u8,58u8,48u8,58u8,50u8,58u8,51u8]
+    let l9 = b62_ipv6_fmt_slice(a9, mut out, 0u64)
+    assert b62_t_u8_eq(out, l9, e9, 15u64)
+
+    // "2001:0:0:1::2" (longer run wins)
+    let a10: [u8; 16] = [0x20u8,0x01u8,0u8,0u8,0u8,0u8,0u8,1u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,2u8]
+    let e10: [u8; 13] = [50u8,48u8,48u8,49u8,58u8,48u8,58u8,48u8,58u8,49u8,58u8,58u8,50u8]
+    let l10 = b62_ipv6_fmt_slice(a10, mut out, 0u64)
+    assert b62_t_u8_eq(out, l10, e10, 13u64)
+
+    // Ex(fe80::1, scope=4, port_be=0xbb01) -> "[fe80::1%4]:443", len=16
+    let ax: [u8; 16] = [0xFEu8,0x80u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    let ex: [u8; 15] = [91u8,102u8,101u8,56u8,48u8,58u8,58u8,49u8,37u8,52u8,93u8,58u8,52u8,52u8,51u8]
+    olen[0u64] = 65u32
+    assert b62_ipv6_fmt_ex_slice(ax, 4u32, 0xBB01u16, mut out, mut olen) == 0i32
+    assert olen[0u64] == 16u32 && b62_t_u8_eq(out, 15u64, ex, 15u64)
+
+    // Query-length quirk: cap=0 returns error and fills required length
+    olen[0u64] = 0u32
+    assert b62_ipv6_fmt_ex_slice(a1, 0u32, 0x5000u16, mut out, mut olen) == STATUS_INVALID_PARAMETER_B62
+    assert olen[0u64] == 9u32
+    let eport: [u8; 8] = [91u8,58u8,58u8,49u8,93u8,58u8,56u8,48u8]
+    assert b62_ipv6_fmt_ex_slice(a1, 0u32, 0x5000u16, mut out, mut olen) == 0i32
+    assert olen[0u64] == 9u32 && b62_t_u8_eq(out, 8u64, eport, 8u64)
+}
+
+test "batch62 G2 LZNT1 DescribeChunk/ReserveChunk vectors and QUIRK-LZNT1-0001/0002" {
+    let pos: [u64; 1] = [0u64]
+    let out: [u64; 2] = [0u64; 2]
+
+    // Terminator
+    let b0: [u8; 4] = [0u8,0u8,0u8,0u8]
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b0, 4u64, mut pos, mut out) == STATUS_NO_MORE_ENTRIES_B62
+    assert pos[0u64] == 0u64 && out[0u64] == 0u64 && out[1u64] == 0u64
+
+    // len 3 < 4
+    let b1: [u8; 3] = [0xFFu8,0x3Fu8,0u8]
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b1, 3u64, mut pos, mut out) == STATUS_NO_MORE_ENTRIES_B62
+
+    // Uncompressed 4096-byte chunk: ff 3f + 0xAA * 4096
+    let b2: [u8; 4098] = [0xAAu8; 4098]
+    b2[0u64] = 0xFFu8; b2[1u64] = 0x3Fu8
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b2, 4098u64, mut pos, mut out) == 0i32
+    assert pos[0u64] == 4098u64 && out[0u64] == 2u64 && out[1u64] == 4096u64
+
+    // Invalid uncompressed size (05 30)
+    let b3: [u8; 8] = [0x05u8,0x30u8,0xAAu8,0xAAu8,0xAAu8,0xAAu8,0xAAu8,0xAAu8]
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b3, 8u64, mut pos, mut out) == STATUS_BAD_COMPRESSION_BUFFER_B62
+    assert pos[0u64] == 0u64 && out[1u64] == 8u64
+
+    // Invalid signature (05 40)
+    let b4: [u8; 8] = [0x05u8,0x40u8,0xAAu8,0xAAu8,0xAAu8,0xAAu8,0xAAu8,0xAAu8]
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b4, 8u64, mut pos, mut out) == STATUS_BAD_COMPRESSION_BUFFER_B62
+    assert pos[0u64] == 0u64 && out[1u64] == 8u64
+
+    // All-zero sentinel: 03 b0 02 00 fc 0f
+    let b5: [u8; 6] = [0x03u8,0xB0u8,0x02u8,0x00u8,0xFCu8,0x0Fu8]
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b5, 6u64, mut pos, mut out) == 0i32
+    assert pos[0u64] == 6u64 && out[0u64] == 0u64 && out[1u64] == 0u64
+
+    // Normal compressed chunk: 04 b0 + 5 bytes
+    let b6: [u8; 7] = [0x04u8,0xB0u8,1u8,2u8,3u8,4u8,5u8]
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b6, 7u64, mut pos, mut out) == 0i32
+    assert pos[0u64] == 7u64 && out[0u64] == 0u64 && out[1u64] == 7u64
+
+    // Truncated chunk: 10 b0 + 4 bytes
+    let b7: [u8; 6] = [0x10u8,0xB0u8,1u8,2u8,3u8,4u8]
+    pos[0u64] = 0u64
+    assert b62_lznt1_describe_slice(b7, 6u64, mut pos, mut out) == STATUS_BAD_COMPRESSION_BUFFER_B62
+    assert pos[0u64] == 0u64 && out[1u64] == 19u64
+
+    // ReserveChunk: zero chunk into empty terminated buffer
+    let rb: [u8; 16] = [0u8; 16]
+    let off: [u64; 1] = [0u64]
+    pos[0u64] = 0u64
+    assert b62_lznt1_reserve_slice(mut rb, 16u64, mut pos, mut off, 0u32) == 0i32
+    assert pos[0u64] == 6u64 && off[0u64] == 0u64
+    assert rb[0u64] == 0x03u8 && rb[1u64] == 0xB0u8 && rb[2u64] == 0x02u8 && rb[4u64] == 0xFCu8 && rb[5u64] == 0x0Fu8
+
+    // QUIRK-LZNT1-0002: insufficient space for header+tail still advances pos by delta=6
+    let rb2: [u8; 6] = [0u8; 6]
+    pos[0u64] = 0u64
+    assert b62_lznt1_reserve_slice(mut rb2, 6u64, mut pos, mut off, 0u32) == STATUS_BUFFER_TOO_SMALL_B62
+    assert pos[0u64] == 6u64
+
+    // QUIRK-LZNT1-0001: 2-chunk buffer shifts from end of chunk 0 (offset 7), NOT from orig (offset 0)
+    // chunk0 = 04 b0 11 22 33 44 55 (len 7), chunk1 = 02 b0 66 77 88 (len 5), term = 00 00
+    let rb3: [u8; 32] = [0u8; 32]
+    rb3[0u64] = 0x04u8; rb3[1u64] = 0xB0u8
+    rb3[2u64] = 0x11u8; rb3[3u64] = 0x22u8; rb3[4u64] = 0x33u8; rb3[5u64] = 0x44u8; rb3[6u64] = 0x55u8
+    rb3[7u64] = 0x02u8; rb3[8u64] = 0xB0u8
+    rb3[9u64] = 0x66u8; rb3[10u64] = 0x77u8; rb3[11u64] = 0x88u8
+    // Reserve 0-size (delta=6): copies rb3[7..14] (len 7 = chunk1 + term) to rb3[6..13]
+    pos[0u64] = 0u64
+    assert b62_lznt1_reserve_slice(mut rb3, 32u64, mut pos, mut off, 0u32) == 0i32
+    assert pos[0u64] == 6u64 && off[0u64] == 0u64
+    assert rb3[6u64] == 0x02u8 && rb3[7u64] == 0xB0u8 && rb3[9u64] == 0x77u8 && rb3[10u64] == 0x88u8
+    assert rb3[11u64] == 0u8 && rb3[12u64] == 0u8
+}
+
+test "batch62 G3 AVL GenericTable insert, rebalance, delete, and RestartKey" {
+    let par: [i32; 16] = [-1i32; 16]
+    let lc:  [i32; 16] = [-1i32; 16]
+    let rc:  [i32; 16] = [-1i32; 16]
+    let bal: [i8; 16]  = [0i8; 16]
+    let key: [i32; 16] = [0i32; 16]
+    let meta: [i32; 4] = [0i32, 0i32, 0i32, -1i32] // count, depth, deletes, restart_key
+    par[0u64] = 0i32
+
+    // Insert 10, 20, 30 -> RR single rotation -> root = 20 (slot 2), depth = 2
+    assert b62_as_insert(mut par, mut lc, mut rc, mut bal, mut key, mut meta, 1i32, 10i32) == 1i32
+    assert meta[0u64] == 1i32 && meta[1u64] == 1i32
+    assert b62_as_insert(mut par, mut lc, mut rc, mut bal, mut key, mut meta, 2i32, 20i32) == 2i32
+    assert meta[0u64] == 2i32 && meta[1u64] == 2i32
+    assert b62_as_insert(mut par, mut lc, mut rc, mut bal, mut key, mut meta, 3i32, 30i32) == 3i32
+    assert meta[0u64] == 3i32 && meta[1u64] == 2i32 && rc[0u64] == 2i32
+    assert lc[2u64] == 1i32 && rc[2u64] == 3i32 && bal[2u64] == 0i8
+
+    // Duplicate key returns existing slot without growing
+    assert b62_as_insert(mut par, mut lc, mut rc, mut bal, mut key, mut meta, 4i32, 20i32) == 2i32
+    assert meta[0u64] == 3i32
+
+    // Insert 25, 22 -> RL double rotation
+    assert b62_as_insert(mut par, mut lc, mut rc, mut bal, mut key, mut meta, 4i32, 25i32) == 4i32
+    assert b62_as_insert(mut par, mut lc, mut rc, mut bal, mut key, mut meta, 5i32, 22i32) == 5i32
+    assert meta[0u64] == 5i32 && meta[1u64] == 3i32
+    // Verify 22 (slot 5) promoted above 25 (slot 4) and 30 (slot 3): 25 has L=22, R=30
+    assert rc[2u64] == 4i32 && lc[4u64] == 5i32 && rc[4u64] == 3i32
+
+    // Delete root (slot 2, key 20) with RestartKey pointing to it -> RestartKey becomes predecessor (slot 1, key 10)
+    meta[3u64] = 2i32
+    b62_as_delete(mut par, mut lc, mut rc, mut bal, mut meta, 2i32)
+    assert meta[0u64] == 4i32 && meta[2u64] == 1i32 && meta[3u64] == 1i32
+    // Delete minimum element (slot 1) -> RestartKey becomes -1 (NULL)
+    b62_as_delete(mut par, mut lc, mut rc, mut bal, mut meta, 1i32)
+    assert meta[0u64] == 3i32 && meta[2u64] == 2i32 && meta[3u64] == -1i32 && meta[1u64] == 2i32
+}
+
+test "batch62 G4 DOS 8.3 (QUIRK-DOS-0001), HashTable math, and SID (QUIRK-SID-0001)" {
+    let lb: [u16; 256] = [0u16; 256]
+    let sp: [u8; 1] = [0u8]
+
+    // QUIRK-DOS-0001: "" -> (true, false)
+    let empty: [u8; 1] = [0u8]
+    assert b62_dos83_scan_slice(empty, 0u64, false, false, lb, mut sp) == 1u8 && sp[0u64] == 0u8
+    let dot: [u8; 1] = [46u8]
+    assert b62_dos83_scan_slice(dot, 1u64, false, false, lb, mut sp) == 1u8 && sp[0u64] == 0u8
+    let ddot: [u8; 2] = [46u8,46u8]
+    assert b62_dos83_scan_slice(ddot, 2u64, false, false, lb, mut sp) == 1u8 && sp[0u64] == 0u8
+    let dddot: [u8; 3] = [46u8,46u8,46u8]
+    assert b62_dos83_scan_slice(dddot, 3u64, false, false, lb, mut sp) == 0u8
+
+    // "12345678.TXT" -> true; "123456789.T" -> false; "A.1234" -> false
+    let n1: [u8; 12] = [49u8,50u8,51u8,52u8,53u8,54u8,55u8,56u8,46u8,84u8,88u8,84u8]
+    assert b62_dos83_scan_slice(n1, 12u64, false, false, lb, mut sp) == 1u8 && sp[0u64] == 0u8
+    let n2: [u8; 11] = [49u8,50u8,51u8,52u8,53u8,54u8,55u8,56u8,57u8,46u8,84u8]
+    assert b62_dos83_scan_slice(n2, 11u64, false, false, lb, mut sp) == 0u8
+    let n3: [u8; 6] = [65u8,46u8,49u8,50u8,51u8,52u8]
+    assert b62_dos83_scan_slice(n3, 6u64, false, false, lb, mut sp) == 0u8
+
+    // "A B.C" -> (true, true); "A .C" -> false; "FOO " -> false; "FOO." -> false; "FOO+BAR" -> false
+    let n4: [u8; 5] = [65u8,32u8,66u8,46u8,67u8]
+    assert b62_dos83_scan_slice(n4, 5u64, false, false, lb, mut sp) == 1u8 && sp[0u64] == 1u8
+    let n5: [u8; 4] = [65u8,32u8,46u8,67u8]
+    assert b62_dos83_scan_slice(n5, 4u64, false, false, lb, mut sp) == 0u8
+    let n6: [u8; 4] = [70u8,79u8,79u8,32u8]
+    assert b62_dos83_scan_slice(n6, 4u64, false, false, lb, mut sp) == 0u8
+    let n7: [u8; 4] = [70u8,79u8,79u8,46u8]
+    assert b62_dos83_scan_slice(n7, 4u64, false, false, lb, mut sp) == 0u8
+    let n8: [u8; 7] = [70u8,79u8,79u8,43u8,66u8,65u8,82u8]
+    assert b62_dos83_scan_slice(n8, 7u64, false, false, lb, mut sp) == 0u8
+
+    // RtlExpandHashTable mixing & block/slot vectors
+    assert b62_ht_hash_mix(0u32, 0u32) == 0u32
+    assert b62_ht_hash_mix(1u32, 0u32) == 0x000141C6u32
+    assert b62_ht_hash_mix(0x12345678u32, 0u32) == 0x92C50B71u32
+    assert b62_ht_hash_mix(0xDEADBEEFu32, 0u32) == 0xE2C31C01u32
+    assert b62_ht_block_slot(0u32) == 0u64
+    assert b62_ht_block_slot(127u32) == 127u64
+    assert b62_ht_block_slot(128u32) == (1u64 << 32u64)
+    assert b62_ht_block_slot(129u32) == ((1u64 << 32u64) | 1u64)
+    assert b62_ht_block_slot(255u32) == ((1u64 << 32u64) | 127u64)
+    assert b62_ht_block_slot(256u32) == ((1u64 << 32u64) | 128u64)
+
+    // RtlConvertSidToUnicodeString vectors & QUIRK-SID-0001
+    let sout: [u16; 64] = [0u16; 64]
+    let slen: [u16; 1] = [0u16]
+
+    // rev=1, auth=0, subs=[] -> "S-1-0" (min max_bytes=12; max_bytes=10 overflows!)
+    let sd0: [u8; 8] = [1u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8]
+    let se0: [u8; 5] = [83u8,45u8,49u8,45u8,48u8]
+    assert b62_sid_to_u16_slice(sd0, 10u16, mut sout, mut slen) == STATUS_BUFFER_OVERFLOW_B62
+    assert b62_sid_to_u16_slice(sd0, 12u16, mut sout, mut slen) == 0i32 && b62_t_u16_eq_ascii(sout, slen[0u64], se0, 5u64)
+
+    // rev=1, auth=5, subs=[18] -> "S-1-5-18"
+    let sd1: [u8; 12] = [1u8,1u8,0u8,0u8,0u8,0u8,0u8,5u8,18u8,0u8,0u8,0u8]
+    let se1: [u8; 8] = [83u8,45u8,49u8,45u8,53u8,45u8,49u8,56u8]
+    assert b62_sid_to_u16_slice(sd1, 16u16, mut sout, mut slen) == STATUS_BUFFER_OVERFLOW_B62
+    assert b62_sid_to_u16_slice(sd1, 18u16, mut sout, mut slen) == 0i32 && b62_t_u16_eq_ascii(sout, slen[0u64], se1, 8u64)
+
+    // rev=1, auth=0x00010000000A, subs=[1] -> "S-1-0x10000000A-1" (uppercase hex!)
+    let sd2: [u8; 12] = [1u8,1u8,0u8,1u8,0u8,0u8,0u8,0x0Au8,1u8,0u8,0u8,0u8]
+    let se2: [u8; 17] = [83u8,45u8,49u8,45u8,48u8,120u8,49u8,48u8,48u8,48u8,48u8,48u8,48u8,48u8,65u8,45u8,49u8]
+    assert b62_sid_to_u16_slice(sd2, 128u16, mut sout, mut slen) == 0i32 && b62_t_u16_eq_ascii(sout, slen[0u64], se2, 17u64)
+
+    // rev=1, auth=0xFFFFFFFFFFFF, subs=[0xFFFFFFFF] -> "S-1-0xFFFFFFFFFFFF-4294967295"
+    let sd3: [u8; 12] = [1u8,1u8,0xFFu8,0xFFu8,0xFFu8,0xFFu8,0xFFu8,0xFFu8,0xFFu8,0xFFu8,0xFFu8,0xFFu8]
+    let se3: [u8; 29] = [
+        83u8,45u8,49u8,45u8,48u8,120u8,
+        70u8,70u8,70u8,70u8,70u8,70u8,70u8,70u8,70u8,70u8,70u8,70u8,
+        45u8,52u8,50u8,57u8,52u8,57u8,54u8,55u8,50u8,57u8,53u8,
+    ]
+    assert b62_sid_to_u16_slice(sd3, 128u16, mut sout, mut slen) == 0i32 && b62_t_u16_eq_ascii(sout, slen[0u64], se3, 29u64)
+
+    // rev=2 -> STATUS_INVALID_SID
+    let sd4: [u8; 12] = [2u8,1u8,0u8,0u8,0u8,0u8,0u8,5u8,18u8,0u8,0u8,0u8]
+    assert b62_sid_to_u16_slice(sd4, 128u16, mut sout, mut slen) == STATUS_INVALID_SID_B62
+}
