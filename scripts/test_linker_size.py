@@ -4847,6 +4847,8 @@ entry_alloca:
             "declare void @fear_seh_enter_5ef$a(i64)\n"
             "declare void @fear_seh_enter_5e5$a(i64)\n"
             "declare void @fear_seh_enter_5ef_fin$a(i64, i64, i64)\n"
+            "declare void @fear_seh_enter_bc34$a(i64)\n"
+            "declare void @fear_seh_enter_bc5b$a(i64, i64)\n"
             "declare void @fear_seh_leave$a(i64)\n"
             "declare i64 @fear_seh_hit$a(i64)\n"
             "declare i64 @fear_seh_code$a()\n"
@@ -4884,12 +4886,30 @@ entry_alloca:
             "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
             "  ret i64 %h\n"
             "}\n"
+            "define dso_local x86_64_sysvcc i64 @f_bc34(ptr %arg_0) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_bc34$a(i64 1)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
+            "define dso_local x86_64_sysvcc i64 @f_bc5b(ptr %arg_0) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_bc5b$a(i64 1, i64 120)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
         )
         out_ir, n_sc = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
-        self.assertEqual(n_sc, 4)
+        self.assertEqual(n_sc, 6)
         self.assertIn("[ptr @__pn_seh_flt_rpc]", out_ir)
         self.assertIn("[ptr @__pn_seh_flt_5ef]", out_ir)
         self.assertIn("[ptr @__pn_seh_flt_5e5]", out_ir)
+        self.assertIn("[ptr @__pn_seh_flt_bc34]", out_ir)
+        self.assertIn("[ptr @__pn_seh_flt_bc5b_00000078]", out_ir)
         self.assertIn("@__nt_rva_0 = external dso_local global i8", out_ir)
         self.assertIn("unwind label %seh_disp_fin_shared", out_ir)
         self.assertNotIn("[ptr null]", out_ir)
