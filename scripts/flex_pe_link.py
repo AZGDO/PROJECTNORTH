@@ -12613,12 +12613,14 @@ def build_payload_dll(
                     n_da = 0
                     n_ds = 0
                     _dt_pre = 0.0
+                    n_erel_pre = 0
                     if pathlib.Path(llvm_dis_exe).is_file():
                         _t_pre = time.perf_counter()
                         bbe.run([llvm_dis_exe, str(full_bc), "-o", str(full_ll)])
                         dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
                         dm_txt, n_hs_fn, n_hs_ops, n_hs_b = _hoist_sargs_from_lkf_ir(dm_txt)
                         dm_txt, n_lp_fn, n_lp_ops = _promote_lkf_slots_ir(dm_txt, lkf_preserves_arg0)
+                        dm_txt, n_erel_pre = _elide_lkf_enter_reload_ir(dm_txt)
                         dm_txt, n_nv_fn, n_nv_ld, n_nv_st = _strip_private_frame_volatile_ir(dm_txt)
                         dm_txt, n_sv = _convert_internal_fastcc_to_sysv(dm_txt, api_syms=api_set)
                         dm_txt, n_vw_ops, n_vw_hlp, n_vw_w64 = _specialize_fear_vec_sse2_ir(dm_txt)
@@ -12661,10 +12663,11 @@ def build_payload_dll(
                             include_outlined=True,
                         )
                         ol_ir_txt, de_renames, n_de_nm, n_de_ns, n_de_nr = _downgrade_de_mem_modes_ir(ol_ir_txt)
+                        ol_ir_txt, n_erel = _elide_lkf_enter_reload_ir(ol_ir_txt)
+                        n_erel += n_erel_pre
                         ol_ir_txt, n_nv2_fn, n_nv2_ld, n_nv2_st = _strip_private_frame_volatile_ir(ol_ir_txt)
                         ol_ir_txt, n_sp0_c, n_sp0_ld = _scrub_sp0_caller_sp_ir(ol_ir_txt)
                         ol_ir_txt, n_zp_def, n_zp_call = _scrub_zero_p0_calls_ir(ol_ir_txt)
-                        ol_ir_txt, n_erel = _elide_lkf_enter_reload_ir(ol_ir_txt)
                         _pre_lkf_ok = set(lkf_preserves_arg0) | _find_lkf_preserves_arg0_any(ol_ir_txt)
                         for _mm_ck in _LKF_ANY_FN_DEF_RE.finditer(ol_ir_txt):
                             _nm_ck, _bd_ck = _mm_ck.group(2), _mm_ck.group(3)
