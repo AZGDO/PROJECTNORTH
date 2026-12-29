@@ -4300,3 +4300,196 @@ test "batch66 HashTable, Unicode, SidEx and Affinity" {
     assert b66_find_first_set_left_affinity_slice(2u16, zero_bm, map) == 0xFFFF_FFFFu32
 }
 
+// ===========================================================================
+// Batch-67 unit tests (every Python-verified vector in NT-BATCH67-0001.md)
+// ===========================================================================
+
+test "batch67 MmAdvanceMdl vectors" {
+    // Error paths: adv >= ByteCount leaves MDL & global flag untouched
+    let f1: [u64; 6] = [0x1u64, 0x10000u64, 0x10000u64, 0x200u64, 0u64, 0u64]
+    let p1: [u64; 1] = [0x10u64]
+    assert b67_mm_advance_mdl_slice(mut f1, mut p1, 0x200u32) == STATUS_INVALID_PARAMETER_2_B67
+    assert f1[1u64] == 0x10000u64 && f1[3u64] == 0x200u64 && f1[5u64] == 0u64 && p1[0u64] == 0x10u64
+    assert b67_mm_advance_mdl_slice(mut f1, mut p1, 0x201u32) == STATUS_INVALID_PARAMETER_2_B67
+    assert f1[5u64] == 0u64
+
+    // Sub-page advance with MDL_MAPPED_TO_SYSTEM_VA set
+    let f2: [u64; 6] = [0x1u64, 0x10100u64, 0x10000u64, 0x1000u64, 0x100u64, 0u64]
+    let p2: [u64; 2] = [0xAu64, 0xBu64]
+    assert b67_mm_advance_mdl_slice(mut f2, mut p2, 0x200u32) == 0i32
+    assert f2[0u64] == 0x1u64 && f2[1u64] == 0x10300u64 && f2[2u64] == 0x10000u64
+    assert f2[3u64] == 0xE00u64 && f2[4u64] == 0x300u64 && f2[5u64] == 1u64
+    assert p2[0u64] == 0xAu64 && p2[1u64] == 0xBu64
+
+    // Same with flags=0 -> MappedSystemVa unchanged
+    let f3: [u64; 6] = [0x0u64, 0x10100u64, 0x10000u64, 0x1000u64, 0x100u64, 0u64]
+    assert b67_mm_advance_mdl_slice(mut f3, mut p2, 0x200u32) == 0i32
+    assert f3[1u64] == 0x10100u64 && f3[3u64] == 0xE00u64 && f3[4u64] == 0x300u64 && f3[5u64] == 1u64
+
+    // Crossing page boundary from non-zero ByteOffset
+    let f4: [u64; 6] = [0x1u64, 0x10F00u64, 0x10000u64, 0x2000u64, 0xF00u64, 0u64]
+    let p4: [u64; 3] = [0x10u64, 0x20u64, 0x30u64]
+    assert b67_mm_advance_mdl_slice(mut f4, mut p4, 0x200u32) == 0i32
+    assert f4[0u64] == 0x201u64 && f4[1u64] == 0x11100u64 && f4[2u64] == 0x11000u64
+    assert f4[3u64] == 0x1E00u64 && f4[4u64] == 0x100u64 && f4[5u64] == 1u64
+    assert p4[0u64] == 0x20u64 && p4[1u64] == 0x30u64 && p4[2u64] == 0x8000_0000_0000_0010u64
+
+    // Advancing 1 full page + 0x200 from ByteOffset=0
+    let f5: [u64; 6] = [0x1u64, 0x20000u64, 0x20000u64, 0x3000u64, 0u64, 0u64]
+    let p5: [u64; 3] = [0x1u64, 0x2u64, 0x3u64]
+    assert b67_mm_advance_mdl_slice(mut f5, mut p5, 0x1200u32) == 0i32
+    assert f5[0u64] == 0x201u64 && f5[1u64] == 0x21200u64 && f5[2u64] == 0x21000u64
+    assert f5[3u64] == 0x1E00u64 && f5[4u64] == 0x200u64 && f5[5u64] == 1u64
+    assert p5[0u64] == 0x2u64 && p5[1u64] == 0x3u64 && p5[2u64] == 0x8000_0000_0000_0001u64
+
+    // Already-rotated MDL (0x200 set) scans past sentinel
+    let f6: [u64; 6] = [0x201u64, 0x20000u64, 0x20000u64, 0x2000u64, 0u64, 0u64]
+    let p6: [u64; 4] = [0x2u64, 0x3u64, 0x4u64, 0x8000_0000_0000_0001u64]
+    assert b67_mm_advance_mdl_slice(mut f6, mut p6, 0x1000u32) == 0i32
+    assert f6[0u64] == 0x201u64 && f6[1u64] == 0x21000u64 && f6[2u64] == 0x21000u64
+    assert f6[3u64] == 0x1000u64 && f6[4u64] == 0u64 && f6[5u64] == 1u64
+    assert p6[0u64] == 0x3u64 && p6[1u64] == 0x4u64 && p6[2u64] == 0x1u64 && p6[3u64] == 0x8000_0000_0000_0002u64
+
+    // adv=0 sets global flag and leaves fields unchanged
+    let f7: [u64; 6] = [0x1u64, 0x20000u64, 0x20000u64, 0x2000u64, 0u64, 0u64]
+    let p7: [u64; 2] = [0x1u64, 0x2u64]
+    assert b67_mm_advance_mdl_slice(mut f7, mut p7, 0u32) == 0i32
+    assert f7[0u64] == 0x1u64 && f7[1u64] == 0x20000u64 && f7[3u64] == 0x2000u64 && f7[5u64] == 1u64
+}
+
+test "batch67 RtlFindRange init and RtlLocateSupervisorFeature vectors" {
+    let se: [u64; 2] = [0u64; 2]
+    assert b67_find_range_init(0x0u64, 0x1000u64, 0x100u64, 0x100u64, mut se) == 0i32
+    assert se[0u64] == 0xF00u64 && se[1u64] == 0xFFFu64
+    assert b67_find_range_init(0x100u64, 0x1050u64, 0x100u64, 0x100u64, mut se) == 0i32
+    assert se[0u64] == 0xF00u64 && se[1u64] == 0xFFFu64
+    assert b67_find_range_init(0x1000u64, 0x10FFu64, 0x100u64, 0x200u64, mut se) == 0i32
+    assert se[0u64] == 0x1000u64 && se[1u64] == 0x10FFu64
+    assert b67_find_range_init(0x1000u64, 0x0FFFu64, 0x100u64, 0x100u64, mut se) == STATUS_INVALID_PARAMETER_B67
+    assert b67_find_range_init(0x0u64, 0x1000u64, 0x100u64, 0u64, mut se) == STATUS_INVALID_PARAMETER_B67
+
+    // RtlLocateSupervisorFeature (§3.4 vectors)
+    let sizes: [u32; 16] = [0u32; 16]
+    sizes[2u64] = 0x100u32
+    sizes[11u64] = 0x10u32
+    sizes[12u64] = 0x18u32
+    let sup = (1u64 << 2u64) | (1u64 << 11u64) | (1u64 << 12u64)
+    let comp = 0x8000_0000_0000_0000u64 | sup
+    let ol: [u32; 2] = [0u32; 2]
+
+    assert !b67_locate_supervisor_feature_pure(sup, comp, sup, 2u32, 0u64, sizes, 1u32, mut ol)
+    assert !b67_locate_supervisor_feature_pure(sup, sup, sup, 2u32, 0u64, sizes, 12u32, mut ol)
+    assert !b67_locate_supervisor_feature_pure(sup, comp, sup, 0u32, 0u64, sizes, 12u32, mut ol)
+    assert b67_locate_supervisor_feature_pure(sup, comp, sup, 2u32, 0u64, sizes, 11u32, mut ol)
+    assert ol[0u64] == 320u32 && ol[1u64] == 16u32
+    assert b67_locate_supervisor_feature_pure(sup, comp, sup, 2u32, 0u64, sizes, 12u32, mut ol)
+    assert ol[0u64] == 336u32 && ol[1u64] == 24u32
+    assert b67_locate_supervisor_feature_pure(sup, comp, sup, 2u32, 1u64 << 12u64, sizes, 12u32, mut ol)
+    assert ol[0u64] == 384u32 && ol[1u64] == 24u32
+    let comp_no_avx = 0x8000_0000_0000_0000u64 | (1u64 << 11u64) | (1u64 << 12u64)
+    assert b67_locate_supervisor_feature_pure(sup, comp_no_avx, sup, 2u32, 0u64, sizes, 12u32, mut ol)
+    assert ol[0u64] == 80u32 && ol[1u64] == 24u32
+}
+
+test "batch67 UTF-8/UTF-16 sizing, GUID format, HashUnicodeString, ps_bytes, NV flush, AffinityCopy" {
+    // UTF-16 -> UTF-8 sizing (§4.2)
+    let sz: [u32; 1] = [0u32]
+    let u_empty: [u16; 1] = [0u16]
+    assert b67_unicode_to_utf8_len_slice(u_empty, 0u64, mut sz) == 0i32 && sz[0u64] == 0u32
+    let u_hello: [u16; 5] = [0x48u16, 0x65u16, 0x6Cu16, 0x6Cu16, 0x6Fu16]
+    assert b67_unicode_to_utf8_len_slice(u_hello, 5u64, mut sz) == 0i32 && sz[0u64] == 5u32
+    let u_eacute: [u16; 1] = [0x00E9u16]
+    assert b67_unicode_to_utf8_len_slice(u_eacute, 1u64, mut sz) == 0i32 && sz[0u64] == 2u32
+    let u_cjk: [u16; 1] = [0x4E2Du16]
+    assert b67_unicode_to_utf8_len_slice(u_cjk, 1u64, mut sz) == 0i32 && sz[0u64] == 3u32
+    let u_emoji: [u16; 2] = [0xD83Du16, 0xDE00u16]
+    assert b67_unicode_to_utf8_len_slice(u_emoji, 2u64, mut sz) == 0i32 && sz[0u64] == 4u32
+    let u_bad: [u16; 1] = [0xD83Du16]
+    assert b67_unicode_to_utf8_len_slice(u_bad, 1u64, mut sz) == STATUS_SOME_NOT_MAPPED_B67 && sz[0u64] == 3u32
+
+    // UTF-8 -> UTF-16 sizing (§4.3)
+    let b_empty: [u8; 1] = [0u8]
+    assert b67_utf8_to_unicode_len_slice(b_empty, 0u64, mut sz) == 0i32 && sz[0u64] == 0u32
+    let b_hello: [u8; 5] = [0x48u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8]
+    assert b67_utf8_to_unicode_len_slice(b_hello, 5u64, mut sz) == 0i32 && sz[0u64] == 10u32
+    let b_eacute: [u8; 2] = [0xC3u8, 0xA9u8]
+    assert b67_utf8_to_unicode_len_slice(b_eacute, 2u64, mut sz) == 0i32 && sz[0u64] == 2u32
+    let b_cjk: [u8; 3] = [0xE4u8, 0xB8u8, 0xADu8]
+    assert b67_utf8_to_unicode_len_slice(b_cjk, 3u64, mut sz) == 0i32 && sz[0u64] == 2u32
+    let b_emoji: [u8; 4] = [0xF0u8, 0x9Fu8, 0x98u8, 0x80u8]
+    assert b67_utf8_to_unicode_len_slice(b_emoji, 4u64, mut sz) == 0i32 && sz[0u64] == 4u32
+    let b_bad: [u8; 1] = [0xFFu8]
+    assert b67_utf8_to_unicode_len_slice(b_bad, 1u64, mut sz) == STATUS_SOME_NOT_MAPPED_B67 && sz[0u64] == 2u32
+
+    // RtlStringFromGUIDEx (§4.4)
+    let d4: [u8; 8] = [0x11u8, 0x22u8, 0x33u8, 0x44u8, 0x55u8, 0x66u8, 0x77u8, 0x88u8]
+    let g_out: [u16; 39] = [0u16; 39]
+    b67_format_guid_u16(0x1234_5678u32, 0x9ABCu16, 0xDEF0u16, d4, mut g_out)
+    assert g_out[0u64] == 0x7Bu16 && g_out[1u64] == 0x31u16 && g_out[8u64] == 0x38u16
+    assert g_out[9u64] == 0x2Du16 && g_out[10u64] == 0x39u16 && g_out[11u64] == 0x61u16
+    assert g_out[14u64] == 0x2Du16 && g_out[15u64] == 0x64u16 && g_out[18u64] == 0x30u16
+    assert g_out[19u64] == 0x2Du16 && g_out[20u64] == 0x31u16 && g_out[23u64] == 0x32u16
+    assert g_out[24u64] == 0x2Du16 && g_out[25u64] == 0x33u16 && g_out[36u64] == 0x38u16
+    assert g_out[37u64] == 0x7Du16 && g_out[38u64] == 0u16
+
+    // RtlHashUnicodeString (§4.5)
+    let h: [u32; 1] = [0u32]
+    assert b67_hash_unicode_slice(u_empty, 0u64, false, 0u32, mut h) == 0i32 && h[0u64] == 0x0000_0000u32
+    let s_abc: [u16; 3] = [0x61u16, 0x62u16, 0x63u16]
+    let s_ABC: [u16; 3] = [0x41u16, 0x42u16, 0x43u16]
+    assert b67_hash_unicode_slice(s_abc, 3u64, false, 0u32, mut h) == 0i32 && h[0u64] == 0x3025_F862u32
+    assert b67_hash_unicode_slice(s_abc, 3u64, true, 0u32, mut h) == 0i32 && h[0u64] == 0x2044_0042u32
+    assert b67_hash_unicode_slice(s_ABC, 3u64, false, 1u32, mut h) == 0i32 && h[0u64] == 0x2044_0042u32
+    let s_nt: [u16; 12] = [
+        0x4Eu16, 0x74u16, 0x43u16, 0x72u16, 0x65u16, 0x61u16,
+        0x74u16, 0x65u16, 0x46u16, 0x69u16, 0x6Cu16, 0x65u16,
+    ]
+    assert b67_hash_unicode_slice(s_nt, 12u64, true, 1u32, mut h) == 0i32 && h[0u64] == 0x778A_657Eu32
+    let s_sys: [u16; 8] = [0x53u16, 0x79u16, 0x73u16, 0x74u16, 0x65u16, 0x6Du16, 0x33u16, 0x32u16]
+    assert b67_hash_unicode_slice(s_sys, 8u64, false, 0u32, mut h) == 0i32 && h[0u64] == 0x6722_19AEu32
+    assert b67_hash_unicode_slice(s_sys, 8u64, true, 0u32, mut h) == 0i32 && h[0u64] == 0x7E10_398Eu32
+    h[0u64] = 0xDEADu32
+    assert b67_hash_unicode_slice(s_abc, 1u64, false, 2u32, mut h) == STATUS_INVALID_PARAMETER_B67 && h[0u64] == 0u32
+
+    // SeAppendPrivileges ps_bytes (§5.1)
+    assert b67_ps_bytes_count(0u32) == 8u32
+    assert b67_ps_bytes_count(1u32) == 20u32
+    assert b67_ps_bytes_count(2u32) == 32u32
+    assert b67_ps_bytes_count(3u32) == 44u32
+    assert b67_ps_bytes_count(4u32) == 56u32
+    assert b67_ps_bytes_count(5u32) == 68u32
+
+    // RtlFlushNonVolatileMemory line enumeration (§5.3)
+    let lines: [u64; 4] = [0u64; 4]
+    let meta: [u64; 2] = [0u64; 2]
+    assert b67_nv_flush_lines_pure(0u64, 0x1000u64, 16u64, 0u32, 64u64, mut lines, mut meta) == STATUS_INVALID_PARAMETER_B67
+    assert meta[0u64] == 0u64 && meta[1u64] == 0u64
+    assert b67_nv_flush_lines_pure(1u64, 0x1000u64, 16u64, 0u32, 64u64, mut lines, mut meta) == 0i32
+    assert meta[0u64] == 0u64 && meta[1u64] == 0u64
+    assert b67_nv_flush_lines_pure(3u64, 0x1020u64, 0x40u64, 0u32, 64u64, mut lines, mut meta) == 0i32
+    assert meta[0u64] == 2u64 && meta[1u64] == 1u64 && lines[0u64] == 0x1000u64 && lines[1u64] == 0x1040u64
+    assert b67_nv_flush_lines_pure(3u64, 0x1020u64, 0x40u64, 1u32, 64u64, mut lines, mut meta) == 0i32
+    assert meta[0u64] == 2u64 && meta[1u64] == 0u64 && lines[0u64] == 0x1000u64 && lines[1u64] == 0x1040u64
+    assert b67_nv_flush_lines_pure(3u64, 0x1000u64, 0u64, 0u32, 64u64, mut lines, mut meta) == 0i32
+    assert meta[0u64] == 0u64 && meta[1u64] == 1u64
+
+    // KeCopyAffinityEx2 (§5.4)
+    let ameta: [u32; 3] = [0u32; 3]
+    let d1: [u64; 4] = [0xFFu64; 4]
+    let src2: [u64; 2] = [0xAAu64, 0xBBu64]
+    b67_copy_affinity_ex2_slice(4u16, mut d1, 2u16, src2, mut ameta)
+    assert ameta[0u64] == 2u32 && ameta[1u64] == 4u32 && ameta[2u64] == 0u32
+    assert d1[0u64] == 0xAAu64 && d1[1u64] == 0xBBu64 && d1[2u64] == 0u64 && d1[3u64] == 0u64
+
+    let d2: [u64; 2] = [0xFFu64; 2]
+    let src4: [u64; 4] = [0xAAu64, 0xBBu64, 0xCCu64, 0xDDu64]
+    b67_copy_affinity_ex2_slice(2u16, mut d2, 4u16, src4, mut ameta)
+    assert ameta[0u64] == 2u32 && ameta[1u64] == 2u32 && ameta[2u64] == 0u32
+    assert d2[0u64] == 0xAAu64 && d2[1u64] == 0xBBu64
+
+    let d3: [u64; 2] = [0xFFu64; 2]
+    b67_copy_affinity_ex2_slice(2u16, mut d3, 0u16, src2, mut ameta)
+    assert ameta[0u64] == 0u32 && ameta[1u64] == 2u32 && ameta[2u64] == 0u32
+    assert d3[0u64] == 0u64 && d3[1u64] == 0u64
+}
+
