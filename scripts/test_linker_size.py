@@ -4694,6 +4694,60 @@ entry_alloca:
             self.assertIn("cleanupret from %__seh_cp_fin unwind to caller", out_ir)
             self.assertIn("@flex_sysv_call_x64_sp0(", out_ir)
 
+    def test_seh_eq_imm_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "declare void @risky(i64)\n"
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_eq$deadbeef"(i64, i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64)\n'
+            "define dso_local x86_64_sysvcc i64 @flex_nx_0_3aac60(ptr %arg_0, i64 %a0) nounwind {\n"
+            "entry:\n"
+            "  br label %bb_1\n"
+            "bb_1:\n"
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_eq$deadbeef"(i64 1, i64 3221225873)\n'
+            "  call void @risky(i64 %a0)\n"
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 1)\n'
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out_ir, n = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
+        self.assertEqual(n, 1)
+        self.assertIn("catchpad within %__seh_cs_0 [ptr @__pn_seh_flt_eq_c0000191]", out_ir)
+        self.assertIn("define linkonce_odr hidden win64cc i32 @__pn_seh_flt_eq_c0000191(", out_ir)
+        self.assertIn("icmp eq i32 %ec, -1073741423", out_ir)
+
+    def test_seh_596_localescape_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "declare void @risky(i64)\n"
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_596$deadbeef"(i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64)\n'
+            "define dso_local x86_64_sysvcc i64 @flex_nx_0_aaf500(ptr %arg_0, i64 %a0) nounwind {\n"
+            "entry:\n"
+            "  br label %bb_1\n"
+            "bb_1:\n"
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_596$deadbeef"(i64 1)\n'
+            "  call void @risky(i64 %a0)\n"
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 1)\n'
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out_ir, n = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
+        self.assertEqual(n, 1)
+        self.assertIn("call void (...) @llvm.localescape(ptr %__seh_ec32)", out_ir)
+        self.assertIn("catchpad within %__seh_cs_0 [ptr @__pn_seh_flt_596_flex_nx_0_aaf500]", out_ir)
+        self.assertIn("llvm.localrecover(ptr @flex_nx_0_aaf500, ptr %frame, i32 0)", out_ir)
+        self.assertIn("load i32, ptr %__seh_ec32, align 4", out_ir)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "t.ll"
+            obj_p = pathlib.Path(td) / "t.obj"
+            ll_p.write_text(out_ir)
+            r = subprocess.run(
+                ["clang", "-c", "-O2", "-target", "x86_64-pc-windows-msvc", str(ll_p), "-o", str(obj_p)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
 
 
 
