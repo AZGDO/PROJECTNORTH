@@ -9784,9 +9784,10 @@ def _lower_seh_except1_ir(
                     else ("a40" if "fear_seh_enter_a40$" in ln else ("596" if "fear_seh_enter_596$" in ln else ""))
                 )
                 if "fear_seh_enter_eq$" in ln:
-                    em = re.search(r'fear_seh_enter_eq\$[^"]*"\([^,]+,\s*i64\s+(?:noundef\s+)?(-?\d+)\s*\)', ln)
-                    if em is not None:
-                        s_eq_imm = int(em.group(1)) & 0xFFFFFFFF
+                    em = re.search(r'fear_seh_enter_eq\$[^\s("]*"?\([^,]+,\s*i64\s+(?:noundef\s+)?(-?\d+)\s*\)', ln)
+                    if em is None:
+                        raise RuntimeError(f"failed to parse fear_seh_enter_eq immediate: {ln.strip()}")
+                    s_eq_imm = int(em.group(1)) & 0xFFFFFFFF
             elif "fear_seh_leave$" in ln and in_s:
                 spans.append((s_beg, idx, s_calls, s_mem, s_pm, s_fsrtl, s_fin, s_fin_e1, s_exc_fin, s_eq_imm, s_st_kind))
                 in_s = False
@@ -12378,9 +12379,9 @@ def build_payload_dll(
                         _t_pre = time.perf_counter()
                         bbe.run([llvm_dis_exe, str(full_bc), "-o", str(full_ll)])
                         dm_txt, n_da, n_ds = _eliminate_dead_mem_and_args(full_ll.read_text(encoding="utf-8"))
-                        dm_txt, n_nv_fn, n_nv_ld, n_nv_st = _strip_private_frame_volatile_ir(dm_txt)
                         dm_txt, n_hs_fn, n_hs_ops, n_hs_b = _hoist_sargs_from_lkf_ir(dm_txt)
                         dm_txt, n_lp_fn, n_lp_ops = _promote_lkf_slots_ir(dm_txt, lkf_preserves_arg0)
+                        dm_txt, n_nv_fn, n_nv_ld, n_nv_st = _strip_private_frame_volatile_ir(dm_txt)
                         dm_txt, n_sv = _convert_internal_fastcc_to_sysv(dm_txt, api_syms=api_set)
                         dm_txt, n_vw_ops, n_vw_hlp, n_vw_w64 = _specialize_fear_vec_sse2_ir(dm_txt)
                         dm_txt, n_gs_ro = _mark_gs_base_readonly_ir(dm_txt)

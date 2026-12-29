@@ -4715,6 +4715,10 @@ entry_alloca:
         self.assertIn("catchpad within %__seh_cs_0 [ptr @__pn_seh_flt_eq_c0000191]", out_ir)
         self.assertIn("define linkonce_odr hidden win64cc i32 @__pn_seh_flt_eq_c0000191(", out_ir)
         self.assertIn("icmp eq i32 %ec, -1073741423", out_ir)
+        ir_unq = ir.replace('@"blood$fear_out_fear_out.fear_seh_enter_eq$deadbeef"', "@blood$fear_out_fear_out.fear_seh_enter_eq$deadbeef")
+        out_unq, n_unq = fpl._lower_seh_except1_ir(ir_unq, eh_asynch=False)
+        self.assertEqual(n_unq, 1)
+        self.assertIn("catchpad within %__seh_cs_0 [ptr @__pn_seh_flt_eq_c0000191]", out_unq)
 
     def test_seh_596_localescape_lowering(self) -> None:
         ir = (
