@@ -5215,6 +5215,61 @@ exit:
         self.assertIn("br label %bb_4", out)
         self.assertIn("br label %bb_5", out)
 
+    def test_dedup_plain_xdata_pe_dll(self) -> None:
+        # Plain UNWIND_INFO v1 (4 bytes each, flags=0, 0 codes) + 1 handler UNWIND_INFO (flags=1, 1 scope).
+        uw_plain_a = bytes([0x01, 0x00, 0x00, 0x00])
+        uw_plain_b = bytes([0x01, 0x04, 0x01, 0x00, 0x04, 0x42, 0x00, 0x00])
+        uw_eh = struct.pack("<BBBBIIIIIIII", 0x09, 0x00, 0x00, 0x00, 0x1000, 1, 0x1000, 0x1010, 0x1020, 0x1030, 0, 0)[:28]
+        # Build .rdata tail with 256 dup copies of uw_plain_a to cross a 512B file_align sector.
+        rd_prefix = b"\xAA" * 16
+        tail = uw_plain_a * 200 + uw_eh + uw_plain_b + uw_plain_a
+        rdata = rd_prefix + tail
+        rd_vrva = 0x2000
+        min_uw = rd_vrva + len(rd_prefix)
+        # Emit .pdata referencing first uw_plain_a, a dup, uw_eh, uw_plain_b, and trailing uw_plain_a.
+        pd_entries = []
+        for i in range(200):
+            pd_entries.append((0x1000 + i * 4, 0x1004 + i * 4, min_uw + i * 4))
+        eh_rva = min_uw + 200 * 4
+        b_rva = eh_rva + len(uw_eh)
+        last_a_rva = b_rva + len(uw_plain_b)
+        pd_entries.append((0x1800, 0x1820, eh_rva))
+        pd_entries.append((0x1820, 0x1840, b_rva))
+        pd_entries.append((0x1840, 0x1850, last_a_rva))
+        pdata = b"".join(struct.pack("<III", b, e, u) for b, e, u in pd_entries)
+        pe_bytes = _build_synthetic_pe(
+            image_base=0x140000000,
+            sections=[
+                (".text", 0x1000, 0x900, b"\x90" * 0x900, fpl.IMAGE_SCN_CNT_CODE | fpl.IMAGE_SCN_MEM_EXECUTE | fpl.IMAGE_SCN_MEM_READ),
+                (".rdata", rd_vrva, len(rdata), rdata, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+                (".pdata", 0x3000, len(pdata), pdata, fpl.IMAGE_SCN_CNT_INITIALIZED_DATA | fpl.IMAGE_SCN_MEM_READ),
+            ],
+            file_align=0x200,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            p = pathlib.Path(td) / "pay.dll"
+            p.write_bytes(pe_bytes)
+            orig_len = len(pe_bytes)
+            mg, vs, rs = fpl._dedup_plain_xdata_pe_dll(p)
+            self.assertEqual(mg, 200)
+            self.assertEqual(vs, 200 * 4)
+            self.assertGreater(rs, 0)
+            self.assertEqual(p.stat().st_size, orig_len - rs)
+            # Re-verify .pdata unwind RVAs all point to identical blobs.
+            new_b = p.read_bytes()
+            pe = struct.unpack_from("<I", new_b, 0x3C)[0]
+            opt = pe + 24
+            sec_tbl = opt + struct.unpack_from("<H", new_b, pe + 20)[0]
+            rd_s = struct.unpack_from("<IIII", new_b, sec_tbl + 40 + 8)
+            pd_s = struct.unpack_from("<IIII", new_b, sec_tbl + 80 + 8)
+            for idx in (0, 199, 202):
+                u = struct.unpack_from("<I", new_b, pd_s[3] + idx * 12 + 8)[0]
+                off = rd_s[3] + (u - rd_s[1])
+                self.assertEqual(new_b[off : off + 4], uw_plain_a)
+            eh_u = struct.unpack_from("<I", new_b, pd_s[3] + 200 * 12 + 8)[0]
+            eh_off = rd_s[3] + (eh_u - rd_s[1])
+            self.assertEqual(new_b[eh_off : eh_off + len(uw_eh)], uw_eh)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

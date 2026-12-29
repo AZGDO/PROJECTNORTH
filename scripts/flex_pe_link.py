@@ -53,7 +53,7 @@ DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
 NATIVE_IR_POSTPASS_VERSION = "native_v94_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
-PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
+PAYLOAD_CACHE_VERSION = "payload_dll_v41_xddedup_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
 SUP_OBJ_CACHE_VERSION = "sup_obj_v58_ozflags_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
@@ -13701,11 +13701,159 @@ def build_payload_dll(
         tmp_sc.replace(cached_sidecar)
     elif payload_sidecar.exists():
         payload_sidecar.unlink()
+    xd_mg, xd_vs, xd_rs = _dedup_plain_xdata_pe_dll(payload_dll)
+    if xd_mg:
+        print(f"  plain .xdata dedup: merged={xd_mg:,} virt_saved={xd_vs:,} B raw_saved={xd_rs:,} B")
     tmp_dll = pay_cache_dir / f".{pay_digest}.{os.getpid()}.{threading.get_ident()}.tmp"
     shutil.copyfile(payload_dll, tmp_dll)
     tmp_dll.replace(cached_dll)
     print(f"[flex-pe-link] linked payload.dll ({payload_dll.stat().st_size:,} B, {len(uniq_exports)} exports) in {(time.perf_counter()-t_lnk)*1000:.0f} ms")
     return payload_dll, rt_objs, kept_ir
+
+
+def _dedup_plain_xdata_pe_dll(dll_path: pathlib.Path) -> tuple[int, int, int]:
+    """Deduplicate identical plain (flags == 0) Win64 UNWIND_INFO records packed at the
+    tail of `.rdata` inside a linked `payload.dll`, rewriting `.pdata` UnwindInfoAddress
+    RVAs and compacting `.rdata` raw size in place.
+
+    Strictly verifies zero gaps, zero chained UNWIND_INFO entries, and no non-`.pdata`
+    data-directory overlap with `[min_uw, rdata_end)`. Returns `(n_merged, virt_saved, raw_saved)`.
+    """
+    data = bytearray(dll_path.read_bytes())
+    if len(data) < 0x100 or data[0:2] != b"MZ":
+        return 0, 0, 0
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe + 24 + 0x70 > len(data) or data[pe : pe + 4] != b"PE\x00\x00":
+        return 0, 0, 0
+    n_sec = struct.unpack_from("<H", data, pe + 6)[0]
+    opt_sz = struct.unpack_from("<H", data, pe + 20)[0]
+    opt = pe + 24
+    if struct.unpack_from("<H", data, opt)[0] != 0x20B:
+        return 0, 0, 0
+    file_align = struct.unpack_from("<I", data, opt + 36)[0]
+    num_dd = struct.unpack_from("<I", data, opt + 108)[0]
+    if file_align == 0:
+        return 0, 0, 0
+    sec_tbl = opt + opt_sz
+    secs: list[tuple[int, str, int, int, int, int]] = []
+    rdata_info = pdata_info = None
+    for i in range(n_sec):
+        so = sec_tbl + i * 40
+        nm = data[so : so + 8].rstrip(b"\x00").decode("ascii", errors="replace")
+        vsz, vrva, rsz, rptr = struct.unpack_from("<IIII", data, so + 8)
+        ent = (so, nm, vsz, vrva, rsz, rptr)
+        secs.append(ent)
+        if nm == ".rdata":
+            rdata_info = ent
+        elif nm == ".pdata":
+            pdata_info = ent
+    if rdata_info is None or pdata_info is None:
+        return 0, 0, 0
+    rd_so, _rd_nm, rd_vsz, rd_vrva, rd_rsz, rd_rptr = rdata_info
+    _pd_so, _pd_nm, pd_vsz, _pd_vrva, pd_rsz, pd_rptr = pdata_info
+    if pd_vsz == 0 or pd_vsz % 12 != 0 or pd_rptr + pd_vsz > len(data):
+        return 0, 0, 0
+    n_pd = pd_vsz // 12
+    uw_set: set[int] = set()
+    for i in range(n_pd):
+        _b, _e, u = struct.unpack_from("<III", data, pd_rptr + i * 12)
+        if u & 1:
+            return 0, 0, 0
+        uw_set.add(u)
+    if not uw_set:
+        return 0, 0, 0
+    uws = sorted(uw_set)
+    min_uw = uws[0]
+    rd_end = rd_vrva + rd_vsz
+    if min_uw < rd_vrva or min_uw >= rd_end:
+        return 0, 0, 0
+    # Ensure no non-.pdata data directory overlaps `[min_uw, rd_end)`.
+    for ddi in range(min(num_dd, 16)):
+        if ddi in (DATA_DIR_EXCEPTION, DATA_DIR_SECURITY):
+            continue
+        drva, dsz = struct.unpack_from("<II", data, opt + 112 + ddi * 8)
+        if drva and dsz and drva < rd_end and drva + dsz > min_uw:
+            return 0, 0, 0
+    # Require `.rdata` to be followed cleanly in file layout by remaining sections only.
+    after_secs = [s for s in secs if s[5] >= rd_rptr + rd_rsz]
+    if any(rd_rptr < s[5] < rd_rptr + rd_rsz for s in secs):
+        return 0, 0, 0
+    # Walk every record strictly with zero gaps and build compacted tail buffer.
+    new_tail = bytearray()
+    remap: dict[int, int] = {}
+    plain_seen: dict[bytes, int] = {}
+    n_merged = 0
+    for idx, u in enumerate(uws):
+        span_end = uws[idx + 1] if idx + 1 < len(uws) else rd_end
+        off = rd_rptr + (u - rd_vrva)
+        if off + 4 > rd_rptr + rd_rsz:
+            return 0, 0, 0
+        flags = data[off] >> 3
+        nc = data[off + 2]
+        if flags & 4:
+            return 0, 0, 0
+        hdr_sz = 4 + 2 * nc
+        if hdr_sz % 4:
+            hdr_sz += 2
+        if flags & 3:
+            if off + hdr_sz + 8 > rd_rptr + rd_rsz:
+                return 0, 0, 0
+            cnt = struct.unpack_from("<I", data, off + hdr_sz + 4)[0]
+            rec_sz = hdr_sz + 8 + cnt * 16
+        else:
+            rec_sz = hdr_sz
+        if u + rec_sz != span_end:
+            return 0, 0, 0
+        blob = bytes(data[off : off + rec_sz])
+        if flags == 0:
+            canon = plain_seen.get(blob)
+            if canon is not None:
+                remap[u] = canon
+                n_merged += 1
+                continue
+            new_u = min_uw + len(new_tail)
+            plain_seen[blob] = new_u
+            remap[u] = new_u
+            new_tail += blob
+        else:
+            new_u = min_uw + len(new_tail)
+            remap[u] = new_u
+            new_tail += blob
+    old_tail_sz = rd_end - min_uw
+    virt_saved = old_tail_sz - len(new_tail)
+    if n_merged == 0 or virt_saved <= 0:
+        return 0, 0, 0
+    new_rd_vsz = rd_vsz - virt_saved
+    new_rd_rsz = align_up(new_rd_vsz, file_align)
+    raw_saved = rd_rsz - new_rd_rsz
+    # Rewrite `.pdata` unwind pointers.
+    for i in range(n_pd):
+        p_off = pd_rptr + i * 12 + 8
+        old_u = struct.unpack_from("<I", data, p_off)[0]
+        struct.pack_into("<I", data, p_off, remap[old_u])
+    # Update `.rdata` bytes + headers, shift later raw sections down if raw_saved > 0.
+    tail_f_off = rd_rptr + (min_uw - rd_vrva)
+    data[tail_f_off : tail_f_off + len(new_tail)] = new_tail
+    pad_len = new_rd_rsz - new_rd_vsz
+    if raw_saved > 0 and all(s[5] >= rd_rptr + rd_rsz for s in after_secs):
+        new_data = bytearray(data[: tail_f_off + len(new_tail)])
+        new_data += b"\x00" * pad_len
+        new_data += data[rd_rptr + rd_rsz :]
+        data = new_data
+        struct.pack_into("<II", data, rd_so + 8, new_rd_vsz, rd_vrva)
+        struct.pack_into("<I", data, rd_so + 16, new_rd_rsz)
+        for s_so, _snm, _svsz, _svrva, _srsz, s_rptr in after_secs:
+            struct.pack_into("<I", data, s_so + 20, s_rptr - raw_saved)
+        sz_init = struct.unpack_from("<I", data, opt + 8)[0]
+        if sz_init >= raw_saved:
+            struct.pack_into("<I", data, opt + 8, sz_init - raw_saved)
+    else:
+        raw_saved = 0
+        end_f_off = rd_rptr + rd_rsz
+        data[tail_f_off + len(new_tail) : end_f_off] = b"\x00" * (end_f_off - (tail_f_off + len(new_tail)))
+        struct.pack_into("<I", data, rd_so + 8, new_rd_vsz)
+    dll_path.write_bytes(data)
+    return n_merged, virt_saved, raw_saved
 
 
 def _adjust_unwind_info_rvas(
