@@ -5270,6 +5270,80 @@ exit:
             eh_off = rd_s[3] + (eh_u - rd_s[1])
             self.assertEqual(new_b[eh_off : eh_off + len(uw_eh)], uw_eh)
 
+    def test_outline_seh_body_spans_ir(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$1111"(i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_pm$2222"(i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$3333"(i64)\n'
+            'declare fastcc i64 @"blood$fear_out_fear_out.fear_seh_hit$4444"(i64)\n'
+            'declare fastcc i64 @"blood$fear_out_fear_out.fear_seh_code$5555"(i64)\n'
+            'declare fastcc i64 @ext_work(ptr, i64)\n'
+            'define hidden fastcc i64 @f_multi(ptr %arg_0, i64 %arg_1) nounwind {\n'
+            'entry_alloca:\n'
+            '  %slot_1 = alloca i64, align 8\n'
+            '  %slot_2 = alloca i64, align 8\n'
+            '  store i64 7, ptr %slot_1, align 8\n'
+            '  %e1 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$1111"(i64 1)\n'
+            '  %v0 = load i64, ptr %slot_1, align 8\n'
+            '  %c0 = icmp eq i64 %v0, 0\n'
+            '  br i1 %c0, label %bb_z, label %bb_nz\n'
+            'bb_z:\n'
+            '  store i64 11, ptr %slot_1, align 8\n'
+            '  br label %bb_join\n'
+            'bb_nz:\n'
+            '  %r1 = call fastcc i64 @ext_work(ptr %arg_0, i64 %arg_1)\n'
+            '  store i64 %r1, ptr %slot_1, align 8\n'
+            '  br label %bb_join\n'
+            'bb_join:\n'
+            '  %l1 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$3333"(i64 1)\n'
+            '  %h1 = call fastcc i64 @"blood$fear_out_fear_out.fear_seh_hit$4444"(i64 1)\n'
+            '  %ec1 = call fastcc i64 @"blood$fear_out_fear_out.fear_seh_code$5555"(i64 1)\n'
+            '  %e2 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_pm$2222"(i64 1)\n'
+            '  %v2 = load i64, ptr %slot_1, align 8\n'
+            '  %r2 = call fastcc i64 @ext_work(ptr %arg_0, i64 %v2)\n'
+            '  store i64 %r2, ptr %slot_2, align 8\n'
+            '  %l2 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$3333"(i64 1)\n'
+            '  %h2 = call fastcc i64 @"blood$fear_out_fear_out.fear_seh_hit$4444"(i64 1)\n'
+            '  %outv = load i64, ptr %slot_1, align 8\n'
+            '  %out2 = load i64, ptr %slot_2, align 8\n'
+            '  %s1 = add i64 %outv, %out2\n'
+            '  %s2 = add i64 %s1, %ec1\n'
+            '  %s3 = add i64 %s2, %h1\n'
+            '  %s4 = add i64 %s3, %h2\n'
+            '  ret i64 %s4\n'
+            '}\n'
+        )
+        out, n = fpl._lower_seh_except1_ir(ir, eh_asynch=True)
+        self.assertGreater(n, 0)
+        self.assertNotIn("personality ptr @__C_specific_handler", out)
+        self.assertIn("@flex_seh_try_call1(", out)
+        self.assertIn("@flex_seh_try_pm_call1(", out)
+        self.assertEqual(out.count("define internal x86_64_sysvcc void @__pn_sehb_"), 2)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "sehb.ll"
+            s_p = pathlib.Path(td) / "sehb.s"
+            ll_p.write_text(out, encoding="utf-8")
+            opt_exe = shutil.which("opt") or "/opt/homebrew/opt/llvm/bin/opt"
+            clang = nt.require_tool("clang", nt.find_clang(), "install clang")
+            subprocess.check_call([opt_exe, "-passes=verify", "-disable-output", str(ll_p)])
+            subprocess.check_call([
+                str(clang), f"--target={fpl.TARGET_TRIPLE}", "-ffreestanding",
+                "-fno-stack-protector", "-mno-red-zone", "-march=x86-64",
+                "-mno-avx", "-mno-sse", "-mno-sse2", "-Oz", "-Wno-override-module",
+                "-S", str(ll_p), "-o", str(s_p),
+            ])
+            s_txt = s_p.read_text(encoding="utf-8")
+            self.assertIn(".seh_proc __pn_sehb_", s_txt)
+            self.assertIn(".seh_pushreg", s_txt)
+            # Parent function has zero SEH handler metadata.
+            self.assertNotIn(".seh_handler", s_txt)
+            # Asm helpers assemble cleanly with both new trampolines + prevmode filter.
+            ah_p = pathlib.Path(td) / "seh_h.s"
+            ao_p = pathlib.Path(td) / "seh_h.obj"
+            ah_p.write_text(fpl._emit_seh_helpers_asm(0x4FCEE0, rip_rel_nt_base=True), encoding="utf-8")
+            subprocess.check_call([str(clang), f"--target={fpl.TARGET_TRIPLE}", "-c", str(ah_p), "-o", str(ao_p)])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
