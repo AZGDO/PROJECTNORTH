@@ -5088,6 +5088,16 @@ ok1:
   invoke void @llvm.seh.try.end()
           to label %exit unwind label %disp3
 
+sw:
+  switch i64 %v0, label %exit [
+    i64 1, label %sw_dst
+    i64 2, label %sw_dst
+  ]
+
+sw_dst:
+  %sw_phi = phi i64 [ 7, %sw ], [ 7, %sw ]
+  ret i64 %sw_phi
+
 disp0:
   %cs0 = catchswitch within none [label %catch0] unwind to caller
 
@@ -5143,6 +5153,8 @@ exit:
         self.assertNotIn("unwind label %disp3", out)
         self.assertIn("[ %ec0, %catch0 ], [ %ec2, %catch2 ]", out)
         self.assertIn("[ 0, %catch0 ], [ 1, %catch2 ]", out)
+        # Unrelated switch duplicate-predecessor PHI must remain untouched.
+        self.assertIn("[ 7, %sw ], [ 7, %sw ]", out)
         # Verify real LLVM IR parsing / codegen succeeds if clang is available.
         clang = shutil.which("clang")
         if clang is not None:
