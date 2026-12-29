@@ -9309,6 +9309,152 @@ test "batch87 QUIRK-BATCH87-0003 working-set bounds clamp & GT4 sanity" {
     assert B87_ELEVATED_MASK == 0x0000_0011_2016_0684u64
 }
 
+test "batch88 0001 LZNT1 single-chunk decompressor (fmt 13->12)" {
+    // Vector 1: [0x02, 'A', 0x00, 0x00], out_cap=16 -> (0, "AAAA"), out_sz=4
+    let c1: [u8; 4] = [0x02u8, 0x41u8, 0x00u8, 0x00u8]
+    let o1: [u8; 16] = [0u8; 16]
+    let (st1, sz1) = b88_lznt1_decompress_pure(c1, 4u64, mut o1, 16u64)
+    assert st1 == 0u32 && sz1 == 4u32
+    assert o1[0] == 0x41u8 && o1[1] == 0x41u8 && o1[2] == 0x41u8 && o1[3] == 0x41u8
+
+    // Vector 2: [0x04, 'A', 'B', 0x03, 0x10], out_cap=16 -> (0, "ABABABAB"), out_sz=8
+    let c2: [u8; 5] = [0x04u8, 0x41u8, 0x42u8, 0x03u8, 0x10u8]
+    let o2: [u8; 16] = [0u8; 16]
+    let (st2, sz2) = b88_lznt1_decompress_pure(c2, 5u64, mut o2, 16u64)
+    assert st2 == 0u32 && sz2 == 8u32
+    assert o2[0] == 0x41u8 && o2[1] == 0x42u8 && o2[2] == 0x41u8 && o2[3] == 0x42u8
+    assert o2[4] == 0x41u8 && o2[5] == 0x42u8 && o2[6] == 0x41u8 && o2[7] == 0x42u8
+
+    // Vector 3: [0x00, 'a'..'h', 0x00, 'i'..'p', 0x01, 0x00, 0x10] -> "abcdefghijklmnopopo", out_sz=19
+    let c3: [u8; 21] = [
+        0x00u8, 0x61u8, 0x62u8, 0x63u8, 0x64u8, 0x65u8, 0x66u8, 0x67u8, 0x68u8,
+        0x00u8, 0x69u8, 0x6Au8, 0x6Bu8, 0x6Cu8, 0x6Du8, 0x6Eu8, 0x6Fu8, 0x70u8,
+        0x01u8, 0x00u8, 0x10u8,
+    ]
+    let o3: [u8; 32] = [0u8; 32]
+    let (st3, sz3) = b88_lznt1_decompress_pure(c3, 21u64, mut o3, 32u64)
+    assert st3 == 0u32 && sz3 == 19u32
+    assert o3[0] == 0x61u8 && o3[15] == 0x70u8
+    assert o3[16] == 0x6Fu8 && o3[17] == 0x70u8 && o3[18] == 0x6Fu8
+
+    // Vector 4: disp=2 > di=1 -> 0xC0000242
+    let c4: [u8; 4] = [0x02u8, 0x41u8, 0x00u8, 0x10u8]
+    let o4: [u8; 16] = [0u8; 16]
+    let (st4, _) = b88_lznt1_decompress_pure(c4, 4u64, mut o4, 16u64)
+    assert st4 == 0xC000_0242u32
+
+    // Vector 5: truncated match tag -> 0xC0000242
+    let c5: [u8; 2] = [0x01u8, 0x00u8]
+    let o5: [u8; 16] = [0u8; 16]
+    let (st5, _) = b88_lznt1_decompress_pure(c5, 2u64, mut o5, 16u64)
+    assert st5 == 0xC000_0242u32
+}
+
+test "batch88 0002 CLAIM_SECURITY_ATTRIBUTE_V1 sizing & 0015 QUIRK-BATCH88-0001 stride" {
+    // 0002 Vector 1: ValueType=1 (INT64), Name="A" (cch=1), ValueCount=2 -> 60 (0x3c)
+    let (st1, req1) = b88_claim_attr_req_bytes_pure(1u16, 1u32, 2u32, 0u32)
+    assert st1 == 0u32 && req1 == 60u32
+
+    // 0002 Vector 2: ValueType=3 (STRING), Name="AB" (cch=2), ["X","YZ"] -> align4(4)+align4(6)=12 -> 92 (0x5c)
+    let (st2, req2) = b88_claim_attr_req_bytes_pure(3u16, 2u32, 2u32, b88_align4_u32(4u32) + b88_align4_u32(6u32))
+    assert st2 == 0u32 && req2 == 92u32
+
+    // Invalid value_count == 0
+    let (st3, _) = b88_claim_attr_req_bytes_pure(1u16, 1u32, 0u32, 0u32)
+    assert st3 == 0xC000_0077u32
+
+    // QUIRK-BATCH88-0001: pool_used_cch advances by 1 BEFORE copy and cch_incl AFTER copy (total = wcslen + 2)
+    let (copy_off1, used1) = b88_strpool_quirk_next_used(0u16, 4u16) // "abc\0" (cch_incl=4)
+    assert copy_off1 == 1u16 && used1 == 5u16
+    let (copy_off2, used2) = b88_strpool_quirk_next_used(used1, 3u16) // "xy\0" (cch_incl=3)
+    assert copy_off2 == 6u16 && used2 == 9u16
+}
+
+test "batch88 0009 scratch estimator & H23/H25/H26/H27/b87::H15" {
+    // 0009 Vector 1: (alg=1, p0=32, p1=32, p2=1, p3=64)
+    let r1 = b88_0009_calc_pure(1u32, 32u32, 32u32, 1u32, 64u32)
+    assert r1.0 == 1u8
+    assert r1.1 == 1u32 && r1.2 == 1u32 && r1.3 == 1u32
+    assert r1.4 == 5120u32 && r1.5 == 320u32 && r1.6 == 64u32 && r1.7 == 224u32
+    assert r1.8 == 320u32 && r1.9 == 96u32 && r1.10 == 1760u32 && r1.11 == 0x43u32
+
+    // 0009 Vector 2: (alg=3, p0=128, p1=129, p2=2, p3=256)
+    let r2 = b88_0009_calc_pure(3u32, 128u32, 129u32, 2u32, 256u32)
+    assert r2.0 == 1u8
+    assert r2.1 == 2u32 && r2.2 == 3u32 && r2.3 == 1u32
+    assert r2.4 == 2528u32 && r2.5 == 512u32 && r2.6 == 128u32 && r2.7 == 288u32
+    assert r2.8 == 704u32 && r2.9 == 96u32 && r2.10 == 3232u32 && r2.11 == 0x62u32
+
+    // 0009 Vector 3: invalid p0=129 -> rejected
+    let r3 = b88_0009_calc_pure(1u32, 129u32, 1u32, 1u32, 1u32)
+    assert r3.0 == 0u8
+
+    // H23/H25/H26/H27
+    assert b88_h23_pure(64u32, 3u32) == 224u32
+    assert b88_h23_pure(64u32, 5u32) == 0u32
+    assert b88_h25_pure(1u32) == 320u32 && b88_h25_pure(2u32) == 512u32 && b88_h25_pure(0x801u32) == 0u32
+    assert b88_h26_pure(0u32) == 1u32 && b88_h26_pure(1u32) == 1u32 && b88_h26_pure(512u32) == 1u32 && b88_h26_pure(513u32) == 2u32
+    assert b88_h27_pure(1u32) == 128u32 && b88_h27_pure(2u32) == 192u32 && b88_h27_pure(0x801u32) == 0u32
+    assert b88_b87_h15_pure(1u32) == 96u32 && b88_b87_h15_pure(0x801u32) == 0u32
+}
+
+test "batch88 0013 predicate, 0018 comp header, 0026 layout, H08 tolerance, H28/H29 Hangul" {
+    // 0013 (0x72d2b4)
+    assert b88_0013_pred_pure(0u32, 0u32) == 1u32
+    assert b88_0013_pred_pure(0u32, 1u32) == 0u32
+    assert b88_0013_pred_pure(0u32, 3u32) == 0u32
+    assert b88_0013_pred_pure(0x20000u32, 3u32) == 1u32
+    assert b88_0013_pred_pure(0u32, 0x39u32) == 0u32
+    assert b88_0013_pred_pure(0u32, 0x3Au32) == 1u32
+    assert b88_0013_pred_pure(0u32, 0xFFu32) == 1u32
+
+    // 0018 (0x798d74)
+    let h1 = b88_0018_decode_pure(0xC039_E510u32, 0x0000u16)
+    assert h1.0 == 0u32 && h1.1 == 0x6Cu16 && h1.2 == 0x0000u16
+    let h2 = b88_0018_decode_pure(0xC039_E510u32, 0x4F0Fu16)
+    assert h2.0 == 0u32 && h2.1 == 0x7C98u16 && h2.2 == 0x4F0Fu16
+    let h3 = b88_0018_decode_pure(0xC039_E510u32, 0x0010u16)
+    assert h3.0 == 0xC000_0002u32 && h3.1 == 0x6Cu16 && h3.2 == 0x0010u16
+    let h4 = b88_0018_decode_pure(0xDEAD_BEEFu32, 0x0000u16)
+    assert h4.0 == 0xC000_0242u32
+
+    // 0026 (0x7faf1c)
+    let l = b88_0026_layout_pure(0u64, 1u64, 1u32, 1u64, 4u32, 0u32, 0u32, 0u32)
+    assert l.0 == 0x20u64 && l.1 == 0x40u64 && l.2 == 0xDFC0u64
+    assert l.3 == 0x40u32 && l.4 == 0xF5C0u64 && l.5 == 0xF600u64 && l.6 == 0xFC00u64
+
+    // H08 (0x3cf5ac) asymmetric 10% tolerance
+    assert b88_h08_tol_pure(100u32, 110u32) == 1u32
+    assert b88_h08_tol_pure(100u32, 111u32) == 1u32
+    assert b88_h08_tol_pure(100u32, 112u32) == 0u32
+    assert b88_h08_tol_pure(100u32, 90u32) == 1u32
+    assert b88_h08_tol_pure(100u32, 89u32) == 0u32
+
+    // H29 (0x5ec230) Hangul LV syllable
+    assert b88_h29_is_hangul_lv_pure(0xAC00u32) == 1u8
+    assert b88_h29_is_hangul_lv_pure(0xAC01u32) == 0u8
+    assert b88_h29_is_hangul_lv_pure(0xAC1Cu32) == 1u8
+    assert b88_h29_is_hangul_lv_pure(0xD788u32) == 1u8
+    assert b88_h29_is_hangul_lv_pure(0xD7A3u32) == 0u8
+    assert b88_h29_is_hangul_lv_pure(0xD7A4u32) == 0u8
+
+    // H28 (0x5ec184) Hangul L+V and LV+T
+    assert b88_h28_hangul_composable_pure(0x1100u32, 0x1161u32) == 1u8
+    assert b88_h28_hangul_composable_pure(0xAC00u32, 0x11A8u32) == 1u8
+    assert b88_h28_hangul_composable_pure(0xAC01u32, 0x11A8u32) == 0u8
+
+    // H01 & H17 & SHA-512 IV & zlib cfg sanity
+    assert b88_h01_mask_pure(0x100u64, 0u64) == 0x100u64
+    assert b88_h01_mask_pure(0x100u64, 0x200u64) == 0x300u64
+    assert b88_h01_mask_pure(0x200u64, 0x200u64) == 0x210u64
+    assert b88_h17_in_range_pure(0x1000u64, 0x200u32, 0x1000u64) == 1u32
+    assert b88_h17_in_range_pure(0x1000u64, 0x200u32, 0x1200u64) == 0u32
+    assert b88_sha512_iv(0u64) == 0x6A09_E667_F3BC_C908u64
+    assert b88_sha512_iv(7u64) == 0x5BE0_CD19_137E_2179u64
+    let z9 = b88_zlib_cfg(9u32)
+    assert z9.0 == 32u32 && z9.1 == 258u32 && z9.2 == 258u32 && z9.3 == 4096u32
+}
+
 test "batch87 addendum §6 formulas: LZ match len, hist mode 3, matrix sub_a, H22 stride & op_flags" {
     // 0001 match-length formula
     assert b87_lz_match_len_pure(1u32, 0xE8u32, 0u32) == (1u32 + 0x0Fu32 + 0xE8u32)

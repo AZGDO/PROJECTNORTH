@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v103_seh_span6_p4b_sysv_unescaped_frame_cni
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v43_seh_try_cpx_ec"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v66_drop_da0_movaps_isel_nv_dead_ra_pp_ol_seh_try_cpx_ec_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v67_preopt_nv_drop_da0_movaps_isel_nv_dead_ra_pp_ol_seh_try_cpx_ec_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -252,6 +252,15 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_14026c3b0",
     "nb_fast_sub_140593ee0",
     "nb_fast_sub_1406a7144",
+    "nb_fast_sub_1406b7d70",
+    "nb_fast_sub_1404544bc",
+    "nb_fast_sub_1407c6f6c",
+    "nb_fast_sub_140c3052c",
+    "nb_fast_sub_1403cd6dc",
+    "nb_fast_sub_14042e5e0",
+    "nb_fast_sub_14049cac0",
+    "nb_fast_sub_140791b34",
+    "nb_fast_sub_140791c6c",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -7725,14 +7734,18 @@ _NV_ISEL_LBL_RE = re.compile(r'label %([A-Za-z0-9_.$"-]+)')
 _NV_ISEL_BARRIER_TOKS = ("call ", "atomicrmw", "cmpxchg", "fence", "pause", "asm ")
 
 
-def _strip_non_seh_volatile_for_isel_ir(text: str) -> tuple[str, int, int, int]:
-    """Drop `volatile` on `load`/`store` post-`opt` strictly for x86-64 ISel folding
+def _strip_non_seh_volatile_for_isel_ir(
+    text: str,
+    *,
+    keep_all_loops: bool = False,
+) -> tuple[str, int, int, int]:
+    """Drop `volatile` on `load`/`store` strictly for optimization/ISel folding
     (`cmp [mem]`, `test [mem]`, `add [mem]`, etc.) while preserving full SMP/SEH safety:
       - Never touches `atomicrmw volatile`, `cmpxchg volatile`, `fence`, or `asm sideeffect`.
       - Skips every Win64 SEH handler proc (`personality ptr @__C_specific_handler` or `@flex_seh_`).
-      - Keeps `volatile` inside every basic block belonging to a barrier-free back-edge loop
-        (any back-edge span containing none of `call `, `atomicrmw`, `cmpxchg`, `fence`,
-        `pause`, `asm `) so `MachineLICM` can never hoist a bare spin-wait load out of a loop.
+      - When `keep_all_loops=True` (pre-`opt`), keeps `volatile` inside every BB belonging to
+        ANY back-edge loop; otherwise (post-`opt`) keeps `volatile` inside every BB belonging
+        to a barrier-free back-edge loop so `MachineLICM` cannot hoist a spin-wait load.
     Returns `(new_text, n_fns, n_loads, n_stores)`.
     """
     if " volatile " not in text:
@@ -7772,13 +7785,14 @@ def _strip_non_seh_volatile_for_isel_ir(text: str) -> tuple[str, int, int, int]:
                         ti = bb_idx.get(tgt)
                         if ti is not None and ti <= bi:
                             has_bar = False
-                            for k in range(ti, bi + 1):
-                                for bl in bbs[k]:
-                                    if any(tok in bl for tok in _NV_ISEL_BARRIER_TOKS):
-                                        has_bar = True
+                            if not keep_all_loops:
+                                for k in range(ti, bi + 1):
+                                    for bl in bbs[k]:
+                                        if any(tok in bl for tok in _NV_ISEL_BARRIER_TOKS):
+                                            has_bar = True
+                                            break
+                                    if has_bar:
                                         break
-                                if has_bar:
-                                    break
                             if not has_bar:
                                 for k in range(ti, bi + 1):
                                     bare_bb[k] = True
@@ -15514,6 +15528,9 @@ def build_payload_dll(
                         dm_txt, n_lp_fn, n_lp_ops = _promote_lkf_slots_ir(dm_txt, lkf_preserves_arg0)
                         dm_txt, n_erel_pre = _elide_lkf_enter_reload_ir(dm_txt)
                         dm_txt, n_nv_fn, n_nv_ld, n_nv_st = _strip_private_frame_volatile_ir(dm_txt)
+                        dm_txt, n_nva_fn, n_nva_ld, n_nva_st = _strip_non_seh_volatile_for_isel_ir(dm_txt, keep_all_loops=True)
+                        n_nv_ld += n_nva_ld
+                        n_nv_st += n_nva_st
                         dm_txt, n_sv = _convert_internal_fastcc_to_sysv(dm_txt, api_syms=api_set)
                         dm_txt, n_vw_ops, n_vw_hlp, n_vw_w64 = _specialize_fear_vec_sse2_ir(dm_txt)
                         dm_txt, n_gs_ro = _mark_gs_base_readonly_ir(dm_txt)
