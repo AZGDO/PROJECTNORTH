@@ -7007,7 +7007,465 @@ test "batch75 compare op, object ace, cutover, pdata range, tz bias, and code lo
     assert uf3 == 1u8 && ul3 == 0x0000_001u32
 }
 
+test "batch76 wcslwr_s, AlpcGetHeaderSize, HalMemCaching, and DifPerfControl" {
+    // NT-BATCH76-0001 _wcslwr_s vectors
+    let s1: [u16; 4] = [0x41u16, 0x42u16, 0x43u16, 0u16]
+    assert b76_wcslwr_s_slice(mut s1, 2u64) == 22i32
+    assert s1[0u64] == 0u16
+
+    let s2: [u16; 7] = [0x41u16, 0x62u16, 0x5Au16, 0x5Bu16, 0x40u16, 0xC0u16, 0u16]
+    assert b76_wcslwr_s_slice(mut s2, 10u64) == 0i32
+    assert s2[0u64] == 0x61u16 && s2[1u64] == 0x62u16 && s2[2u64] == 0x7Au16
+    assert s2[3u64] == 0x5Bu16 && s2[4u64] == 0x40u16 && s2[5u64] == 0xC0u16 && s2[6u64] == 0u16
+
+    let s3: [u16; 1] = [0u16]
+    assert b76_wcslwr_s_slice(mut s3, 1u64) == 0i32 && s3[0u64] == 0u16
+
+    let s4: [u16; 1] = [0x58u16]
+    assert b76_wcslwr_s_slice(mut s4, 0u64) == 22i32 && s4[0u64] == 0u16
+
+    // NT-BATCH76-0004 AlpcGetHeaderSize (all 7 vectors)
+    assert nb_fast_alpc_get_header_size(0x0000_0000u32) == 0x08u32
+    assert nb_fast_alpc_get_header_size(0x8000_0000u32) == 0x20u32
+    assert nb_fast_alpc_get_header_size(0x6000_0000u32) == 0x48u32
+    assert nb_fast_alpc_get_header_size(0x1800_0000u32) == 0x38u32
+    assert nb_fast_alpc_get_header_size(0x0600_0000u32) == 0x18u32
+    assert nb_fast_alpc_get_header_size(0xFE00_0000u32) == 0xA0u32
+    assert nb_fast_alpc_get_header_size(0x01FF_FFFFu32) == 0x08u32
+
+    // NT-BATCH76-0005 HalGetMemoryCachingRequirements (all 5 vectors)
+    let spfns: [u64; 2] = [0x100u64, 0x200u64]
+    let pcnts: [u64; 2] = [0x10u64, 0x20u64]
+    let ctypes: [u32; 2] = [6u32, 1u32]
+    let (h0, c0) = b76_hal_mem_cache_slice(spfns, pcnts, ctypes, 2u64, 0x10_0000u64, 0x1000u64, false)
+    assert h0 == STATUS_SUCCESS_B76 && c0 == 6u32
+    let (h1, c1) = b76_hal_mem_cache_slice(spfns, pcnts, ctypes, 2u64, 0x10_F000u64, 0x2000u64, false)
+    assert h1 == STATUS_INVALID_PARAMETER_B76 && c1 == 0u32
+    let (h2, c2) = b76_hal_mem_cache_slice(spfns, pcnts, ctypes, 2u64, 0x11_0000u64, 0x1000u64, false)
+    assert h2 == STATUS_UNSUCCESSFUL_B76 && c2 == 0u32
+    let (h3, c3) = b76_hal_mem_cache_slice(spfns, pcnts, ctypes, 2u64, 0x20_0000u64, 0x2_0000u64, false)
+    assert h3 == STATUS_SUCCESS_B76 && c3 == 1u32
+    let (h4, _) = b76_hal_mem_cache_slice(spfns, pcnts, ctypes, 2u64, 0x10_0000u64, 0x1000u64, true)
+    assert h4 == STATUS_INVALID_PARAMETER_B76
+
+    // NT-BATCH76-0007 DifPluginSimplePerfControl (all 14 vectors)
+    assert nb_fast_dif_plugin_simple_perf_control(15u32, 10u32, 100u32) == 0u8
+    assert nb_fast_dif_plugin_simple_perf_control(10u32, 10u32, 100u32) == 1u8
+    assert nb_fast_dif_plugin_simple_perf_control(9u32, 10u32, 100u32) == 1u8
+    assert nb_fast_dif_plugin_simple_perf_control(105u32, 10u32, 100u32) == 0u8
+    assert nb_fast_dif_plugin_simple_perf_control(100u32, 10u32, 1000u32) == 1u8
+    assert nb_fast_dif_plugin_simple_perf_control(250u32, 10u32, 1000u32) == 0u8
+    assert nb_fast_dif_plugin_simple_perf_control(200u32, 10u32, 1000u32) == 1u8
+    assert nb_fast_dif_plugin_simple_perf_control(2500u32, 10u32, 5000u32) == 0u8
+    assert nb_fast_dif_plugin_simple_perf_control(2000u32, 10u32, 5000u32) == 1u8
+    assert nb_fast_dif_plugin_simple_perf_control(25000u32, 10u32, 50000u32) == 0u8
+    assert nb_fast_dif_plugin_simple_perf_control(20000u32, 10u32, 50000u32) == 1u8
+    assert nb_fast_dif_plugin_simple_perf_control(250000u32, 10u32, 500000u32) == 0u8
+    assert nb_fast_dif_plugin_simple_perf_control(200000u32, 10u32, 500000u32) == 1u8
+    assert nb_fast_dif_plugin_simple_perf_control(1u32, 10u32, 0u32) == 0u8
+}
+
+test "batch76 WheaIsAltContextAllocPossible, canonical path, and bitmap copy" {
+    // NT-BATCH76-0008 WheaIsAltContextAllocPossible check ordering
+    let (w0, r0) = b76_whea_alt_ctx_pure(0u8, 0x1000u64, 0u32, 0x0Fu8, 5u32, 0u64, 0u64)
+    assert w0 == 1u8 && r0 == 0u32
+    let (w1, r1) = b76_whea_alt_ctx_pure(1u8, 0x200Fu64, 0x000u32, 0x0Fu8, 5u32, 0x1000u64, 0x3000u64)
+    assert w1 == 0u8 && r1 == 12u32
+    let (w2, r2) = b76_whea_alt_ctx_pure(1u8, 0x200Fu64, 0x200u32, 0x0Fu8, 5u32, 0x1000u64, 0x3000u64)
+    assert w2 == 0u8 && r2 == 10u32
+    let (w3, r3) = b76_whea_alt_ctx_pure(1u8, 0x200Fu64, 0x200u32, 0x01u8, 5u32, 0x1000u64, 0x3000u64)
+    assert w3 == 0u8 && r3 == 13u32
+    // base = (0x200F & ~0xF) - 0x1A0 = 0x1E60; test lo/hi boundaries
+    let (w4, r4) = b76_whea_alt_ctx_pure(1u8, 0x200Fu64, 0x200u32, 0x01u8, 0u32, 0x1E61u64, 0x3000u64)
+    assert w4 == 0u8 && r4 == 14u32
+    let (w5, r5) = b76_whea_alt_ctx_pure(1u8, 0x200Fu64, 0x200u32, 0x01u8, 0u32, 0x1000u64, 0x1E60u64)
+    assert w5 == 0u8 && r5 == 14u32
+    let (w6, r6) = b76_whea_alt_ctx_pure(1u8, 0x200Fu64, 0x200u32, 0x01u8, 0u32, 0x1E60u64, 0x1E61u64)
+    assert w6 == 1u8 && r6 == 0u32
+
+    // NT-BATCH76-0013 canonicalize_wide_path (all 7 spec vectors + QUIRK-BATCH76-0002)
+    let dst: [u16; 32] = [0u16; 32]
+
+    // 1. "C:\a\b\..\c" -> "C:\a\c"
+    let p1: [u16; 11] = [0x43u16, 0x3Au16, 0x5Cu16, 0x61u16, 0x5Cu16, 0x62u16, 0x5Cu16, 0x2Eu16, 0x2Eu16, 0x5Cu16, 0x63u16]
+    let (ps1, pl1) = b76_canonicalize_wide_path_slice(p1, 11u64, mut dst, 32u64)
+    assert ps1 == STATUS_SUCCESS_B76 && pl1 == 6u64
+    assert dst[0u64] == 0x43u16 && dst[1u64] == 0x3Au16 && dst[2u64] == 0x5Cu16
+    assert dst[3u64] == 0x61u16 && dst[4u64] == 0x5Cu16 && dst[5u64] == 0x63u16 && dst[6u64] == 0u16
+
+    // 2. "C:\a\b\.." -> "C:\a"
+    let p2: [u16; 9] = [0x43u16, 0x3Au16, 0x5Cu16, 0x61u16, 0x5Cu16, 0x62u16, 0x5Cu16, 0x2Eu16, 0x2Eu16]
+    let (ps2, pl2) = b76_canonicalize_wide_path_slice(p2, 9u64, mut dst, 32u64)
+    assert ps2 == STATUS_SUCCESS_B76 && pl2 == 4u64
+    assert dst[0u64] == 0x43u16 && dst[1u64] == 0x3Au16 && dst[2u64] == 0x5Cu16 && dst[3u64] == 0x61u16 && dst[4u64] == 0u16
+
+    // 3. "C:\a//b/./c\" -> "C:\a\b\c\"
+    let p3: [u16; 12] = [0x43u16, 0x3Au16, 0x5Cu16, 0x61u16, 0x2Fu16, 0x2Fu16, 0x62u16, 0x2Fu16, 0x2Eu16, 0x2Fu16, 0x63u16, 0x5Cu16]
+    let (ps3, pl3) = b76_canonicalize_wide_path_slice(p3, 12u64, mut dst, 32u64)
+    assert ps3 == STATUS_SUCCESS_B76 && pl3 == 9u64
+    assert dst[3u64] == 0x61u16 && dst[4u64] == 0x5Cu16 && dst[5u64] == 0x62u16
+    assert dst[6u64] == 0x5Cu16 && dst[7u64] == 0x63u16 && dst[8u64] == 0x5Cu16 && dst[9u64] == 0u16
+
+    // 4. "\??\C:\dir\.\file." -> "\??\C:\dir\file"
+    let p4: [u16; 18] = [
+        0x5Cu16, 0x3Fu16, 0x3Fu16, 0x5Cu16, 0x43u16, 0x3Au16, 0x5Cu16,
+        0x64u16, 0x69u16, 0x72u16, 0x5Cu16, 0x2Eu16, 0x5Cu16,
+        0x66u16, 0x69u16, 0x6Cu16, 0x65u16, 0x2Eu16,
+    ]
+    let (ps4, pl4) = b76_canonicalize_wide_path_slice(p4, 18u64, mut dst, 32u64)
+    assert ps4 == STATUS_SUCCESS_B76 && pl4 == 15u64
+    assert dst[0u64] == 0x5Cu16 && dst[4u64] == 0x43u16 && dst[11u64] == 0x66u16
+    assert dst[14u64] == 0x65u16 && dst[15u64] == 0u16
+
+    // 5. "\\server\share\x\..\y" -> "\\server\share\y"
+    let p5: [u16; 21] = [
+        0x5Cu16, 0x5Cu16, 0x73u16, 0x65u16, 0x72u16, 0x76u16, 0x65u16, 0x72u16, 0x5Cu16,
+        0x73u16, 0x68u16, 0x61u16, 0x72u16, 0x65u16, 0x5Cu16,
+        0x78u16, 0x5Cu16, 0x2Eu16, 0x2Eu16, 0x5Cu16, 0x79u16,
+    ]
+    let (ps5, pl5) = b76_canonicalize_wide_path_slice(p5, 21u64, mut dst, 32u64)
+    assert ps5 == STATUS_SUCCESS_B76 && pl5 == 16u64
+    assert dst[0u64] == 0x5Cu16 && dst[1u64] == 0x5Cu16 && dst[14u64] == 0x5Cu16 && dst[15u64] == 0x79u16
+
+    // 6. "C:\a\..\..\z" -> "C:\z"
+    let p6: [u16; 12] = [
+        0x43u16, 0x3Au16, 0x5Cu16, 0x61u16, 0x5Cu16,
+        0x2Eu16, 0x2Eu16, 0x5Cu16, 0x2Eu16, 0x2Eu16, 0x5Cu16, 0x7Au16,
+    ]
+    let (ps6, pl6) = b76_canonicalize_wide_path_slice(p6, 12u64, mut dst, 32u64)
+    assert ps6 == STATUS_SUCCESS_B76 && pl6 == 4u64
+    assert dst[0u64] == 0x43u16 && dst[1u64] == 0x3Au16 && dst[2u64] == 0x5Cu16 && dst[3u64] == 0x7Au16
+
+    // 7. "a\b\c" with dst_chars=4 -> STATUS_BUFFER_TOO_SMALL
+    let p7: [u16; 5] = [0x61u16, 0x5Cu16, 0x62u16, 0x5Cu16, 0x63u16]
+    let (ps7, _) = b76_canonicalize_wide_path_slice(p7, 5u64, mut dst, 4u64)
+    assert ps7 == STATUS_BUFFER_TOO_SMALL_B76
+
+    // 8. QUIRK-BATCH76-0002: "C:\.a\b" skips single '.' when src[r+2] is '\'
+    let p8: [u16; 7] = [0x43u16, 0x3Au16, 0x5Cu16, 0x2Eu16, 0x61u16, 0x5Cu16, 0x62u16]
+    let (ps8, pl8) = b76_canonicalize_wide_path_slice(p8, 7u64, mut dst, 32u64)
+    assert ps8 == STATUS_SUCCESS_B76 && pl8 == 6u64
+    assert dst[3u64] == 0x61u16 && dst[4u64] == 0x5Cu16 && dst[5u64] == 0x62u16
+
+    // NT-BATCH76-0015 bitmap range copy (aligned + unaligned cross-word)
+    let bsrc: [u64; 2] = [0xFEDC_BA98_7654_3210u64, 0x0000_0000_0000_00A5u64]
+    let bdst: [u64; 3] = [0x1111_1111_1111_1111u64, 0x2222_2222_2222_2222u64, 0x3333_3333_3333_3333u64]
+    b76_copy_bitmap_range_slice(bsrc, mut bdst, 4u64, 72u64)
+    assert bdst[0u64] == 0xEDCB_A987_6543_2101u64
+    assert bdst[1u64] == 0x2222_2222_2222_2A5Fu64
+    assert bdst[2u64] == 0x3333_3333_3333_3333u64
+
+    let bdst2: [u64; 2] = [0xAAAA_AAAA_AAAA_AAAAu64, 0xBBBB_BBBB_BBBB_BBBBu64]
+    b76_copy_bitmap_range_slice(bsrc, mut bdst2, 62u64, 8u64)
+    assert bdst2[0u64] == 0x2AAA_AAAA_AAAA_AAAAu64
+    assert bdst2[1u64] == 0xBBBB_BBBB_BBBB_BB84u64
+}
+
+test "batch76 pool hash, section table bounds quirk, and xstate layout" {
+    // NT-BATCH76-0017 pool hash bucket (all 5 Python-verified vectors)
+    assert b76_pool_hash_bucket_pure(0x0u64, 0u32) == 15u32
+    assert b76_pool_hash_bucket_pure(0x0102_0304_0506_0708u64, 0u32) == 19u32
+    assert b76_pool_hash_bucket_pure(0x0102_0304_0506_0708u64, 12u32) == 12u32
+    assert b76_pool_hash_bucket_pure(0xFFFF_FFFF_FFFF_FFFFu64, 0u32) == 23u32
+    assert b76_pool_hash_bucket_pure(0x1234_5678_9ABC_DEF0u64, 5u32) == 23u32
+
+    // NT-BATCH76-0018 section table validator + QUIRK-BATCH76-0001
+    // Valid minimal layout
+    assert b76_validate_section_table_pure(
+        0x100u32, 0x100u32,
+        0x20u16, 0x20u16, 0x40u32, 0x34u32,
+        0x74u32, 0x80u32,
+        0x74u32, 1u16,
+        0x88u32, 1u16,
+        0x9Cu32, 1u16,
+        0xB0u32, 1u16,
+        0xBCu32, 1u16,
+        0xD0u32, 0x10u32, 4u16, 4u16,
+    ) == STATUS_SUCCESS_B76
+    // buf_len < 0x74
+    assert b76_validate_section_table_pure(
+        0x70u32, 0x70u32,
+        0x20u16, 0x20u16, 0x40u32, 0x34u32,
+        0x74u32, 0x0u32,
+        0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16,
+        0x74u32, 0x4u32, 4u16, 1u16,
+    ) == STATUS_BAD_INHERITANCE_ACL_B76
+    // tail_cnt == 0 rejected
+    assert b76_validate_section_table_pure(
+        0x100u32, 0x100u32,
+        0x20u16, 0x20u16, 0x40u32, 0x34u32,
+        0x74u32, 0x80u32,
+        0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16,
+        0x74u32, 0x0u32, 4u16, 0u16,
+    ) == STATUS_BAD_INHERITANCE_ACL_B76
+    // QUIRK-BATCH76-0001: sec_start + sec_size 32-bit overflow returns STATUS_SUCCESS
+    assert b76_validate_section_table_pure(
+        0x100u32, 0x100u32,
+        0x20u16, 0x20u16, 0x40u32, 0x34u32,
+        0x74u32, 0xFFFF_FF90u32,
+        0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16,
+        0x74u32, 0x4u32, 4u16, 1u16,
+    ) == STATUS_SUCCESS_B76
+    // QUIRK-BATCH76-0001: off5 + tail_size 32-bit overflow returns STATUS_SUCCESS
+    assert b76_validate_section_table_pure(
+        0x100u32, 0x100u32,
+        0x20u16, 0x20u16, 0x40u32, 0x34u32,
+        0x74u32, 0x10u32,
+        0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16, 0x74u32, 0u16,
+        0xFFFF_FFF0u32, 0x20u32, 4u16, 8u16,
+    ) == STATUS_SUCCESS_B76
+    // QUIRK-BATCH76-0001: off0 + 20*cnt0 32-bit overflow returns STATUS_SUCCESS
+    assert b76_validate_section_table_pure(
+        0x100u32, 0x100u32,
+        0x20u16, 0x20u16, 0x40u32, 0x34u32,
+        0x74u32, 0x10u32,
+        0xFFFF_FFF8u32, 1u16, 0xFFFF_FFF8u32, 0u16, 0xFFFF_FFF8u32, 0u16,
+        0xFFFF_FFF8u32, 0u16, 0xFFFF_FFF8u32, 0u16,
+        0xFFFF_FFF8u32, 0x4u32, 4u16, 1u16,
+    ) == STATUS_SUCCESS_B76
+    // Non-overflow out-of-bounds rejected
+    assert b76_validate_section_table_pure(
+        0x100u32, 0x100u32,
+        0x20u16, 0x20u16, 0x40u32, 0x34u32,
+        0x74u32, 0x10u32,
+        0x74u32, 1u16, 0x80u32, 0u16, 0x80u32, 0u16, 0x80u32, 0u16, 0x80u32, 0u16,
+        0x80u32, 0x4u32, 4u16, 1u16,
+    ) == STATUS_BAD_INHERITANCE_ACL_B76
+
+    // NT-BATCH76-0020 XSAVE layout (both spec vectors)
+    let foff: [u32; 64] = [0u32; 64]
+    let fsz: [u32; 64] = [0u32; 64]
+    let csz: [u32; 64] = [0u32; 64]
+    let ov: [u64; 5] = [0u64; 5]
+
+    // Compacted: {2: 256, 5: 64, 18: 16}, align={2,5}, sup=0x800
+    fsz[2u64] = 256u32; csz[2u64] = 256u32
+    fsz[5u64] = 64u32;  csz[5u64] = 64u32
+    fsz[18u64] = 16u32; csz[18u64] = 16u32
+    b76_xstate_layout_slice(0x0004_0024u64, 2u32, 0x800u64, 0x24u64, mut foff, fsz, csz, mut ov)
+    assert ov[0u64] == 912u64 && ov[1u64] == 912u64 && ov[2u64] == 896u64
+    assert ov[3u64] == 0x40024u64 && ov[4u64] == 0x800u64
+    assert foff[2u64] == 576u32 && foff[5u64] == 832u32 && foff[18u64] == 896u32
+
+    // Non-compacted: {0: (0, 512), 2: (0x240, 256)}
+    let foff2: [u32; 64] = [0u32; 64]
+    let fsz2: [u32; 64] = [0u32; 64]
+    let csz2: [u32; 64] = [0u32; 64]
+    foff2[0u64] = 0u32;     fsz2[0u64] = 512u32
+    foff2[2u64] = 0x240u32; fsz2[2u64] = 256u32
+    b76_xstate_layout_slice(5u64, 0u32, 0u64, 0u64, mut foff2, fsz2, csz2, mut ov)
+    assert ov[0u64] == 832u64 && ov[1u64] == 832u64 && ov[2u64] == 832u64
+    assert ov[3u64] == 5u64 && ov[4u64] == 0u64
+}
 
 
 
 
+
+
+
+test "batch77 ioctl access, desired access, triage dump array" {
+    // NT-BATCH77-0004 IoValidateDeviceIoControlAccess vectors
+    assert b77_validate_ioctl_access_pure(1u8, 14u8, 0x05u8, 3u32) == STATUS_SUCCESS_B77
+    assert b77_validate_ioctl_access_pure(1u8, 14u8, 0x01u8, 2u32) == STATUS_ACCESS_DENIED_B77
+    assert b77_validate_ioctl_access_pure(0u8, 14u8, 0x00u8, 3u32) == STATUS_SUCCESS_B77
+    assert b77_validate_ioctl_access_pure(1u8, 15u8, 0x05u8, 1u32) == STATUS_INVALID_PARAMETER_B77
+    assert b77_validate_ioctl_access_pure(1u8, 13u8, 0x04u8, 2u32) == STATUS_SUCCESS_B77
+    assert b77_validate_ioctl_access_pure(1u8, 13u8, 0x02u8, 2u32) == STATUS_ACCESS_DENIED_B77
+    assert b77_validate_ioctl_access_pure(1u8, 14u8, 0x05u8, 0x04u32) == STATUS_INVALID_PARAMETER_B77
+    // Quirk: high bit outside 0x03 fails with STATUS_ACCESS_DENIED in UserMode
+    assert b77_validate_ioctl_access_pure(1u8, 14u8, 0x05u8, 0x05u32) == STATUS_ACCESS_DENIED_B77
+    assert b77_validate_ioctl_access_pure(0u8, 14u8, 0x00u8, 0x05u32) == STATUS_SUCCESS_B77
+
+    // NT-BATCH77-0006 IoCheckDesiredAccess vectors
+    let r1 = b77_check_desired_access_pure(0x8000_0000u32, 0x001F_01FFu32, 0x0012_0089u32, 0x0012_0116u32, 0x0012_00A0u32, 0x001F_01FFu32)
+    assert r1.0 == STATUS_SUCCESS_B77 && r1.1 == 0x0012_0089u32
+    let r2 = b77_check_desired_access_pure(0x4000_0000u32, 0x0012_0089u32, 0x0012_0089u32, 0x0012_0116u32, 0x0012_00A0u32, 0x001F_01FFu32)
+    assert r2.0 == STATUS_ACCESS_DENIED_B77 && r2.1 == 0x0012_0116u32
+    let r3 = b77_check_desired_access_pure(0x1000_0000u32, 0x001F_01FFu32, 0x0012_0089u32, 0x0012_0116u32, 0x0012_00A0u32, 0x001F_01FFu32)
+    assert r3.0 == STATUS_SUCCESS_B77 && r3.1 == 0x001F_01FFu32
+    let r4 = b77_check_desired_access_pure(0x2000_0000u32, 0x0012_00A0u32, 0x0012_0089u32, 0x0012_0116u32, 0x0012_00A0u32, 0x001F_01FFu32)
+    assert r4.0 == STATUS_SUCCESS_B77 && r4.1 == 0x0012_00A0u32
+
+    // NT-BATCH77-0008 KeInitializeTriageDumpDataArray vectors
+    let t0 = b77_triage_max_blocks_pure(0x3Fu32)
+    assert t0.0 == STATUS_BUFFER_TOO_SMALL_B77
+    let t1 = b77_triage_max_blocks_pure(0x40u32)
+    assert t1.0 == STATUS_SUCCESS_B77 && t1.1 == 1u32
+    let t2 = b77_triage_max_blocks_pure(0x100u32)
+    assert t2.0 == STATUS_SUCCESS_B77 && t2.1 == 13u32
+    let t3 = b77_triage_max_blocks_pure(0x10Fu32)
+    assert t3.0 == STATUS_SUCCESS_B77 && t3.1 == 13u32
+}
+
+test "batch77 5-section validator and ProductSuite MULTI_SZ" {
+    // NT-BATCH77-0009 sub_140924624 vectors
+    let c1: [u32; 5] = [2u32, 1u32, 3u32, 1u32, 16u32]
+    let o1: [u32; 5] = [0x80u32, 0xD0u32, 0x100u32, 0x130u32, 0x158u32]
+    let out1: [u32; 15] = [0xAAu32; 15]
+    assert b77_validate_5sec_table_slice(c1, o1, 0x168u32, mut out1) == 0u32
+    assert out1[0u64] == 128u32 && out1[1u64] == 208u32 && out1[2u64] == 2u32
+    assert out1[3u64] == 208u32 && out1[4u64] == 256u32 && out1[5u64] == 1u32
+    assert out1[6u64] == 256u32 && out1[7u64] == 304u32 && out1[8u64] == 3u32
+    assert out1[9u64] == 304u32 && out1[10u64] == 344u32 && out1[11u64] == 1u32
+    assert out1[12u64] == 344u32 && out1[13u64] == 360u32 && out1[14u64] == 0u32
+
+    let c2: [u32; 5] = [1u32, 0u32, 0u32, 0u32, 0u32]
+    let o2: [u32; 5] = [0x80u32, 0u32, 0u32, 0u32, 0u32]
+    assert b77_validate_5sec_table_slice(c2, o2, 0x100u32, mut out1) == 9000u32
+
+    let c3: [u32; 5] = [0u32, 0u32, 0u32, 0u32, 0u32]
+    let o3: [u32; 5] = [0x80u32, 0u32, 0u32, 0u32, 0u32]
+    assert b77_validate_5sec_table_slice(c3, o3, 0x100u32, mut out1) == 4100u32
+
+    let c4: [u32; 5] = [1u32, 0u32, 0u32, 0u32, 0u32]
+    let o4: [u32; 5] = [0x40u32, 0u32, 0u32, 0u32, 0u32]
+    assert b77_validate_5sec_table_slice(c4, o4, 0x100u32, mut out1) == 4200u32
+
+    let c5: [u32; 5] = [0u32, 1u32, 0u32, 0u32, 0u32]
+    let o5: [u32; 5] = [0u32, 0u32, 0u32, 0u32, 0u32]
+    assert b77_validate_5sec_table_slice(c5, o5, 0x100u32, mut out1) == 5000u32
+
+    // Overflow count check (sec 0: total=0x100, 0x100/40=6, count=7 -> 4300)
+    let c6: [u32; 5] = [7u32, 0u32, 0u32, 0u32, 0u32]
+    let o6: [u32; 5] = [0x80u32, 0u32, 0u32, 0u32, 0u32]
+    assert b77_validate_5sec_table_slice(c6, o6, 0x100u32, mut out1) == 4300u32
+
+    // NT-BATCH77-0010 sub_1407c4dc8 ProductSuite vectors
+    // ["Enterprise", "Terminal Server", "DataCenter", "Unknown"] -> 0x92
+    let m1: [u16; 47] = [
+        69u16,110u16,116u16,101u16,114u16,112u16,114u16,105u16,115u16,101u16,0u16,
+        84u16,101u16,114u16,109u16,105u16,110u16,97u16,108u16,32u16,83u16,101u16,114u16,118u16,101u16,114u16,0u16,
+        68u16,97u16,116u16,97u16,67u16,101u16,110u16,116u16,101u16,114u16,0u16,
+        85u16,110u16,107u16,110u16,111u16,119u16,110u16,0u16,
+        0u16,
+    ]
+    assert b77_product_suite_mask_slice(m1) == 0x92u32
+
+    // ["Personal", "PhoneNT"] -> 0x10200
+    let m2: [u16; 18] = [
+        80u16,101u16,114u16,115u16,111u16,110u16,97u16,108u16,0u16,
+        80u16,104u16,111u16,110u16,101u16,78u16,84u16,0u16,
+        0u16,
+    ]
+    assert b77_product_suite_mask_slice(m2) == 0x10200u32
+
+    // [] -> 0
+    let m3: [u16; 2] = [0u16, 0u16]
+    assert b77_product_suite_mask_slice(m3) == 0u32
+}
+
+test "batch77 intern hash, dirty window, aligned bitmap run" {
+    // NT-BATCH77-0013 hash128 vectors
+    let z: [u8; 128] = [0u8; 128]
+    assert b77_intern_hash128_slice(z) == 0u16
+    let seq: [u8; 128] = [0u8; 128]
+    let si: u64 = 0u64
+    while si < 128u64 {
+        seq[si] = si.to_u8()
+        si = si + 1u64
+    }
+    assert b77_intern_hash128_slice(seq) == 67u16
+
+    // NT-BATCH77-0014 cache dirty-page window updater
+    // cur >= mid shrinks target by step (clamped to floor); override=0 -> new_top=new_floor
+    let w1 = b77_cc_dirty_window_pure(
+        4000u64, 4000u64, 0u64,
+        1900u64, 1500u64, 800u32,
+        2000u64, 3000u64, 1000u64, 0u32,
+        0u8, 0u32,
+    )
+    assert w1.0 == 1800u64 && w1.1 == 1000u64 && w1.2 == 1000u64 && w1.3 == 1350u32
+    // override=1, mem_tier=1 clamps both floor and top to avg
+    let w2 = b77_cc_dirty_window_pure(
+        3000u64, 5000u64, 100u64,
+        1000u64, 1000u64, 900u32,
+        2000u64, 3000u64, 1000u64, 0u32,
+        1u8, 1u32,
+    )
+    assert w2.0 == 2200u64 && w2.1 == 4000u64 && w2.2 == 4000u64 && w2.3 == 1650u32
+    // top < target shrinks toward top
+    let w3 = b77_cc_dirty_window_pure(
+        1000u64, 1000u64, 0u64,
+        500u64, 500u64, 800u32,
+        2000u64, 1500u64, 1000u64, 0u32,
+        0u8, 2u32,
+    )
+    assert w3.0 == 1800u64 && w3.1 == 512u64 && w3.2 == 512u64 && w3.3 == 1350u32
+
+    // NT-BATCH77-0015 aligned 32-bit bitmap run finder
+    let os: [u32; 1] = [0x99u32]
+    let bm0: [u32; 3] = [0x0000_FFFFu32, 0x0000_0000u32, 0x0000_0001u32]
+    assert b77_find_aligned_run_slice(bm0, 96u32, 0u32, 64u32, mut os) == 48u32
+    assert os[0u64] == 16u32
+
+    let bm1: [u32; 2] = [0u32, 0u32]
+    assert b77_find_aligned_run_slice(bm1, 64u32, 0u32, 64u32, mut os) == 64u32
+    assert os[0u64] == 0u32
+
+    // max_len < 32 leaves out_start untouched
+    os[0u64] = 0x77u32
+    assert b77_find_aligned_run_slice(bm1, 64u32, 0u32, 31u32, mut os) == 0u32
+    assert os[0u64] == 0x77u32
+
+    // Tail partial word (70 bits, first word full)
+    let bm2: [u32; 3] = [0xFFFF_FFFFu32, 0u32, 0u32]
+    assert b77_find_aligned_run_slice(bm2, 70u32, 0u32, 64u32, mut os) == 38u32
+    assert os[0u64] == 32u32
+}
+
+test "batch77 rehash, circular bit, equal-range bsearch, pack hash" {
+    // NT-BATCH77-0017 sub_140a4f824 vectors
+    assert b77_rehash_bucket_pure(0x1234_5678_9ABC_DEF0u64, 0u32, 64u32) == 7u32
+    assert b77_rehash_bucket_pure(0x1234_5678_9ABC_DEF0u64, 4u32, 64u32) == 7u32
+    assert b77_floor_pow2_cap_pure(100u32) == 64u32
+    assert b77_floor_pow2_cap_pure(128u32) == 128u32
+    assert b77_floor_pow2_cap_pure(0x1000_0000u32) == 0x0400_0000u32
+
+    // NT-BATCH77-0018 sub_14042043c circular set-bit selector
+    // bits set: {2, 5, 10, 31}
+    let cmask: u32 = 0x8000_0424u32
+    assert b77_circular_set_bit_pure(cmask, 0u64) == 2u16
+    assert b77_circular_set_bit_pure(cmask, 1u64) == 5u16
+    assert b77_circular_set_bit_pure(cmask, 2u64) == 10u16
+    assert b77_circular_set_bit_pure(cmask, 3u64) == 31u16
+    assert b77_circular_set_bit_pure(cmask, 4u64) == 2u16
+    assert b77_circular_set_bit_pure(cmask, 7u64) == 31u16
+
+    // NT-BATCH77-0019 sub_140663710 sorted equal-range binary search vectors
+    let keys: [u32; 6] = [10u32, 20u32, 20u32, 20u32, 40u32, 50u32]
+    let ov: [u16; 3] = [0u16; 3]
+    assert b77_equal_range_bsearch_slice(keys, 6u16, 20u32, mut ov) == STATUS_SUCCESS_B77
+    assert ov[0u64] == 1u16 && ov[1u64] == 4u16 && ov[2u64] == 3u16
+
+    assert b77_equal_range_bsearch_slice(keys, 6u16, 5u32, mut ov) == STATUS_SUCCESS_B77
+    assert ov[0u64] == 0u16 && ov[1u64] == 0u16 && ov[2u64] == 0u16
+
+    assert b77_equal_range_bsearch_slice(keys, 6u16, 30u32, mut ov) == STATUS_SUCCESS_B77
+    assert ov[0u64] == 0u16 && ov[1u64] == 4u16 && ov[2u64] == 0u16
+
+    assert b77_equal_range_bsearch_slice(keys, 6u16, 60u32, mut ov) == STATUS_SUCCESS_B77
+    assert ov[0u64] == 0u16 && ov[1u64] == 6u16 && ov[2u64] == 0u16
+
+    assert b77_equal_range_bsearch_slice(keys, 0u16, 10u32, mut ov) == STATUS_SUCCESS_B77
+    assert ov[0u64] == 0u16 && ov[1u64] == 0u16 && ov[2u64] == 0u16
+
+    // NT-BATCH77-0020 sub_140989974 aligned descriptor pack & base-37 hash vectors
+    let empty_b: [u8; 1] = [0u8]
+    let p0 = b77_pack_hash_step_pure(16u64, B77_PACK_HASH_SEED, empty_b, 0u64, 1u64)
+    assert p0.0 == 16u64 && p0.1 == B77_PACK_HASH_SEED
+    // base=16, items=[] -> pos=0x10, ret=0x4CB3F
+    assert (16u64 + B77_PACK_HASH_SEED) == 0x0004_CB3Fu64
+
+    // base=3, items=[(b"AB", 8)] -> out=0x0A, ret=0x19A29808
+    let ab: [u8; 2] = [65u8, 66u8]
+    let p1 = b77_pack_hash_step_pure(3u64, B77_PACK_HASH_SEED, ab, 2u64, 8u64)
+    assert p1.0 == 0x0Au64 && (p1.0 + p1.1) == 0x19A2_9808u64
+
+    // base=1, items=[(b"abc", 4), (b"123456789", 16)] -> out=0x19, ret=0x8AA3457366B4B7B3
+    let abc: [u8; 3] = [97u8, 98u8, 99u8]
+    let digits: [u8; 9] = [49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8]
+    let p2 = b77_pack_hash_step_pure(1u64, B77_PACK_HASH_SEED, abc, 3u64, 4u64)
+    let p3 = b77_pack_hash_step_pure(p2.0, p2.1, digits, 9u64, 16u64)
+    assert p3.0 == 0x19u64 && (p3.0 + p3.1) == 0x8AA3_4573_66B4_B7B3u64
+}
