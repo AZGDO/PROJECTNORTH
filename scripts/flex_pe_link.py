@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v95_seh_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v96_seh_try_ec_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
-PAYLOAD_CACHE_VERSION = "payload_dll_v41_xddedup_no_edata"
+PAYLOAD_CACHE_VERSION = "payload_dll_v42_seh_try_ec_noblame"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v60_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v61_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -158,6 +158,10 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_RtlAddProcessTrustLabelAce",
     "nb_fast_RtlNormalizeSecurityDescriptor",
     "nb_fast_RtlGetProductInfo",
+    "nb_fast_FsRtlLookupBaseMcbEntry",
+    "nb_fast_RtlIoEncodeMemIoResource",
+    "nb_fast_RtlCompareUnicodeStrings",
+    "nb_fast_RtlInsertElementGenericTableFull",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -6931,6 +6935,7 @@ def _build_nb_fast_sysv_obj(
         rest = re.sub(r"\b(weak|linkonce_odr|linkonce|dso_local|hidden|external|common)\b\s*", "", rest)
         return f"{nm} = internal {rest}"
 
+    t2 = re.sub(r"^@\.(?:site_\.fn_|fn_)[A-Za-z0-9_.$]+ = [^\n]*\n", "", t2, flags=re.MULTILINE)
     t2 = re.sub(r"^(@\"?[A-Za-z0-9_.$]+\"?)\s*=\s*([^\n]+)", _fix_glb, t2, flags=re.MULTILINE)
     if sysv_syms:
         def _fix_icall(m: re.Match[str]) -> str:
@@ -10244,7 +10249,177 @@ def _lower_seh_except1_ir(
     used_596_fns: list[tuple[str, str]] = []  # (fn_sym, kind: '596'|'4c0'|'a40')
     used_ptr_flts: list[tuple[str, str, int, int]] = []  # (fn_sym, kind: '675'|'bnz', idx0, idx1)
     used_seh_div: set[str] = set()
+    used_try_ec: set[str] = set()
     fn_re = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
+    _se_ld_re = re.compile(
+        r"^(\s*)(%[\w.$-]+)\s*=\s*load volatile\s+i(8|16|32|64),\s*ptr\s+(%[\w.$-]+)(?:,\s*align\s+\d+)?(?:\s*,[^\n]*)?$"
+    )
+    _se_st_re = re.compile(
+        r"^(\s*)store volatile\s+i(8|16|32|64)\s+(%[\w.$-]+|-?\d+),\s*ptr\s+(%[\w.$-]+)(?:,\s*align\s+\d+)?(?:\s*,[^\n]*)?$"
+    )
+    _se_sc_enter_re = re.compile(r'fear_seh_enter\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)')
+    _se_sc_hit_re = re.compile(
+        r'^(\s*)(%[\w.$-]+)\s*=\s*call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*fear_seh_hit\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)'
+    )
+    _se_sc_code_re = re.compile(
+        r'^(\s*)(%[\w.$-]+)\s*=\s*call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*fear_seh_code\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)'
+    )
+
+    def _outline_sese_e1_mem_spans(body_text: str) -> tuple[str, int]:
+        """Rewrite simple plain `__except(1)` SESE spans wrapping a single volatile load,
+        single volatile store, or dead-tmp `(load, store)` pair into calls to shared
+        `@flex_seh_try_{ld,st,ldst}{8,16,32,64}_ec` Win64 SEH helpers.
+        Functions whose spans are all rewritten shed `personality @__C_specific_handler`
+        and `eh-asynch` completely, restoring full LLVM regalloc/LICM/GVN.
+        """
+        nonlocal used_try_ec
+        blines = body_text.splitlines()
+        # Count raw scope IDs across all enter* calls so we only rewrite unique IDs.
+        sc_counts: dict[str, int] = {}
+        for ln in blines:
+            if _has_seh_enter(ln):
+                sm = _se_sc_enter_re.search(ln)
+                if sm is not None:
+                    sc_counts[sm.group(1)] = sc_counts.get(sm.group(1), 0) + 1
+        repls: list[tuple[int, int, str, list[str], str, str]] = []
+        i = 0
+        nb = len(blines)
+        while i < nb:
+            ln = blines[i]
+            if "fear_seh_enter$" in ln:
+                sm = _se_sc_enter_re.search(ln)
+                if sm is not None and sc_counts.get(sm.group(1), 0) == 1:
+                    sc = sm.group(1)
+                    j = i + 1
+                    ok = True
+                    mem_idxs: list[tuple[int, str, re.Match[str]]] = []
+                    while j < nb and "fear_seh_leave$" not in blines[j]:
+                        sl = blines[j]
+                        st = sl.strip()
+                        if st.endswith(":") or st.startswith(("br ", "switch ", "ret ", "indirectbr ")):
+                            ok = False
+                            break
+                        if _has_seh_enter(sl) or "atomicrmw " in sl or "cmpxchg " in sl:
+                            ok = False
+                            break
+                        if "call " in sl:
+                            cm = _SEH_ANY_CALL_RE.match(sl)
+                            if cm is not None and _is_faulting_call(cm.group(6)):
+                                ok = False
+                                break
+                        if "load volatile " in sl:
+                            ml = _se_ld_re.match(sl)
+                            if ml is None:
+                                ok = False
+                                break
+                            mem_idxs.append((j, "ld", ml))
+                        elif "store volatile " in sl:
+                            ms = _se_st_re.match(sl)
+                            if ms is None:
+                                ok = False
+                                break
+                            mem_idxs.append((j, "st", ms))
+                        j += 1
+                    if ok and j < nb and "fear_seh_leave$" in blines[j] and len(mem_idxs) in (1, 2):
+                        ind = ln[: len(ln) - len(ln.lstrip())]
+                        fl_var = f"%__st_f_{sc}"
+                        hit_var = f"%__st_h_{sc}"
+                        ec_var = f"%__st_c_{sc}"
+                        new_mid: list[str] | None = None
+                        if len(mem_idxs) == 1:
+                            mi, kind, mm = mem_idxs[0]
+                            if kind == "ld":
+                                _ind_m, lhs, bits, ptr_v = mm.groups()
+                                sym = f"flex_seh_try_ld{bits}_ec"
+                                used_try_ec.add(sym)
+                                rv = f"%__st_r_{sc}"
+                                vv = f"%__st_v_{sc}"
+                                rep_lines = [
+                                    f"{_ind_m}{rv} = call x86_64_sysvcc {{ i64, i64 }} @{sym}(ptr {ptr_v})",
+                                    f"{_ind_m}{fl_var} = extractvalue {{ i64, i64 }} {rv}, 1",
+                                ]
+                                if bits == "64":
+                                    rep_lines.append(f"{_ind_m}{lhs} = extractvalue {{ i64, i64 }} {rv}, 0")
+                                else:
+                                    rep_lines.append(f"{_ind_m}{vv} = extractvalue {{ i64, i64 }} {rv}, 0")
+                                    rep_lines.append(f"{_ind_m}{lhs} = trunc i64 {vv} to i{bits}")
+                                new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
+                            else:
+                                _ind_m, bits, val_v, ptr_v = mm.groups()
+                                sym = f"flex_seh_try_st{bits}_ec"
+                                used_try_ec.add(sym)
+                                if bits == "64" or not val_v.startswith("%"):
+                                    arg_v = val_v
+                                    pre = []
+                                else:
+                                    arg_v = f"%__st_z_{sc}"
+                                    pre = [f"{_ind_m}{arg_v} = zext i{bits} {val_v} to i64"]
+                                rep_lines = pre + [
+                                    f"{_ind_m}{fl_var} = call x86_64_sysvcc i64 @{sym}(ptr {ptr_v}, i64 {arg_v})"
+                                ]
+                                new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
+                        else:
+                            (m0, k0, mm0), (m1, k1, mm1) = mem_idxs
+                            if k0 == "ld" and k1 == "st":
+                                _i0, l_lhs, l_bits, l_ptr = mm0.groups()
+                                _i1, s_bits, s_val, s_ptr = mm1.groups()
+                                if l_bits == s_bits and s_val == l_lhs:
+                                    # Ensure loaded tmp is unused anywhere outside the store line.
+                                    tmp_re = re.compile(rf"{re.escape(l_lhs)}(?![\w.$-])")
+                                    used_elsewhere = any(
+                                        k != m1 and tmp_re.search(blines[k])
+                                        for k in range(m0 + 1, nb)
+                                    )
+                                    if not used_elsewhere:
+                                        sym = f"flex_seh_try_ldst{l_bits}_ec"
+                                        used_try_ec.add(sym)
+                                        new_mid = (
+                                            list(blines[i + 1 : m0])
+                                            + list(blines[m0 + 1 : m1])
+                                            + [f"{_i1}{fl_var} = call x86_64_sysvcc i64 @{sym}(ptr {s_ptr}, ptr {l_ptr})"]
+                                            + list(blines[m1 + 1 : j])
+                                        )
+                        if new_mid is not None:
+                            new_mid.append(f"{ind}{hit_var} = and i64 {fl_var}, 1")
+                            new_mid.append(f"{ind}{ec_var} = lshr i64 {fl_var}, 32")
+                            repls.append((i, j, sc, new_mid, hit_var, ec_var))
+                            i = j + 1
+                            continue
+            i += 1
+        if not repls:
+            return body_text, 0
+        out_b: list[str] = []
+        hit_map: dict[str, str] = {}
+        ec_map: dict[str, str] = {}
+        ridx = 0
+        pos = 0
+        while pos < nb:
+            if ridx < len(repls) and pos == repls[ridx][0]:
+                bi, li, sc, new_mid, hv, ev = repls[ridx]
+                cm_e = _SEH_ANY_CALL_RE.match(blines[bi])
+                if cm_e and cm_e.group(2):
+                    out_b.append(f"{cm_e.group(1)}{cm_e.group(2)} = add i8 0, 0")
+                out_b.extend(new_mid)
+                cm_l = _SEH_ANY_CALL_RE.match(blines[li])
+                if cm_l and cm_l.group(2):
+                    out_b.append(f"{cm_l.group(1)}{cm_l.group(2)} = add i8 0, 0")
+                hit_map[sc] = hv
+                ec_map[sc] = ev
+                pos = li + 1
+                ridx += 1
+                continue
+            out_b.append(blines[pos])
+            pos += 1
+        for k, sl in enumerate(out_b):
+            if "fear_seh_hit$" in sl:
+                hm = _se_sc_hit_re.match(sl)
+                if hm is not None and hm.group(3) in hit_map:
+                    out_b[k] = f"{hm.group(1)}{hm.group(2)} = add i64 {hit_map[hm.group(3)]}, 0"
+            elif "fear_seh_code$" in sl:
+                cm_c = _se_sc_code_re.match(sl)
+                if cm_c is not None and cm_c.group(3) in ec_map:
+                    out_b[k] = f"{cm_c.group(1)}{cm_c.group(2)} = add i64 {ec_map[cm_c.group(3)]}, 0"
+        return "\n".join(out_b) + "\n", len(repls)
 
     def _is_faulting_call(sym_raw: str) -> bool:
         sn = sym_raw.strip('"')
@@ -10262,6 +10437,10 @@ def _lower_seh_except1_ir(
         if fn_ea and eh_asynch_fns is not None:
             nm_m = _SEH_FN_NAME_RE.search(hdr)
             fn_ea = nm_m is not None and nm_m.group(1).strip('"') in eh_asynch_fns
+        if fn_ea and "fear_seh_enter$" in body:
+            body, n_ec_out = _outline_sese_e1_mem_spans(body)
+            if n_ec_out and not _has_seh_enter(body):
+                return hdr + body + end_b
         # Prevent inlining SEH-bearing chunked state-machine helpers (`__cN`, e.g. NtSetInformationProcess)
         # so WinEHPrepare doesn't clone a multi-megabyte dispatch loop across 11+ catchpads (~90 KB).
         fn_nm_hdr = ""
@@ -10982,9 +11161,26 @@ def _lower_seh_except1_ir(
         return hdr + "\n".join(out_l) + "\n" + end_b
 
     out = fn_re.sub(_proc_fn, text)
-    if n_scopes == 0 and extra_attrs == []:
+    if n_scopes == 0 and extra_attrs == [] and not used_try_ec:
         return out, 0
     decls: list[str] = []
+    for _ts in sorted(used_try_ec):
+        if re.search(rf"^declare\b[^\n]*@{re.escape(_ts)}\(", out, re.MULTILINE):
+            continue
+        if "_ldst" in _ts:
+            decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, ptr) nounwind")
+        elif "_st" in _ts:
+            decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, i64) nounwind")
+        else:
+            decls.append(f"declare x86_64_sysvcc {{ i64, i64 }} @{_ts}(ptr) nounwind")
+    if n_scopes == 0 and extra_attrs == []:
+        if decls:
+            tt_m = re.search(r'^target triple = [^\n]*$', out, re.MULTILINE)
+            if tt_m is not None:
+                out = out[: tt_m.end()] + "\n" + "\n".join(decls) + out[tt_m.end() :]
+            else:
+                out = "\n".join(decls) + "\n" + out
+        return out, len(used_try_ec)
     if "declare i32 @__C_specific_handler(" not in out:
         decls.append("declare i32 @__C_specific_handler(...)")
     if "declare i32 @llvm.eh.exceptioncode(" not in out:
@@ -12548,6 +12744,133 @@ def _emit_seh_helpers_asm(cspec_rva: int, *, rip_rel_nt_base: bool = False) -> s
             f"{nm}:",
             f"    {ins}",
             "    ret",
+        ])
+    # Shared x86_64_sysvcc `__try/__except(1)` helpers (return `hit | (ec << 32)`) so
+    # single-op SESE SEH callers shed `personality @__C_specific_handler` and `eh-asynch`.
+    for bits, ld_ins in (
+        (8, "movzbq  (%rdi), %rax"),
+        (16, "movzwq  (%rdi), %rax"),
+        (32, "movl    (%rdi), %eax"),
+        (64, "movq    (%rdi), %rax"),
+    ):
+        nm = f"flex_seh_try_ld{bits}_ec"
+        lines.extend([
+            "",
+            ".p2align 1",
+            f".global {nm}",
+            f".def {nm}; .scl 2; .type 32; .endef",
+            f".seh_proc {nm}",
+            f"{nm}:",
+            "    subq    $0x38, %rsp",
+            "    .seh_stackalloc 0x38",
+            "    .seh_endprologue",
+            "    leaq    0x30(%rsp), %rax",
+            "    movq    %rax, 0x28(%rsp)",
+            f".Lldec{bits}_beg:",
+            f"    {ld_ins}",
+            "    xorl    %edx, %edx",
+            f".Lldec{bits}_end:",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            f".Lldec{bits}_exc:",
+            "    movl    0x30(%rsp), %edx",
+            "    shlq    $32, %rdx",
+            "    orq     $1, %rdx",
+            "    xorl    %eax, %eax",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            "    .seh_handler flex_c_specific_handler_tramp, @except",
+            "    .seh_handlerdata",
+            "    .long 1",
+            f"    .long .Lldec{bits}_beg@IMGREL",
+            f"    .long .Lldec{bits}_end@IMGREL",
+            "    .long flex_seh_save_code_filter@IMGREL",
+            f"    .long .Lldec{bits}_exc@IMGREL",
+            "    .text",
+            ".seh_endproc",
+        ])
+    for bits, st_ins in (
+        (8, "movb    %sil, (%rdi)"),
+        (16, "movw    %si, (%rdi)"),
+        (32, "movl    %esi, (%rdi)"),
+        (64, "movq    %rsi, (%rdi)"),
+    ):
+        nm = f"flex_seh_try_st{bits}_ec"
+        lines.extend([
+            "",
+            ".p2align 1",
+            f".global {nm}",
+            f".def {nm}; .scl 2; .type 32; .endef",
+            f".seh_proc {nm}",
+            f"{nm}:",
+            "    subq    $0x38, %rsp",
+            "    .seh_stackalloc 0x38",
+            "    .seh_endprologue",
+            "    leaq    0x30(%rsp), %rax",
+            "    movq    %rax, 0x28(%rsp)",
+            f".Lstec{bits}_beg:",
+            f"    {st_ins}",
+            "    xorl    %eax, %eax",
+            f".Lstec{bits}_end:",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            f".Lstec{bits}_exc:",
+            "    movl    0x30(%rsp), %eax",
+            "    shlq    $32, %rax",
+            "    orq     $1, %rax",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            "    .seh_handler flex_c_specific_handler_tramp, @except",
+            "    .seh_handlerdata",
+            "    .long 1",
+            f"    .long .Lstec{bits}_beg@IMGREL",
+            f"    .long .Lstec{bits}_end@IMGREL",
+            "    .long flex_seh_save_code_filter@IMGREL",
+            f"    .long .Lstec{bits}_exc@IMGREL",
+            "    .text",
+            ".seh_endproc",
+        ])
+    for bits, ld_ins, st_ins in (
+        (8, "movzbl  (%rsi), %eax", "movb    %al, (%rdi)"),
+        (16, "movzwl  (%rsi), %eax", "movw    %ax, (%rdi)"),
+        (32, "movl    (%rsi), %eax", "movl    %eax, (%rdi)"),
+        (64, "movq    (%rsi), %rax", "movq    %rax, (%rdi)"),
+    ):
+        nm = f"flex_seh_try_ldst{bits}_ec"
+        lines.extend([
+            "",
+            ".p2align 1",
+            f".global {nm}",
+            f".def {nm}; .scl 2; .type 32; .endef",
+            f".seh_proc {nm}",
+            f"{nm}:",
+            "    subq    $0x38, %rsp",
+            "    .seh_stackalloc 0x38",
+            "    .seh_endprologue",
+            "    leaq    0x30(%rsp), %rax",
+            "    movq    %rax, 0x28(%rsp)",
+            f".Lldstec{bits}_beg:",
+            f"    {ld_ins}",
+            f"    {st_ins}",
+            "    xorl    %eax, %eax",
+            f".Lldstec{bits}_end:",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            f".Lldstec{bits}_exc:",
+            "    movl    0x30(%rsp), %eax",
+            "    shlq    $32, %rax",
+            "    orq     $1, %rax",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            "    .seh_handler flex_c_specific_handler_tramp, @except",
+            "    .seh_handlerdata",
+            "    .long 1",
+            f"    .long .Lldstec{bits}_beg@IMGREL",
+            f"    .long .Lldstec{bits}_end@IMGREL",
+            "    .long flex_seh_save_code_filter@IMGREL",
+            f"    .long .Lldstec{bits}_exc@IMGREL",
+            "    .text",
+            ".seh_endproc",
         ])
     return "\n".join(lines) + "\n"
 
