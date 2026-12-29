@@ -3770,9 +3770,8 @@ entry_alloca:
         self.assertIn("__pn_ol2_0:", out)
         self.assertIn("\tcallq\t__pn_gs_0\n\tjmp\tnb_fast_foo", out)
         self.assertEqual(out.count("\tcallq\t__pn_ol2_0"), 4)
-        # Only the untouched imm=16 write keeps its #APP/#NO_APP pair.
-        self.assertEqual(out.count("#APP"), 1)
-        self.assertEqual(out.count("#NO_APP"), 1)
+        self.assertNotIn("#APP", out)
+        self.assertNotIn("#NO_APP", out)
 
         # Ensure win64cc `nb_fast_*` call pairs are never wrapped in shadowless `__pn_cc_*` stubs.
         cc_blk = "\tcallq\tnb_fast_le4\n\tcallq\tnb_fast_bar\n"
