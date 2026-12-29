@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v89_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v90_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -9698,16 +9698,23 @@ def _lower_seh_except1_ir(
         if fn_ea and eh_asynch_fns is not None:
             nm_m = _SEH_FN_NAME_RE.search(hdr)
             fn_ea = nm_m is not None and nm_m.group(1).strip('"') in eh_asynch_fns
+        # Prevent inlining SEH-bearing chunked state-machine helpers (`__cN`, e.g. NtSetInformationProcess)
+        # so WinEHPrepare doesn't clone a multi-megabyte dispatch loop across 11+ catchpads (~90 KB).
+        fn_nm_hdr = ""
+        nm_m0 = _SEH_FN_NAME_RE.search(hdr)
+        if nm_m0 is not None:
+            fn_nm_hdr = nm_m0.group(1).strip('"')
+        chunk_ni = " noinline" if re.search(r"\.f_[A-Za-z0-9_]+__c\d+\$", fn_nm_hdr) and " noinline" not in hdr else ""
         # Update function header: strip nounwind via cloned attr group, add uwtable + personality.
         if "personality ptr @__C_specific_handler" not in hdr:
             hdr_s = hdr.rstrip("\n")
             am = re.search(r'#(\d+)(\s*\{[ \t]*)$', hdr_s)
             if am is not None:
                 new_aid = _unwind_attr_ref(am.group(1))
-                hdr_s = hdr_s[: am.start()] + f"#{new_aid} personality ptr @__C_specific_handler" + am.group(2)
+                hdr_s = hdr_s[: am.start()] + f"{chunk_ni} #{new_aid} personality ptr @__C_specific_handler" + am.group(2)
             else:
                 hdr_s = re.sub(r'\bnounwind\b\s*', '', hdr_s)
-                hdr_s = re.sub(r'(\s*\{[ \t]*)$', r' uwtable personality ptr @__C_specific_handler\1', hdr_s)
+                hdr_s = re.sub(r'(\s*\{[ \t]*)$', rf'{chunk_ni} uwtable personality ptr @__C_specific_handler\1', hdr_s)
             hdr = hdr_s + "\n"
 
         lines = body.splitlines()

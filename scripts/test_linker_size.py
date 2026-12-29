@@ -4614,6 +4614,23 @@ entry_alloca:
         self.assertEqual(n2, 2)
         self.assertEqual(out_ir2.count("cleanuppad within none []"), 1)
         self.assertEqual(out_ir2.count("unwind label %seh_disp_fin_shared"), 2)
+        # Verify SEH-bearing chunked state-machine helper (`__cN`) gets `noinline`.
+        ir_c = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "declare void @risky(i64)\n"
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$deadbeef"(i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64)\n'
+            'define internal fastcc void @"blood$fear_out_fear_out.f_NtSetInformationProcess__c3$abcd"(i64 %a0) nounwind {\n'
+            "entry:\n"
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter$deadbeef"(i64 1)\n'
+            "  call void @risky(i64 %a0)\n"
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 1)\n'
+            "  ret void\n"
+            "}\n"
+        )
+        out_c, nc = fpl._lower_seh_except1_ir(ir_c, eh_asynch=False)
+        self.assertEqual(nc, 1)
+        self.assertIn(" noinline uwtable personality ptr @__C_specific_handler", out_c)
 
 
 if __name__ == "__main__":
