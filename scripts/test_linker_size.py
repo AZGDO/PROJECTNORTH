@@ -3770,8 +3770,9 @@ entry_alloca:
         self.assertIn("__pn_ol2_0:", out)
         self.assertIn("\tcallq\t__pn_gs_0\n\tjmp\tnb_fast_foo", out)
         self.assertEqual(out.count("\tcallq\t__pn_ol2_0"), 4)
-        self.assertNotIn("#APP", out)
-        self.assertNotIn("#NO_APP", out)
+        # Only the untouched imm=16 write keeps its #APP/#NO_APP pair.
+        self.assertEqual(out.count("#APP"), 1)
+        self.assertEqual(out.count("#NO_APP"), 1)
 
         # Ensure win64cc `nb_fast_*` call pairs are never wrapped in shadowless `__pn_cc_*` stubs.
         cc_blk = "\tcallq\tnb_fast_le4\n\tcallq\tnb_fast_bar\n"
@@ -5035,6 +5036,32 @@ entry_alloca:
         self.assertIn("declare x86_64_sysvcc i64 @nb_sysv_foo(i64)", out)
         self.assertIn("call x86_64_sysvcc i64 @nb_sysv_foo(i64 %a)", out)
         self.assertIn("call win64cc void @nb_fast_bar()", out)
+
+    def test_outline_pass0cw_wcr8(self) -> None:
+        blk_and = "\tandl\t$15, %r14d\n\t#APP\n\tmovq\t%r14, %cr8\n\t#NO_APP\n"
+        blk_mov = "\tmovl\t$2, %eax\n\t#APP\n\tmovq\t%rax, %cr8\n\t#NO_APP\n"
+        asm = (
+            "f_wcr8:\n"
+            "\t.seh_proc f_wcr8\n"
+            "\t.seh_endprologue\n"
+            + (blk_and + "\tnop\n") * 5
+            + (blk_mov + "\tnop\n") * 5
+            + "\tmovl\t$16, %eax\n\t#APP\n\tmovq\t%rax, %cr8\n\t#NO_APP\n"
+            + "\tretq\n"
+            "\t.seh_endproc\n"
+        )
+        out, n_hlp, est = fpl._outline_seh_safe_asm(asm)
+        self.assertGreaterEqual(n_hlp, 2)
+        self.assertGreater(est, 0)
+        self.assertIn("__pn_wcr8_0:", out)
+        self.assertIn("__pn_wcr8_1:", out)
+        self.assertIn("\tandl\t$15, %r14d\n\tmovq\t%r14, %cr8\n\tretq", out)
+        self.assertIn("\tmovl\t$2, %eax\n\tmovq\t%rax, %cr8\n\tretq", out)
+        # Immediate 16 is out of CR8 0..15 range -> must NOT be outlined.
+        self.assertIn("\tmovl\t$16, %eax", out)
+        # Only the untouched imm=16 write keeps its #APP/#NO_APP pair.
+        self.assertEqual(out.count("#APP"), 1)
+        self.assertEqual(out.count("#NO_APP"), 1)
 
 
 if __name__ == "__main__":
