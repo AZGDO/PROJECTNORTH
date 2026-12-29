@@ -5173,6 +5173,48 @@ exit:
                 )
                 self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_devirt_pc_switch_word_boundary(self) -> None:
+        ir = (
+            "define hidden fastcc i64 @sm_fn(i64 %x) {\n"
+            "entry_alloca:\n"
+            "  %slot_72 = alloca i64, align 8\n"
+            "  %slot_720 = alloca {}, align 1\n"
+            "  %slot_scr = alloca i64, align 8\n"
+            "  store i64 0, ptr %slot_72, align 8\n"
+            "  br label %bb_1\n"
+            "bb_1:\n"
+            "  %r_1 = load i64, ptr %slot_72, align 8\n"
+            "  store i64 %r_1, ptr %slot_scr, align 8\n"
+            "  %r_2 = load i64, ptr %slot_scr, align 8\n"
+            "  switch i64 %r_2, label %bb_7 [\n"
+            "    i64 0, label %bb_2\n"
+            "    i64 1, label %bb_3\n"
+            "    i64 2, label %bb_4\n"
+            "    i64 3, label %bb_5\n"
+            "  ]\n"
+            "bb_2:\n"
+            "  store i64 1, ptr %slot_72, align 8\n"
+            "  br label %bb_1\n"
+            "bb_3:\n"
+            "  store i64 2, ptr %slot_72, align 8\n"
+            "  br label %bb_1\n"
+            "bb_4:\n"
+            "  store i64 3, ptr %slot_72, align 8\n"
+            "  br label %bb_1\n"
+            "bb_5:\n"
+            "  ret i64 %x\n"
+            "bb_7:\n"
+            "  ret i64 0\n"
+            "}\n"
+        )
+        out, n_fns, n_edges = fpl._devirtualize_pc_switch(ir)
+        # `%slot_720` must NOT trip escape detection for `%slot_72`.
+        self.assertEqual(n_fns, 1)
+        self.assertEqual(n_edges, 4)
+        self.assertIn("br label %bb_3", out)
+        self.assertIn("br label %bb_4", out)
+        self.assertIn("br label %bb_5", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

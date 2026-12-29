@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v93_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v94_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -1962,10 +1962,11 @@ def _devirtualize_pc_switch(text: str) -> tuple[str, int, int]:
             if not added:
                 break
         # Reject if pc_slot address escapes into anything other than load/store/alloca/lifetime.
+        pc_re = re.compile(rf"{re.escape(pc_slot)}(?![\w.$-])")
         escaped = False
         for ln in body.splitlines():
             ls = ln.strip()
-            if pc_slot not in ls:
+            if not pc_re.search(ls):
                 continue
             if (
                 ls == f"{pc_slot} = alloca i64, align 8"
@@ -6782,7 +6783,7 @@ def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple
         if sig is None:
             continue
         rty, atys = sig
-        if len(atys) > 6:
+        if len(atys) > 13:
             continue
         if len(atys) > 4 and nsym not in _NB_FAST_ARGC_GT4:
             continue
