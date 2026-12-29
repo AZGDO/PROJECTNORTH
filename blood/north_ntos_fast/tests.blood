@@ -818,3 +818,259 @@ test "batch56 mul_u64_wide and sha512/sha1/md5 official vectors" {
     assert dm[2] == 0x7d3f96d6u32
     assert dm[3] == 0x727fe128u32
 }
+
+test "batch57 G6 FdefMontgomeryReduce 1-digit and 2-digit vectors" {
+    // 1. nDigits = 1 (R = 2^512), M = 2^512 - 569, inv64 = 0x58a1f7e6ce0f4c09
+    let m1: [u64; 8] = [
+        0xFFFF_FFFF_FFFF_FDC7u64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+    ]
+    let inv1: u64 = 0x58a1f7e6ce0f4c09u64
+    // (M - 3) * (M - 5) = (2^512 - 572) * (2^512 - 574)
+    // = 2^1024 - 1146 * 2^512 + 328328
+    let s1: [u64; 16] = [
+        328328u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64,
+        0xFFFF_FFFF_FFFF_FB86u64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+    ]
+    let d1: [u64; 8] = [0u64; 8]
+    fdef_mont_reduce_slice_b57(m1, inv1, mut s1, mut d1, 1u32)
+    assert d1[0] == 0x317d868612e573e1u64
+    assert d1[1] == 0xea677ad3756d5422u64
+    assert d1[2] == 0x9e5e7b46a2de41afu64
+    assert d1[3] == 0x214b22a4aaf773a0u64
+    assert d1[4] == 0x612e57486f940566u64
+    assert d1[5] == 0x3756d5422317d868u64
+    assert d1[6] == 0x6a2de41afea677adu64
+    assert d1[7] == 0x4aaf773a09e5e7b4u64
+
+    // Edge cases: S = 0 -> 0, S = R mod M = 569 -> 1
+    let s_zero: [u64; 16] = [0u64; 16]
+    let d_zero: [u64; 8] = [0xAAu64; 8]
+    fdef_mont_reduce_slice_b57(m1, inv1, mut s_zero, mut d_zero, 1u32)
+    assert d_zero[0] == 0u64 && d_zero[7] == 0u64
+
+    let s_r: [u64; 16] = [0u64; 16]
+    s_r[0] = 569u64
+    let d_one: [u64; 8] = [0u64; 8]
+    fdef_mont_reduce_slice_b57(m1, inv1, mut s_r, mut d_one, 1u32)
+    assert d_one[0] == 1u64 && d_one[1] == 0u64 && d_one[7] == 0u64
+
+    // 2. nDigits = 2 (R = 2^1024), M = 2^1024 - 105, inv64 = 0x8fd8fd8fd8fd8fd9
+    let m2: [u64; 16] = [0xFFFF_FFFF_FFFF_FFFFu64; 16]
+    m2[0] = 0xFFFF_FFFF_FFFF_FF97u64
+    let inv2: u64 = 0x8fd8fd8fd8fd8fd9u64
+    // (M - 7) * (M - 11) = (2^1024 - 112) * (2^1024 - 116)
+    // = 2^2048 - 228 * 2^1024 + 12992
+    let s2: [u64; 32] = [0u64; 32]
+    s2[0] = 12992u64
+    let idx: u64 = 16u64
+    while idx < 32u64 {
+        s2[idx] = 0xFFFF_FFFF_FFFF_FFFFu64
+        idx = idx + 1u64
+    }
+    s2[16] = 0xFFFF_FFFF_FFFF_FF1Cu64
+    let d2: [u64; 16] = [0u64; 16]
+    fdef_mont_reduce_slice_b57(m2, inv2, mut s2, mut d2, 2u32)
+    assert d2[0] == 0x4444444444444429u64
+    assert d2[15] == 0x4444444444444444u64
+}
+
+test "batch57 G7 P-384 and G8 P-256 Montgomery field vectors" {
+    // G7: NIST P-384
+    let p384: [u64; 6] = [
+        0x00000000ffffffffu64, 0xffffffff00000000u64, 0xfffffffffffffffeu64,
+        0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64,
+    ]
+    let inv384: u64 = 0x0000000100000001u64
+    let two384: [u64; 6] = [2u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let three384: [u64; 6] = [3u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let mul384 = mod_mul_384_b57(p384, inv384, two384, three384)
+    assert mul384[0] == 0xffffff4600000024u64
+    assert mul384[1] == 0xffffff87ffffff15u64
+    assert mul384[2] == 0xffffffe7fffffff3u64
+    assert mul384[3] == 0xffffffedffffffe1u64
+    assert mul384[4] == 0x0000004800000011u64
+    assert mul384[5] == 0x0000007800000078u64
+
+    let sq384 = mod_mul_384_b57(p384, inv384, three384, three384)
+    assert sq384[0] == 0xfffffee900000036u64
+    assert sq384[5] == 0x000000b4000000b4u64
+
+    let p384_m1: [u64; 6] = [
+        0x00000000fffffffeu64, 0xffffffff00000000u64, 0xfffffffffffffffeu64,
+        0xffffffffffffffffu64, 0xffffffffffffffffu64, 0xffffffffffffffffu64,
+    ]
+    let one384: [u64; 6] = [1u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let z384: [u64; 6] = [0u64; 6]
+    let a384_0 = mod_add_384_b57(p384, z384, z384)
+    assert a384_0[0] == 0u64 && a384_0[5] == 0u64
+    let a384_1 = mod_add_384_b57(p384, p384_m1, one384)
+    assert a384_1[0] == 0u64 && a384_1[5] == 0u64
+    let a384_2 = mod_add_384_b57(p384, p384_m1, p384_m1)
+    assert a384_2[0] == 0x00000000fffffffdu64 && a384_2[5] == 0xffffffffffffffffu64
+
+    // G8: NIST P-256
+    let p256: [u64; 4] = [
+        0xffffffffffffffffu64, 0x00000000ffffffffu64,
+        0x0000000000000000u64, 0xffffffff00000001u64,
+    ]
+    let inv256: u64 = 1u64
+    let two256: [u64; 4] = [2u64, 0u64, 0u64, 0u64]
+    let three256: [u64; 4] = [3u64, 0u64, 0u64, 0u64]
+    let mul256 = mod_mul_256_b57(p256, inv256, two256, three256)
+    assert mul256[0] == 0x0000001200000005u64
+    assert mul256[1] == 0x00000006fffffff4u64
+    assert mul256[2] == 0xffffffee0000000cu64
+    assert mul256[3] == 0xfffffff900000012u64
+
+    let five256: [u64; 4] = [5u64, 0u64, 0u64, 0u64]
+    let sq256 = mod_mul_256_b57(p256, inv256, five256, five256)
+    assert sq256[0] == 0x0000004b00000018u64
+    assert sq256[1] == 0x00000019ffffffceu64
+    assert sq256[2] == 0xffffffb500000032u64
+    assert sq256[3] == 0xffffffe60000004bu64
+
+    // ModReduce256: (P256 - 1)^2
+    let s256_sq: [u64; 8] = [
+        0x0000000000000004u64, 0xfffffffc00000000u64,
+        0xffffffffffffffffu64, 0x00000003fffffffcu64,
+        0x00000001fffffffcu64, 0x00000001fffffffeu64,
+        0xfffffffe00000001u64, 0xfffffffe00000002u64,
+    ]
+    let p256_m1: [u64; 4] = [
+        0xfffffffffffffffeu64, 0x00000000ffffffffu64,
+        0x0000000000000000u64, 0xffffffff00000001u64,
+    ]
+    let red_ref = mod_mul_256_b57(p256, inv256, p256_m1, p256_m1)
+    assert red_ref[0] == 0x0000000300000000u64
+    assert red_ref[1] == 0x00000001fffffffeu64
+    assert red_ref[2] == 0xfffffffd00000002u64
+    assert red_ref[3] == 0xfffffffe00000003u64
+    let red_sq = mod_reduce_256_b57(p256, inv256, s256_sq)
+    assert red_sq[0] == red_ref[0]
+    assert red_sq[1] == red_ref[1]
+    assert red_sq[2] == red_ref[2]
+    assert red_sq[3] == red_ref[3]
+
+    let s256_r: [u64; 8] = [
+        0xffffffffffffffffu64, 0x00000000ffffffffu64,
+        0x0000000000000000u64, 0xffffffff00000001u64,
+        0u64, 0u64, 0u64, 0u64,
+    ]
+    let red_zero = mod_reduce_256_b57(p256, inv256, s256_r)
+    assert red_zero[0] == 0u64 && red_zero[3] == 0u64
+
+    let s256_one: [u64; 8] = [
+        1u64, 0xffffffff00000000u64,
+        0xffffffffffffffffu64, 0x00000000fffffffeu64,
+        0u64, 0u64, 0u64, 0u64,
+    ]
+    let red_one = mod_reduce_256_b57(p256, inv256, s256_one)
+    assert red_one[0] == 1u64 && red_one[1] == 0u64 && red_one[2] == 0u64 && red_one[3] == 0u64
+
+    let one256: [u64; 4] = [1u64, 0u64, 0u64, 0u64]
+    let z256: [u64; 4] = [0u64; 4]
+    let a256_0 = mod_add_256_b57(p256, z256, z256)
+    assert a256_0[0] == 0u64 && a256_0[3] == 0u64
+    let a256_1 = mod_add_256_b57(p256, p256_m1, one256)
+    assert a256_1[0] == 0u64 && a256_1[3] == 0u64
+    let a256_2 = mod_add_256_b57(p256, p256_m1, p256_m1)
+    assert a256_2[0] == 0xfffffffffffffffdu64 && a256_2[3] == 0xffffffff00000001u64
+}
+
+test "batch57 G9 FdefModDivPow2 raw add/sub/masked_copy" {
+    let m1: [u64; 8] = [
+        0xFFFF_FFFF_FFFF_FDC7u64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+        0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64,
+    ]
+    let inv1: u64 = 0x58a1f7e6ce0f4c09u64
+    let one: [u64; 8] = [1u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let dst: [u64; 8] = [0u64; 8]
+
+    fdef_mod_div_pow2_slice_b57(m1, inv1, one, 64u32, mut dst, 1u32)
+    assert dst[0] == 0xffffffffffffff3bu64
+    assert dst[7] == 0x58a1f7e6ce0f4c08u64
+
+    fdef_mod_div_pow2_slice_b57(m1, inv1, one, 1u32, mut dst, 1u32)
+    assert dst[0] == 0xfffffffffffffee4u64
+    assert dst[7] == 0x7fffffffffffffffu64
+
+    fdef_mod_div_pow2_slice_b57(m1, inv1, one, 7u32, mut dst, 1u32)
+    assert dst[0] == 0xffffffffffffffd8u64
+    assert dst[7] == 0x11ffffffffffffffu64
+
+    fdef_mod_div_pow2_slice_b57(m1, inv1, one, 63u32, mut dst, 1u32)
+    assert dst[0] == 0xfffffffffffffe76u64
+    assert dst[7] == 0xb143efcd9c1e9811u64
+
+    fdef_mod_div_pow2_slice_b57(m1, inv1, one, 128u32, mut dst, 1u32)
+    assert dst[0] == 0xfffffffffffffe3cu64
+    assert dst[7] == 0xcb5c3b636e3a7d13u64
+
+    // RawAdd: all-MAX + 1 -> 0, carry 1; 0 + 0 -> 0, carry 0
+    let all_max: [u64; 8] = [0xFFFF_FFFF_FFFF_FFFFu64; 8]
+    let zeros: [u64; 8] = [0u64; 8]
+    let out: [u64; 8] = [0u64; 8]
+    let c_add1 = fdef_raw_add_slice_b57(all_max, one, mut out, 1u32)
+    assert c_add1 == 1u64 && out[0] == 0u64 && out[7] == 0u64
+    let c_add0 = fdef_raw_add_slice_b57(zeros, zeros, mut out, 1u32)
+    assert c_add0 == 0u64 && out[0] == 0u64 && out[7] == 0u64
+
+    // RawSub: 0 - 1 -> all-MAX, borrow 1; 5 - 5 -> 0, borrow 0
+    let b_sub1 = fdef_raw_sub_slice_b57(zeros, one, mut out, 1u32)
+    assert b_sub1 == 1u64 && out[0] == 0xFFFF_FFFF_FFFF_FFFFu64 && out[7] == 0xFFFF_FFFF_FFFF_FFFFu64
+    let five: [u64; 8] = [5u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let b_sub0 = fdef_raw_sub_slice_b57(five, five, mut out, 1u32)
+    assert b_sub0 == 0u64 && out[0] == 0u64 && out[7] == 0u64
+
+    // MaskedCopy: mask=0 preserves dst, mask=MAX copies src, mixed mask mixes lane-wise
+    let mc_src: [u32; 16] = [0x11223344u32; 16]
+    let mc_dst: [u32; 16] = [0xAABBCCDDu32; 16]
+    fdef_masked_copy_slice_b57(mc_src, mut mc_dst, 1u32, 0u32)
+    assert mc_dst[0] == 0xAABBCCDDu32 && mc_dst[15] == 0xAABBCCDDu32
+    fdef_masked_copy_slice_b57(mc_src, mut mc_dst, 1u32, 0x00FF_00FFu32)
+    assert mc_dst[0] == 0xAA22CC44u32 && mc_dst[15] == 0xAA22CC44u32
+    fdef_masked_copy_slice_b57(mc_src, mut mc_dst, 1u32, 0xFFFF_FFFFu32)
+    assert mc_dst[0] == 0x11223344u32 && mc_dst[15] == 0x11223344u32
+}
+
+test "batch57 G10 Marvin32 vectors" {
+    let buf: [u8; 8] = [97u8, 98u8, 99u8, 100u8, 101u8, 102u8, 103u8, 104u8] // "abcdefgh"
+    let s0: u32 = 0x55555555u32
+    let s1: u32 = 0xaaaaaaaau32
+
+    let (r0_0, r1_0) = marvin32_hash_slice_b57(s0, s1, buf, 0u64)
+    assert r0_0 == 0x7b2d7e97u32 && r1_0 == 0x0e477af4u32
+
+    let (r0_1, r1_1) = marvin32_hash_slice_b57(s0, s1, buf, 1u64)
+    assert r0_1 == 0xd3a28e69u32 && r1_1 == 0xe33ec55du32
+
+    let (r0_2, r1_2) = marvin32_hash_slice_b57(s0, s1, buf, 2u64)
+    assert r0_2 == 0x46d3fc25u32 && r1_2 == 0x8de901f0u32
+
+    let (r0_3, r1_3) = marvin32_hash_slice_b57(s0, s1, buf, 3u64)
+    assert r0_3 == 0xb01b957cu32 && r1_3 == 0x3ff3892eu32
+
+    // Standard Microsoft Marvin32("abcd") (note: spec §6 line 277 lists a typo)
+    let (r0_4, r1_4) = marvin32_hash_slice_b57(s0, s1, buf, 4u64)
+    assert r0_4 == 0xe09f85e9u32 && r1_4 == 0xa1e0c974u32
+
+    let (r0_5, r1_5) = marvin32_hash_slice_b57(s0, s1, buf, 5u64)
+    assert r0_5 == 0xd177b989u32 && r1_5 == 0xe6432bb7u32
+
+    let (r0_6, r1_6) = marvin32_hash_slice_b57(s0, s1, buf, 6u64)
+    assert r0_6 == 0xdce742e6u32 && r1_6 == 0xaee69de7u32
+
+    let (r0_7, r1_7) = marvin32_hash_slice_b57(s0, s1, buf, 7u64)
+    assert r0_7 == 0x0c1a8e1eu32 && r1_7 == 0x2af4dfa0u32
+
+    let (r0_8, r1_8) = marvin32_hash_slice_b57(s0, s1, buf, 8u64)
+    assert r0_8 == 0x0735c87au32 && r1_8 == 0xc92045bdu32
+}

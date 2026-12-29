@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v93_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_s
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v55_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v56_sehdedup_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -7256,6 +7256,215 @@ _PRIV_NV_VOL_ST_RE = re.compile(r"^(\s*store\s+)volatile\s+(([^\s,]+)[^\n]*?,\s+
 _PRIV_NV_LBL_RE = re.compile(r'^([A-Za-z0-9_.$"]+):(?:\s*;.*)?$')
 
 
+_SEH_DEDUP_FN_RE = re.compile(r"^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})", re.MULTILINE | re.DOTALL)
+_SEH_DEDUP_LBL_RE = re.compile(r'^("?[\w.$-]+"?):(?:\s*;.*)?$')
+_SEH_DEDUP_CS_RE = re.compile(r"^(%\S+)\s*=\s*catchswitch within none \[label %([^\s\]]+)\] unwind to caller$")
+_SEH_DEDUP_CP_RE = re.compile(r"^(%\S+)\s*=\s*catchpad within (\S+) \[(.*)\]$")
+_SEH_DEDUP_EC_RE = re.compile(r"^(%\S+)\s*=\s*call i32 @llvm\.eh\.exceptioncode\(token (\S+)\)$")
+_SEH_DEDUP_CR_RE = re.compile(r"^catchret from (\S+) to label %(\S+)$")
+_SEH_DEDUP_PHI_LINE_RE = re.compile(r"^(\s*%\S+\s*=\s*phi\s+.+?\s+)(\[.+)$")
+_SEH_DEDUP_PHI_ARM_RE = re.compile(r"\[\s*([^,\]]+?)\s*,\s*%([^\s\]]+)\s*\]")
+
+
+def _dedup_identical_seh_catchpads_ir(text: str) -> tuple[str, int, int]:
+    """Post-`opt` pass: merge identical Win64 SEH `catchswitch`/`catchpad`/`catchret`
+    handler pairs within each function when they share the exact same `(filter, target,
+    has_exceptioncode)` AND identical incoming PHI values in `%target` (with the pad's
+    own `llvm.eh.exceptioncode` normalized).
+
+    Unlike `seh_switch_shared`, this introduces zero continuation `switch` blocks so
+    LLVM `WinEHPrepare` cannot clone continuations. Returns `(new_text, n_fns, n_merged)`.
+    """
+    if "catchswitch within none" not in text:
+        return text, 0, 0
+    n_fns = 0
+    n_merged = 0
+
+    def _strip_comment(ln: str) -> str:
+        # Preserve quoted strings; LLVM IR comments start at an unquoted ';'.
+        in_q = False
+        for i, ch in enumerate(ln):
+            if ch == '"':
+                in_q = not in_q
+            elif ch == ";" and not in_q:
+                return ln[:i]
+        return ln
+
+    def _proc_fn(m: re.Match[str]) -> str:
+        nonlocal n_fns, n_merged
+        hdr, body, end_b = m.group(1), m.group(2), m.group(3)
+        if "catchswitch within none" not in body:
+            return m.group(0)
+        lines = body.splitlines()
+        blocks: list[tuple[str, list[str]]] = []
+        cur_lbl: str | None = None
+        cur_lines: list[str] = []
+        for ln in lines:
+            lm = _SEH_DEDUP_LBL_RE.match(ln)
+            if lm is not None:
+                if cur_lbl is not None:
+                    blocks.append((cur_lbl, cur_lines))
+                cur_lbl = lm.group(1)
+                cur_lines = [ln]
+            else:
+                if cur_lbl is None:
+                    cur_lbl = "__hdr__"
+                    cur_lines = [ln]
+                else:
+                    cur_lines.append(ln)
+        if cur_lbl is not None:
+            blocks.append((cur_lbl, cur_lines))
+        bmap: dict[str, list[str]] = {lbl: bl for lbl, bl in blocks}
+
+        # Pre-strip comments once for exact reference safety checks.
+        body_nc = "\n".join(_strip_comment(ln) for ln in lines)
+
+        # Match pure catchswitch -> catchpad -> [exceptioncode] -> catchret pairs.
+        catch_info: dict[str, tuple[str, str, str, str | None]] = {}
+        for lbl, bl in blocks:
+            code = [_strip_comment(x).strip() for x in bl[1:] if _strip_comment(x).strip()]
+            if len(code) != 1:
+                continue
+            cm = _SEH_DEDUP_CS_RE.match(code[0])
+            if cm is None:
+                continue
+            cs_var, catch_lbl = cm.group(1), cm.group(2)
+            cbl = bmap.get(catch_lbl)
+            if cbl is None:
+                continue
+            ccode = [_strip_comment(x).strip() for x in cbl[1:] if _strip_comment(x).strip()]
+            if len(ccode) == 3:
+                m1 = _SEH_DEDUP_CP_RE.match(ccode[0])
+                m2 = _SEH_DEDUP_EC_RE.match(ccode[1])
+                m3 = _SEH_DEDUP_CR_RE.match(ccode[2])
+                if not (m1 and m2 and m3 and m1.group(2) == cs_var and m2.group(2) == m1.group(1) and m3.group(1) == m1.group(1)):
+                    continue
+                flt, tgt, ec_var = m1.group(3).strip(), m3.group(2), m2.group(1)
+            elif len(ccode) == 2:
+                m1 = _SEH_DEDUP_CP_RE.match(ccode[0])
+                m3 = _SEH_DEDUP_CR_RE.match(ccode[1])
+                if not (m1 and m3 and m1.group(2) == cs_var and m3.group(1) == m1.group(1)):
+                    continue
+                flt, tgt, ec_var = m1.group(3).strip(), m3.group(2), None
+            else:
+                continue
+            if tgt not in bmap:
+                continue
+            catch_info[lbl] = (catch_lbl, flt, tgt, ec_var)
+
+        groups: dict[tuple[str, str, bool], list[str]] = {}
+        for d, (_c, flt, tgt, ec_var) in catch_info.items():
+            groups.setdefault((flt, tgt, ec_var is not None), []).append(d)
+
+        remove_lbls: set[str] = set()
+        remap_disp: dict[str, str] = {}
+        remap_catch: dict[str, str] = {}
+        remap_ec: dict[str, str] = {}
+        for (_flt, tgt, _has_ec), d_list in groups.items():
+            if len(d_list) < 2:
+                continue
+            tbl = bmap[tgt]
+            phi_lines: list[str] = []
+            phi_ok = True
+            for raw_ln in tbl[1:]:
+                nc_ln = _strip_comment(raw_ln)
+                if " = phi " in nc_ln:
+                    pm = _SEH_DEDUP_PHI_LINE_RE.match(nc_ln)
+                    if pm is None:
+                        phi_ok = False
+                        break
+                    arms_raw = _SEH_DEDUP_PHI_ARM_RE.findall(pm.group(2))
+                    if len(arms_raw) != pm.group(2).count("[") or pm.group(2).count("[") != pm.group(2).count("]"):
+                        phi_ok = False
+                        break
+                    phi_lines.append(nc_ln)
+            if not phi_ok:
+                continue
+            phi_blob = "\n".join(phi_lines)
+            sig_to_canon: dict[tuple[str, ...], tuple[str, str, str | None]] = {}
+            for d in d_list:
+                c, _flt_i, _tgt_i, ec_var = catch_info[d]
+                # Ensure `d` is referenced exclusively via `unwind label %d`.
+                d_pat = re.compile(rf"%{re.escape(d)}(?![\w.$-])")
+                d_uw_pat = re.compile(rf"\bunwind label %{re.escape(d)}(?![\w.$-])")
+                if len(d_pat.findall(body_nc)) != len(d_uw_pat.findall(body_nc)):
+                    continue
+                # Ensure `c` is referenced only in its catchswitch + target PHIs.
+                c_pat = re.compile(rf"%{re.escape(c)}(?![\w.$-])")
+                c_phi_hits = len(c_pat.findall(phi_blob))
+                if len(c_pat.findall(body_nc)) != 1 + c_phi_hits:
+                    continue
+                # Ensure `ec_var` (if present) is used only in its own def + target PHIs.
+                if ec_var is not None:
+                    ec_pat = re.compile(rf"{re.escape(ec_var)}(?![\w.$-])")
+                    if len(ec_pat.findall(body_nc)) != 1 + len(ec_pat.findall(phi_blob)):
+                        continue
+                vals: list[str] = []
+                dup_arm = False
+                for pl in phi_lines:
+                    pm = _SEH_DEDUP_PHI_LINE_RE.match(pl)
+                    assert pm is not None
+                    matched = [v for v, pred in _SEH_DEDUP_PHI_ARM_RE.findall(pm.group(2)) if pred == c]
+                    if len(matched) != 1:
+                        dup_arm = True
+                        break
+                    v0 = matched[0].strip()
+                    vals.append("<EC>" if (ec_var is not None and v0 == ec_var) else v0)
+                if dup_arm:
+                    continue
+                sig = tuple(vals)
+                if sig not in sig_to_canon:
+                    sig_to_canon[sig] = (d, c, ec_var)
+                else:
+                    cd, cc, cec = sig_to_canon[sig]
+                    remap_disp[d] = cd
+                    remap_catch[c] = cc
+                    if ec_var is not None and cec is not None:
+                        remap_ec[ec_var] = cec
+                    remove_lbls.add(d)
+                    remove_lbls.add(c)
+
+        if not remove_lbls:
+            return m.group(0)
+
+        out_l: list[str] = []
+        for lbl, bl in blocks:
+            if lbl in remove_lbls:
+                continue
+            for ln in bl:
+                if "unwind label %" in ln:
+                    ln = re.sub(
+                        r"(unwind label %)([^\s,]+)",
+                        lambda um: um.group(1) + remap_disp.get(um.group(2), um.group(2)),
+                        ln,
+                    )
+                if " = phi " in ln:
+                    pm = _SEH_DEDUP_PHI_LINE_RE.match(_strip_comment(ln))
+                    if pm is not None:
+                        arms = _SEH_DEDUP_PHI_ARM_RE.findall(pm.group(2))
+                        seen_pred: set[str] = set()
+                        new_arms: list[str] = []
+                        changed = False
+                        for val, pred in arms:
+                            if pred in remap_catch:
+                                val = remap_ec.get(val, val)
+                                pred = remap_catch[pred]
+                                changed = True
+                            if pred in seen_pred:
+                                changed = True
+                                continue
+                            seen_pred.add(pred)
+                            new_arms.append(f"[ {val}, %{pred} ]")
+                        if changed:
+                            ln = pm.group(1) + ", ".join(new_arms)
+                out_l.append(ln)
+        n_fns += 1
+        n_merged += len(remove_lbls) // 2
+        return hdr + "\n".join(out_l) + "\n" + end_b
+
+    return _SEH_DEDUP_FN_RE.sub(_proc_fn, text), n_fns, n_merged
+
+
 _DEDUP_CS_ALLOCA_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*alloca\s+\{\s*ptr,\s*i64\s*\},\s*align\s+8\s*$")
 _DEDUP_CS_ST_PTR_RE = re.compile(r"^\s*store\s+ptr\s+(%[\w.$-]+),\s*ptr\s+(%[\w.$-]+)(?:,\s*align\s+\d+)?\s*$")
 _DEDUP_CS_GEP_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*getelementptr(?:\s+\w+)*\s+i8,\s*ptr\s+(%[\w.$-]+),\s*i64\s+8\s*$")
@@ -13159,9 +13368,12 @@ def build_payload_dll(
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
                         ol_ir_txt, n_zc_h, n_zc_s, n_zc_st = _coalesce_zero_stores_ir(ol_ir_txt)
                         ol_ir_txt, n_nbf_sv2 = _rewrite_nb_fast_calls_to_sysv_ir(ol_ir_txt, nb_sysv_set)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s or n_nbf_sv2:
+                        ol_ir_txt, n_sd_fn, n_sd_mg = _dedup_identical_seh_catchpads_ir(ol_ir_txt)
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s or n_nbf_sv2 or n_sd_mg:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
+                            if n_sd_mg:
+                                print(f"  seh catchpad dedup pass: fns={n_sd_fn:,} merged={n_sd_mg:,}")
                             if n_cs_rm:
                                 print(f"  chunk-slice alloca dedup: fns={n_cs_fn} removed={n_cs_rm} (-{n_cs_rm * 16:,} B stack)")
                             if n_zc_s:

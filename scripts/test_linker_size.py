@@ -5062,6 +5062,105 @@ entry_alloca:
         self.assertEqual(out.count("#APP"), 1)
         self.assertEqual(out.count("#NO_APP"), 1)
 
+    def test_dedup_identical_seh_catchpads_ir(self) -> None:
+        ir = """
+declare i32 @__C_specific_handler(...)
+declare void @llvm.seh.try.begin()
+declare void @llvm.seh.try.end()
+declare i32 @llvm.eh.exceptioncode(token)
+
+define dso_local i64 @seh_dedup_test(ptr %p) personality ptr @__C_specific_handler {
+entry:
+  invoke void @llvm.seh.try.begin()
+          to label %ok0 unwind label %disp0
+
+ok0:
+  %v0 = load volatile i64, ptr %p, align 8
+  invoke void @llvm.seh.try.end()
+          to label %mid unwind label %disp1
+
+mid:
+  invoke void @llvm.seh.try.begin()
+          to label %ok1 unwind label %disp2
+
+ok1:
+  %v1 = load volatile i64, ptr %p, align 8
+  invoke void @llvm.seh.try.end()
+          to label %exit unwind label %disp3
+
+disp0:
+  %cs0 = catchswitch within none [label %catch0] unwind to caller
+
+catch0:
+  %cp0 = catchpad within %cs0 [ptr null]
+  %ec0 = call i32 @llvm.eh.exceptioncode(token %cp0)
+  catchret from %cp0 to label %handler
+
+disp1:
+  %cs1 = catchswitch within none [label %catch1] unwind to caller
+
+catch1:
+  %cp1 = catchpad within %cs1 [ptr null]
+  %ec1 = call i32 @llvm.eh.exceptioncode(token %cp1)
+  catchret from %cp1 to label %handler
+
+disp2:
+  %cs2 = catchswitch within none [label %catch2] unwind to caller
+
+catch2:
+  %cp2 = catchpad within %cs2 [ptr null]
+  %ec2 = call i32 @llvm.eh.exceptioncode(token %cp2)
+  catchret from %cp2 to label %handler
+
+disp3:
+  %cs3 = catchswitch within none [label %catch3] unwind to caller
+
+catch3:
+  %cp3 = catchpad within %cs3 [ptr null]
+  %ec3 = call i32 @llvm.eh.exceptioncode(token %cp3)
+  catchret from %cp3 to label %handler
+
+handler:
+  %ec = phi i32 [ %ec0, %catch0 ], [ %ec1, %catch1 ], [ %ec2, %catch2 ], [ %ec3, %catch3 ]
+  %tag = phi i64 [ 0, %catch0 ], [ 0, %catch1 ], [ 1, %catch2 ], [ 0, %catch3 ]
+  %ec64 = zext i32 %ec to i64
+  %res = add i64 %ec64, %tag
+  ret i64 %res
+
+exit:
+  %sum = add i64 %v0, %v1
+  ret i64 %sum
+}
+"""
+        out, n_fns, n_mg = fpl._dedup_identical_seh_catchpads_ir(ir)
+        # disp0/disp1/disp3 share tag=0 -> 2 merged; disp2 has tag=1 -> preserved.
+        self.assertEqual(n_fns, 1)
+        self.assertEqual(n_mg, 2)
+        self.assertEqual(out.count("catchpad within"), 2)
+        self.assertIn("unwind label %disp0", out)
+        self.assertIn("unwind label %disp2", out)
+        self.assertNotIn("unwind label %disp1", out)
+        self.assertNotIn("unwind label %disp3", out)
+        self.assertIn("[ %ec0, %catch0 ], [ %ec2, %catch2 ]", out)
+        self.assertIn("[ 0, %catch0 ], [ 1, %catch2 ]", out)
+        # Verify real LLVM IR parsing / codegen succeeds if clang is available.
+        clang = shutil.which("clang")
+        if clang is not None:
+            with tempfile.TemporaryDirectory() as td:
+                ll = pathlib.Path(td) / "t.ll"
+                obj = pathlib.Path(td) / "t.obj"
+                ll.write_text(
+                    'target triple = "x86_64-pc-windows-msvc"\n'
+                    + out
+                    + '\n!llvm.module.flags = !{!0}\n!0 = !{i32 2, !"eh-asynch", i32 1}\n',
+                    encoding="utf-8",
+                )
+                r = subprocess.run(
+                    [clang, "-cc1", "-triple", "x86_64-pc-windows-msvc", "-emit-obj", "-Oz", "-o", str(obj), str(ll)],
+                    capture_output=True, text=True,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

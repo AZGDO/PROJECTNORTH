@@ -1,0 +1,834 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-57 (per analysis/specs/NT-SYMCRYPT-CLUSTER-0002.md):
+//   Groups G6-G10: 19 zero-SEH, zero-DVRT, zero-reloc, zero-RW-global, argc <= 4
+//   SymCrypt bignum, prime-field & Marvin32 leaf kernels (12,704 B native .pdata):
+//     G6: sub_14052edb0 (0x52edb0 — 3,307 B, FdefMontgomeryReduce var ADX)
+//         sub_140532cd0 (0x532cd0 — 3,442 B, FdefMontgomeryReduce fixed 2-digit ADX)
+//         sub_1405366f0 (0x5366f0 —   691 B, FdefMontgomeryReduce var non-ADX)
+//     G7: sub_1405301d0 (0x5301d0 — 1,393 B, ModMul384 P-384)
+//         sub_140530750 (0x530750 —    45 B, ModSquare384 P-384)
+//         sub_1405300e0 (0x5300e0 —   222 B, ModAdd384 ADX)
+//         sub_140536a30 (0x536a30 —   179 B, ModAdd384 non-ADX)
+//     G8: sub_14052fd60 (0x52fd60 —   830 B, ModMul256 ADX)
+//         sub_1405300b0 (0x5300b0 —    41 B, ModSquare256 ADX)
+//         sub_140536af0 (0x536af0 —   839 B, ModMul256 non-ADX)
+//         sub_140536e40 (0x536e40 —    73 B, ModReduce256 512->256 non-ADX)
+//         sub_14052fcc0 (0x52fcc0 —   144 B, ModAdd256 ADX)
+//         sub_1405369b0 (0x5369b0 —   113 B, ModAdd256 non-ADX)
+//     G9: sub_14052fab0 (0x52fab0 —   509 B, FdefModDivPow2 ADX)
+//         sub_140533e60 (0x533e60 —   220 B, FdefModDivPow2 non-ADX)
+//         sub_140535fe0 (0x535fe0 —    79 B, FdefRawAdd)
+//         sub_140536040 (0x536040 —    79 B, FdefRawSub)
+//         sub_1405360a0 (0x5360a0 —    86 B, FdefMaskedCopy)
+//    G10: sub_14051edd8 (0x51edd8 —   412 B, Marvin32 append+finalize)
+
+namespace north_ntos_fast
+
+// ============================================================================
+// Shared pure arithmetic helpers (wrapping, branchless, zero-dependency)
+// ============================================================================
+
+@overflow(wrap)
+fn rotl32_b57(x: u32, n: u32) -> u32 {
+    (x << n) | (x >> (32u32 - n))
+}
+
+@overflow(wrap)
+pub fn adc64_b57(a: u64, b: u64, carry_in: u64) -> (u64, u64) {
+    let s0 = a + b
+    let c0: u64 = if s0 < a { 1u64 } else { 0u64 }
+    let s1 = s0 + carry_in
+    let c1: u64 = if s1 < s0 { 1u64 } else { 0u64 }
+    (s1, c0 + c1)
+}
+
+@overflow(wrap)
+pub fn sbb64_b57(a: u64, b: u64, borrow_in: u64) -> (u64, u64) {
+    let d0 = a - b
+    let b0: u64 = if a < b { 1u64 } else { 0u64 }
+    let d1 = d0 - borrow_in
+    let b1: u64 = if d0 < borrow_in { 1u64 } else { 0u64 }
+    (d1, b0 + b1)
+}
+
+@overflow(wrap)
+fn mul_acc_u64_b57(acc: u64, a: u64, b: u64, carry: u64) -> (u64, u64) {
+    let (hi, lo) = mul_u64_wide_b56(a, b)
+    let (s0, c0) = adc64_b57(acc, lo, 0u64)
+    let (s1, c1) = adc64_b57(s0, carry, 0u64)
+    (s1, hi + c0 + c1)
+}
+
+// ============================================================================
+// Group G6: FdefMontgomeryReduce (NT-SYMCRYPT-0020 .. NT-SYMCRYPT-0022)
+//   pmMod offsets: +0x04 = nDigits (u32), +0x18 = inv64 (u64), +0x80 = M limbs
+//   pSrc (2*L limbs) is mutated in place as scratch; pDst must not alias pSrc/pmMod.
+// ============================================================================
+
+@overflow(wrap)
+pub fn fdef_mont_reduce_slice_b57(m: [u64], inv64: u64, mut src: [u64], mut dst: [u64], n_digits: u32) {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let top_c: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n_limbs {
+        let mi = src[i] * inv64
+        let carry: u64 = 0u64
+        let j: u64 = 0u64
+        while j < n_limbs {
+            let (s, nc) = mul_acc_u64_b57(src[i + j], mi, m[j], carry)
+            src[i + j] = s
+            carry = nc
+            j = j + 1u64
+        }
+        let (s0, c0) = adc64_b57(src[i + n_limbs], carry, 0u64)
+        let (s1, c1) = adc64_b57(s0, top_c, 0u64)
+        src[i + n_limbs] = s1
+        top_c = c0 + c1
+        i = i + 1u64
+    }
+    let borrow: u64 = 0u64
+    let k: u64 = 0u64
+    while k < n_limbs {
+        let (dk, nb) = sbb64_b57(src[n_limbs + k], m[k], borrow)
+        dst[k] = dk
+        borrow = nb
+        k = k + 1u64
+    }
+    let mask_unsub: u64 = if top_c != 0u64 || borrow == 0u64 { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+    let mask_diff = mask_unsub ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    let s_idx: u64 = 0u64
+    while s_idx < n_limbs {
+        dst[s_idx] = (dst[s_idx] & mask_diff) | (src[n_limbs + s_idx] & mask_unsub)
+        s_idx = s_idx + 1u64
+    }
+}
+
+@overflow(wrap)
+fn fdef_mont_reduce_b57(pm_mod: u64, p_src: u64, p_dst: u64, n_digits: u32) needs { Hal } {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let m_ptr = pm_mod + 0x80u64
+    let top_c: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n_limbs {
+        let si = Hal.raw_load_u64(p_src + i * 8u64)
+        let mi = si * inv64
+        let carry: u64 = 0u64
+        let j: u64 = 0u64
+        while j < n_limbs {
+            let addr = p_src + (i + j) * 8u64
+            let acc = Hal.raw_load_u64(addr)
+            let mj = Hal.raw_load_u64(m_ptr + j * 8u64)
+            let (s, nc) = mul_acc_u64_b57(acc, mi, mj, carry)
+            Hal.raw_store_u64(addr, s)
+            carry = nc
+            j = j + 1u64
+        }
+        let hi_addr = p_src + (i + n_limbs) * 8u64
+        let cur = Hal.raw_load_u64(hi_addr)
+        let (s0, c0) = adc64_b57(cur, carry, 0u64)
+        let (s1, c1) = adc64_b57(s0, top_c, 0u64)
+        Hal.raw_store_u64(hi_addr, s1)
+        top_c = c0 + c1
+        i = i + 1u64
+    }
+    let borrow: u64 = 0u64
+    let k: u64 = 0u64
+    while k < n_limbs {
+        let tk = Hal.raw_load_u64(p_src + (n_limbs + k) * 8u64)
+        let mk = Hal.raw_load_u64(m_ptr + k * 8u64)
+        let (dk, nb) = sbb64_b57(tk, mk, borrow)
+        Hal.raw_store_u64(p_dst + k * 8u64, dk)
+        borrow = nb
+        k = k + 1u64
+    }
+    let mask_unsub: u64 = if top_c != 0u64 || borrow == 0u64 { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+    let mask_diff = mask_unsub ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    let s_idx: u64 = 0u64
+    while s_idx < n_limbs {
+        let tk = Hal.raw_load_u64(p_src + (n_limbs + s_idx) * 8u64)
+        let dk = Hal.raw_load_u64(p_dst + s_idx * 8u64)
+        Hal.raw_store_u64(p_dst + s_idx * 8u64, (dk & mask_diff) | (tk & mask_unsub))
+        s_idx = s_idx + 1u64
+    }
+}
+
+@export("nb_fast_sub_14052edb0")
+@overflow(wrap)
+pub fn nb_fast_sub_14052edb0(pm_mod: u64, p_src: u64, p_dst: u64) needs { Hal } {
+    let n_digits = Hal.raw_load_u32(pm_mod + 0x04u64)
+    fdef_mont_reduce_b57(pm_mod, p_src, p_dst, n_digits)
+}
+
+@export("nb_fast_sub_140532cd0")
+@overflow(wrap)
+pub fn nb_fast_sub_140532cd0(pm_mod: u64, p_src: u64, p_dst: u64) needs { Hal } {
+    // Fixed 2-digit specialization; pmMod + 0x04 is intentionally ignored.
+    fdef_mont_reduce_b57(pm_mod, p_src, p_dst, 2u32)
+}
+
+@export("nb_fast_sub_1405366f0")
+@overflow(wrap)
+pub fn nb_fast_sub_1405366f0(pm_mod: u64, p_src: u64, p_dst: u64) needs { Hal } {
+    let n_digits = Hal.raw_load_u32(pm_mod + 0x04u64)
+    fdef_mont_reduce_b57(pm_mod, p_src, p_dst, n_digits)
+}
+
+// ============================================================================
+// Group G7: 384-bit / P-384 Montgomery field primitives (NT-SYMCRYPT-0023..0026)
+//   General 6-limb CIOS matches P-384 special-form identically for all odd M.
+//   All inputs are loaded before storing pDst; all aliasing combinations are safe.
+// ============================================================================
+
+@overflow(wrap)
+pub fn mod_mul_384_b57(m: [u64; 6], inv64: u64, a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    let t: [u64; 7] = [0u64; 7]
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let ai = a[i]
+        let c: u64 = 0u64
+        let j: u64 = 0u64
+        while j < 6u64 {
+            let (s, nc) = mul_acc_u64_b57(t[j], ai, b[j], c)
+            t[j] = s
+            c = nc
+            j = j + 1u64
+        }
+        let (s_top, top_c) = adc64_b57(t[6], c, 0u64)
+        t[6] = s_top
+
+        let u = t[0] * inv64
+        let (_, rc0) = mul_acc_u64_b57(t[0], u, m[0], 0u64)
+        let rc = rc0
+        let k: u64 = 1u64
+        while k < 6u64 {
+            let (sk, nrc) = mul_acc_u64_b57(t[k], u, m[k], rc)
+            t[k - 1u64] = sk
+            rc = nrc
+            k = k + 1u64
+        }
+        let (s_last, nc_last) = adc64_b57(t[6], rc, top_c)
+        t[5] = s_last
+        t[6] = nc_last
+        i = i + 1u64
+    }
+    let d: [u64; 6] = [0u64; 6]
+    let borrow: u64 = 0u64
+    let p: u64 = 0u64
+    while p < 6u64 {
+        let (dp, nb) = sbb64_b57(t[p], m[p], borrow)
+        d[p] = dp
+        borrow = nb
+        p = p + 1u64
+    }
+    let mask_unsub: u64 = if t[6] != 0u64 || borrow == 0u64 { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+    let mask_diff = mask_unsub ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    [
+        (d[0] & mask_diff) | (t[0] & mask_unsub),
+        (d[1] & mask_diff) | (t[1] & mask_unsub),
+        (d[2] & mask_diff) | (t[2] & mask_unsub),
+        (d[3] & mask_diff) | (t[3] & mask_unsub),
+        (d[4] & mask_diff) | (t[4] & mask_unsub),
+        (d[5] & mask_diff) | (t[5] & mask_unsub),
+    ]
+}
+
+@overflow(wrap)
+pub fn mod_add_384_b57(m: [u64; 6], a: [u64; 6], b: [u64; 6]) -> [u64; 6] {
+    let s: [u64; 6] = [0u64; 6]
+    let carry: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 6u64 {
+        let (si, nc) = adc64_b57(a[i], b[i], carry)
+        s[i] = si
+        carry = nc
+        i = i + 1u64
+    }
+    let d: [u64; 6] = [0u64; 6]
+    let borrow: u64 = 0u64
+    let j: u64 = 0u64
+    while j < 6u64 {
+        let (dj, nb) = sbb64_b57(s[j], m[j], borrow)
+        d[j] = dj
+        borrow = nb
+        j = j + 1u64
+    }
+    let mask_unsub: u64 = if carry != 0u64 || borrow == 0u64 { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+    let mask_diff = mask_unsub ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    [
+        (d[0] & mask_diff) | (s[0] & mask_unsub),
+        (d[1] & mask_diff) | (s[1] & mask_unsub),
+        (d[2] & mask_diff) | (s[2] & mask_unsub),
+        (d[3] & mask_diff) | (s[3] & mask_unsub),
+        (d[4] & mask_diff) | (s[4] & mask_unsub),
+        (d[5] & mask_diff) | (s[5] & mask_unsub),
+    ]
+}
+
+@overflow(wrap)
+fn load_u64x6_b57(ptr: u64) -> [u64; 6] needs { Hal } {
+    [
+        Hal.raw_load_u64(ptr),
+        Hal.raw_load_u64(ptr + 8u64),
+        Hal.raw_load_u64(ptr + 16u64),
+        Hal.raw_load_u64(ptr + 24u64),
+        Hal.raw_load_u64(ptr + 32u64),
+        Hal.raw_load_u64(ptr + 40u64),
+    ]
+}
+
+@overflow(wrap)
+fn store_u64x6_b57(ptr: u64, v: [u64; 6]) needs { Hal } {
+    Hal.raw_store_u64(ptr, v[0])
+    Hal.raw_store_u64(ptr + 8u64, v[1])
+    Hal.raw_store_u64(ptr + 16u64, v[2])
+    Hal.raw_store_u64(ptr + 24u64, v[3])
+    Hal.raw_store_u64(ptr + 32u64, v[4])
+    Hal.raw_store_u64(ptr + 40u64, v[5])
+}
+
+@export("nb_fast_sub_1405301d0")
+@overflow(wrap)
+pub fn nb_fast_sub_1405301d0(pm_mod: u64, p_src1: u64, p_src2: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x6_b57(pm_mod + 0x80u64)
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let a = load_u64x6_b57(p_src1)
+    let b = load_u64x6_b57(p_src2)
+    store_u64x6_b57(p_dst, mod_mul_384_b57(m, inv64, a, b))
+}
+
+@export("nb_fast_sub_140530750")
+@overflow(wrap)
+pub fn nb_fast_sub_140530750(pm_mod: u64, p_src: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x6_b57(pm_mod + 0x80u64)
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let a = load_u64x6_b57(p_src)
+    store_u64x6_b57(p_dst, mod_mul_384_b57(m, inv64, a, a))
+}
+
+@export("nb_fast_sub_1405300e0")
+@overflow(wrap)
+pub fn nb_fast_sub_1405300e0(pm_mod: u64, p_src1: u64, p_src2: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x6_b57(pm_mod + 0x80u64)
+    let a = load_u64x6_b57(p_src1)
+    let b = load_u64x6_b57(p_src2)
+    store_u64x6_b57(p_dst, mod_add_384_b57(m, a, b))
+}
+
+@export("nb_fast_sub_140536a30")
+@overflow(wrap)
+pub fn nb_fast_sub_140536a30(pm_mod: u64, p_src1: u64, p_src2: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x6_b57(pm_mod + 0x80u64)
+    let a = load_u64x6_b57(p_src1)
+    let b = load_u64x6_b57(p_src2)
+    store_u64x6_b57(p_dst, mod_add_384_b57(m, a, b))
+}
+
+// ============================================================================
+// Group G8: 256-bit Montgomery field primitives (NT-SYMCRYPT-0027 .. 0032)
+//   Works for any odd 256-bit modulus M (including NIST P-256).
+//   All inputs are loaded before storing pDst; all aliasing combinations are safe.
+// ============================================================================
+
+@overflow(wrap)
+pub fn mod_mul_256_b57(m: [u64; 4], inv64: u64, a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let t: [u64; 5] = [0u64; 5]
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let ai = a[i]
+        let c: u64 = 0u64
+        let j: u64 = 0u64
+        while j < 4u64 {
+            let (s, nc) = mul_acc_u64_b57(t[j], ai, b[j], c)
+            t[j] = s
+            c = nc
+            j = j + 1u64
+        }
+        let (s_top, top_c) = adc64_b57(t[4], c, 0u64)
+        t[4] = s_top
+
+        let u = t[0] * inv64
+        let (_, rc0) = mul_acc_u64_b57(t[0], u, m[0], 0u64)
+        let rc = rc0
+        let k: u64 = 1u64
+        while k < 4u64 {
+            let (sk, nrc) = mul_acc_u64_b57(t[k], u, m[k], rc)
+            t[k - 1u64] = sk
+            rc = nrc
+            k = k + 1u64
+        }
+        let (s_last, nc_last) = adc64_b57(t[4], rc, top_c)
+        t[3] = s_last
+        t[4] = nc_last
+        i = i + 1u64
+    }
+    let d: [u64; 4] = [0u64; 4]
+    let borrow: u64 = 0u64
+    let p: u64 = 0u64
+    while p < 4u64 {
+        let (dp, nb) = sbb64_b57(t[p], m[p], borrow)
+        d[p] = dp
+        borrow = nb
+        p = p + 1u64
+    }
+    let mask_unsub: u64 = if t[4] != 0u64 || borrow == 0u64 { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+    let mask_diff = mask_unsub ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    [
+        (d[0] & mask_diff) | (t[0] & mask_unsub),
+        (d[1] & mask_diff) | (t[1] & mask_unsub),
+        (d[2] & mask_diff) | (t[2] & mask_unsub),
+        (d[3] & mask_diff) | (t[3] & mask_unsub),
+    ]
+}
+
+@overflow(wrap)
+pub fn mod_reduce_256_b57(m: [u64; 4], inv64: u64, s_in: [u64; 8]) -> [u64; 4] {
+    let s: [u64; 8] = s_in
+    let top_c: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let u = s[i] * inv64
+        let carry: u64 = 0u64
+        let j: u64 = 0u64
+        while j < 4u64 {
+            let (v, nc) = mul_acc_u64_b57(s[i + j], u, m[j], carry)
+            s[i + j] = v
+            carry = nc
+            j = j + 1u64
+        }
+        let (s0, c0) = adc64_b57(s[i + 4u64], carry, 0u64)
+        let (s1, c1) = adc64_b57(s0, top_c, 0u64)
+        s[i + 4u64] = s1
+        top_c = c0 + c1
+        i = i + 1u64
+    }
+    let d: [u64; 4] = [0u64; 4]
+    let borrow: u64 = 0u64
+    let k: u64 = 0u64
+    while k < 4u64 {
+        let (dk, nb) = sbb64_b57(s[4u64 + k], m[k], borrow)
+        d[k] = dk
+        borrow = nb
+        k = k + 1u64
+    }
+    let mask_unsub: u64 = if top_c != 0u64 || borrow == 0u64 { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+    let mask_diff = mask_unsub ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    [
+        (d[0] & mask_diff) | (s[4] & mask_unsub),
+        (d[1] & mask_diff) | (s[5] & mask_unsub),
+        (d[2] & mask_diff) | (s[6] & mask_unsub),
+        (d[3] & mask_diff) | (s[7] & mask_unsub),
+    ]
+}
+
+@overflow(wrap)
+pub fn mod_add_256_b57(m: [u64; 4], a: [u64; 4], b: [u64; 4]) -> [u64; 4] {
+    let s: [u64; 4] = [0u64; 4]
+    let carry: u64 = 0u64
+    let i: u64 = 0u64
+    while i < 4u64 {
+        let (si, nc) = adc64_b57(a[i], b[i], carry)
+        s[i] = si
+        carry = nc
+        i = i + 1u64
+    }
+    let d: [u64; 4] = [0u64; 4]
+    let borrow: u64 = 0u64
+    let j: u64 = 0u64
+    while j < 4u64 {
+        let (dj, nb) = sbb64_b57(s[j], m[j], borrow)
+        d[j] = dj
+        borrow = nb
+        j = j + 1u64
+    }
+    let mask_unsub: u64 = if carry != 0u64 || borrow == 0u64 { 0u64 } else { 0xFFFF_FFFF_FFFF_FFFFu64 }
+    let mask_diff = mask_unsub ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    [
+        (d[0] & mask_diff) | (s[0] & mask_unsub),
+        (d[1] & mask_diff) | (s[1] & mask_unsub),
+        (d[2] & mask_diff) | (s[2] & mask_unsub),
+        (d[3] & mask_diff) | (s[3] & mask_unsub),
+    ]
+}
+
+@overflow(wrap)
+fn load_u64x4_b57(ptr: u64) -> [u64; 4] needs { Hal } {
+    [
+        Hal.raw_load_u64(ptr),
+        Hal.raw_load_u64(ptr + 8u64),
+        Hal.raw_load_u64(ptr + 16u64),
+        Hal.raw_load_u64(ptr + 24u64),
+    ]
+}
+
+@overflow(wrap)
+fn store_u64x4_b57(ptr: u64, v: [u64; 4]) needs { Hal } {
+    Hal.raw_store_u64(ptr, v[0])
+    Hal.raw_store_u64(ptr + 8u64, v[1])
+    Hal.raw_store_u64(ptr + 16u64, v[2])
+    Hal.raw_store_u64(ptr + 24u64, v[3])
+}
+
+@export("nb_fast_sub_14052fd60")
+@overflow(wrap)
+pub fn nb_fast_sub_14052fd60(pm_mod: u64, p_src1: u64, p_src2: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x4_b57(pm_mod + 0x80u64)
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let a = load_u64x4_b57(p_src1)
+    let b = load_u64x4_b57(p_src2)
+    store_u64x4_b57(p_dst, mod_mul_256_b57(m, inv64, a, b))
+}
+
+@export("nb_fast_sub_1405300b0")
+@overflow(wrap)
+pub fn nb_fast_sub_1405300b0(pm_mod: u64, p_src: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x4_b57(pm_mod + 0x80u64)
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let a = load_u64x4_b57(p_src)
+    store_u64x4_b57(p_dst, mod_mul_256_b57(m, inv64, a, a))
+}
+
+@export("nb_fast_sub_140536af0")
+@overflow(wrap)
+pub fn nb_fast_sub_140536af0(pm_mod: u64, p_src1: u64, p_src2: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x4_b57(pm_mod + 0x80u64)
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let a = load_u64x4_b57(p_src1)
+    let b = load_u64x4_b57(p_src2)
+    store_u64x4_b57(p_dst, mod_mul_256_b57(m, inv64, a, b))
+}
+
+@export("nb_fast_sub_140536e40")
+@overflow(wrap)
+pub fn nb_fast_sub_140536e40(pm_mod: u64, p_src: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x4_b57(pm_mod + 0x80u64)
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let s: [u64; 8] = [
+        Hal.raw_load_u64(p_src),
+        Hal.raw_load_u64(p_src + 8u64),
+        Hal.raw_load_u64(p_src + 16u64),
+        Hal.raw_load_u64(p_src + 24u64),
+        Hal.raw_load_u64(p_src + 32u64),
+        Hal.raw_load_u64(p_src + 40u64),
+        Hal.raw_load_u64(p_src + 48u64),
+        Hal.raw_load_u64(p_src + 56u64),
+    ]
+    // Non-mutating load-all-first: safe even when pDst overlaps pSrc.
+    store_u64x4_b57(p_dst, mod_reduce_256_b57(m, inv64, s))
+}
+
+@export("nb_fast_sub_14052fcc0")
+@overflow(wrap)
+pub fn nb_fast_sub_14052fcc0(pm_mod: u64, p_src1: u64, p_src2: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x4_b57(pm_mod + 0x80u64)
+    let a = load_u64x4_b57(p_src1)
+    let b = load_u64x4_b57(p_src2)
+    store_u64x4_b57(p_dst, mod_add_256_b57(m, a, b))
+}
+
+@export("nb_fast_sub_1405369b0")
+@overflow(wrap)
+pub fn nb_fast_sub_1405369b0(pm_mod: u64, p_src1: u64, p_src2: u64, p_dst: u64) needs { Hal } {
+    let m = load_u64x4_b57(pm_mod + 0x80u64)
+    let a = load_u64x4_b57(p_src1)
+    let b = load_u64x4_b57(p_src2)
+    store_u64x4_b57(p_dst, mod_add_256_b57(m, a, b))
+}
+
+// ============================================================================
+// Group G9: FdefModDivPow2 & raw Fdef helpers (NT-SYMCRYPT-0033 .. 0037)
+// ============================================================================
+
+@overflow(wrap)
+pub fn fdef_mod_div_pow2_slice_b57(m: [u64], inv64: u64, src: [u64], k_bits: u32, mut dst: [u64], n_digits: u32) {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let rem = k_bits
+    let first = true
+    while rem > 0u32 {
+        let k = if rem >= 64u32 { 64u32 } else { rem }
+        let k64 = k.to_u64()
+        let mask_k: u64 = if k == 64u32 { 0xFFFF_FFFF_FFFF_FFFFu64 } else { (1u64 << k64) - 1u64 }
+        let src0 = if first { src[0] } else { dst[0] }
+        let q = (src0 * inv64) & mask_k
+        let carry: u64 = 0u64
+        let prev_word: u64 = 0u64
+        let i: u64 = 0u64
+        while i < n_limbs {
+            let si = if first { src[i] } else { dst[i] }
+            let (wi, nc) = mul_acc_u64_b57(si, q, m[i], carry)
+            carry = nc
+            if i > 0u64 {
+                if k == 64u32 {
+                    dst[i - 1u64] = wi
+                } else {
+                    dst[i - 1u64] = (prev_word >> k64) | (wi << (64u64 - k64))
+                }
+            }
+            prev_word = wi
+            i = i + 1u64
+        }
+        if k == 64u32 {
+            dst[n_limbs - 1u64] = carry
+        } else {
+            dst[n_limbs - 1u64] = (prev_word >> k64) | (carry << (64u64 - k64))
+        }
+        first = false
+        rem = rem - k
+    }
+}
+
+@overflow(wrap)
+fn fdef_mod_div_pow2_b57(pm_mod: u64, p_src: u64, k_bits: u32, p_dst: u64) needs { Hal } {
+    let n_digits = Hal.raw_load_u32(pm_mod + 0x04u64)
+    let n_limbs = n_digits.to_u64() * 8u64
+    let inv64 = Hal.raw_load_u64(pm_mod + 0x18u64)
+    let m_ptr = pm_mod + 0x80u64
+    let rem = k_bits
+    let cur_src = p_src
+    while rem > 0u32 {
+        let k = if rem >= 64u32 { 64u32 } else { rem }
+        let k64 = k.to_u64()
+        let mask_k: u64 = if k == 64u32 { 0xFFFF_FFFF_FFFF_FFFFu64 } else { (1u64 << k64) - 1u64 }
+        let q = (Hal.raw_load_u64(cur_src) * inv64) & mask_k
+        let carry: u64 = 0u64
+        let prev_word: u64 = 0u64
+        let i: u64 = 0u64
+        while i < n_limbs {
+            let si = Hal.raw_load_u64(cur_src + i * 8u64)
+            let mi = Hal.raw_load_u64(m_ptr + i * 8u64)
+            let (wi, nc) = mul_acc_u64_b57(si, q, mi, carry)
+            carry = nc
+            if i > 0u64 {
+                let shifted = if k == 64u32 {
+                    wi
+                } else {
+                    (prev_word >> k64) | (wi << (64u64 - k64))
+                }
+                Hal.raw_store_u64(p_dst + (i - 1u64) * 8u64, shifted)
+            }
+            prev_word = wi
+            i = i + 1u64
+        }
+        let last = if k == 64u32 {
+            carry
+        } else {
+            (prev_word >> k64) | (carry << (64u64 - k64))
+        }
+        Hal.raw_store_u64(p_dst + (n_limbs - 1u64) * 8u64, last)
+        cur_src = p_dst
+        rem = rem - k
+    }
+}
+
+@export("nb_fast_sub_14052fab0")
+@overflow(wrap)
+pub fn nb_fast_sub_14052fab0(pm_mod: u64, p_src: u64, k_bits: u32, p_dst: u64) needs { Hal } {
+    fdef_mod_div_pow2_b57(pm_mod, p_src, k_bits, p_dst)
+}
+
+@export("nb_fast_sub_140533e60")
+@overflow(wrap)
+pub fn nb_fast_sub_140533e60(pm_mod: u64, p_src: u64, k_bits: u32, p_dst: u64) needs { Hal } {
+    fdef_mod_div_pow2_b57(pm_mod, p_src, k_bits, p_dst)
+}
+
+@overflow(wrap)
+pub fn fdef_raw_add_slice_b57(src1: [u64], src2: [u64], mut dst: [u64], n_digits: u32) -> u64 {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let carry: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n_limbs {
+        let (s, nc) = adc64_b57(src1[i], src2[i], carry)
+        dst[i] = s
+        carry = nc
+        i = i + 1u64
+    }
+    carry
+}
+
+@overflow(wrap)
+pub fn fdef_raw_sub_slice_b57(src1: [u64], src2: [u64], mut dst: [u64], n_digits: u32) -> u64 {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let borrow: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n_limbs {
+        let (d, nb) = sbb64_b57(src1[i], src2[i], borrow)
+        dst[i] = d
+        borrow = nb
+        i = i + 1u64
+    }
+    borrow
+}
+
+@overflow(wrap)
+pub fn fdef_masked_copy_slice_b57(src: [u32], mut dst: [u32], n_digits: u32, mask: u32) {
+    let n_words = n_digits.to_u64() * 16u64
+    let inv_mask = mask ^ 0xFFFF_FFFFu32
+    let i: u64 = 0u64
+    while i < n_words {
+        dst[i] = (src[i] & mask) | (dst[i] & inv_mask)
+        i = i + 1u64
+    }
+}
+
+@export("nb_fast_sub_140535fe0")
+@overflow(wrap)
+pub fn nb_fast_sub_140535fe0(p_src1: u64, p_src2: u64, p_dst: u64, n_digits: u32) -> u64 needs { Hal } {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let carry: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n_limbs {
+        let off = i * 8u64
+        let a = Hal.raw_load_u64(p_src1 + off)
+        let b = Hal.raw_load_u64(p_src2 + off)
+        let (s, nc) = adc64_b57(a, b, carry)
+        Hal.raw_store_u64(p_dst + off, s)
+        carry = nc
+        i = i + 1u64
+    }
+    carry
+}
+
+@export("nb_fast_sub_140536040")
+@overflow(wrap)
+pub fn nb_fast_sub_140536040(p_src1: u64, p_src2: u64, p_dst: u64, n_digits: u32) -> u64 needs { Hal } {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let borrow: u64 = 0u64
+    let i: u64 = 0u64
+    while i < n_limbs {
+        let off = i * 8u64
+        let a = Hal.raw_load_u64(p_src1 + off)
+        let b = Hal.raw_load_u64(p_src2 + off)
+        let (d, nb) = sbb64_b57(a, b, borrow)
+        Hal.raw_store_u64(p_dst + off, d)
+        borrow = nb
+        i = i + 1u64
+    }
+    borrow
+}
+
+@export("nb_fast_sub_1405360a0")
+@overflow(wrap)
+pub fn nb_fast_sub_1405360a0(p_src: u64, p_dst: u64, n_digits: u32, mask: u32) needs { Hal } {
+    let n_limbs = n_digits.to_u64() * 8u64
+    let m32 = mask.to_u64()
+    let mask64 = m32 | (m32 << 32u64)
+    let inv_mask64 = mask64 ^ 0xFFFF_FFFF_FFFF_FFFFu64
+    let i: u64 = 0u64
+    while i < n_limbs {
+        let off = i * 8u64
+        let s = Hal.raw_load_u64(p_src + off)
+        let d = Hal.raw_load_u64(p_dst + off)
+        Hal.raw_store_u64(p_dst + off, (s & mask64) | (d & inv_mask64))
+        i = i + 1u64
+    }
+}
+
+// ============================================================================
+// Group G10: Marvin32 one-shot / finalize (NT-SYMCRYPT-0038 — 0x51edd8)
+// ============================================================================
+
+@overflow(wrap)
+pub fn marvin32_mix_b57(p0: u32, p1: u32) -> (u32, u32) {
+    let q1 = p1 ^ p0
+    let q0 = rotl32_b57(p0, 20u32)
+    let r0 = q0 + q1
+    let r1 = rotl32_b57(q1, 9u32)
+    let s1 = r1 ^ r0
+    let s0 = rotl32_b57(r0, 27u32)
+    let t0 = s0 + s1
+    let t1 = rotl32_b57(s1, 19u32)
+    (t0, t1)
+}
+
+@overflow(wrap)
+pub fn marvin32_hash_slice_b57(p0_in: u32, p1_in: u32, data: [u8], cb_data: u64) -> (u32, u32) {
+    let p0 = p0_in
+    let p1 = p1_in
+    let off: u64 = 0u64
+    let rem = cb_data
+    while rem >= 8u64 {
+        let w0 = data[off].to_u32()
+            | (data[off + 1u64].to_u32() << 8u32)
+            | (data[off + 2u64].to_u32() << 16u32)
+            | (data[off + 3u64].to_u32() << 24u32)
+        let w1 = data[off + 4u64].to_u32()
+            | (data[off + 5u64].to_u32() << 8u32)
+            | (data[off + 6u64].to_u32() << 16u32)
+            | (data[off + 7u64].to_u32() << 24u32)
+        let (a0, a1) = marvin32_mix_b57(p0 + w0, p1)
+        let (b0, b1) = marvin32_mix_b57(a0 + w1, a1)
+        p0 = b0
+        p1 = b1
+        off = off + 8u64
+        rem = rem - 8u64
+    }
+    if rem >= 4u64 {
+        let w0 = data[off].to_u32()
+            | (data[off + 1u64].to_u32() << 8u32)
+            | (data[off + 2u64].to_u32() << 16u32)
+            | (data[off + 3u64].to_u32() << 24u32)
+        let (a0, a1) = marvin32_mix_b57(p0 + w0, p1)
+        p0 = a0
+        p1 = a1
+        off = off + 4u64
+        rem = rem - 4u64
+    }
+    let fin: u32 = 0x0000_0080u32
+    if rem == 1u64 {
+        fin = data[off].to_u32() | 0x0000_8000u32
+    } else if rem == 2u64 {
+        fin = data[off].to_u32() | (data[off + 1u64].to_u32() << 8u32) | 0x0080_0000u32
+    } else if rem == 3u64 {
+        fin = data[off].to_u32()
+            | (data[off + 1u64].to_u32() << 8u32)
+            | (data[off + 2u64].to_u32() << 16u32)
+            | 0x8000_0000u32
+    }
+    let (c0, c1) = marvin32_mix_b57(p0 + fin, p1)
+    marvin32_mix_b57(c0, c1)
+}
+
+@export("nb_fast_sub_14051edd8")
+@overflow(wrap)
+pub fn nb_fast_sub_14051edd8(p_seed: u64, p_data: u64, cb_data: u64, p_result: u64) needs { Hal } {
+    let p0 = Hal.raw_load_u32(p_seed)
+    let p1 = Hal.raw_load_u32(p_seed + 4u64)
+    let cur = p_data
+    let rem = cb_data
+    while rem >= 8u64 {
+        let w0 = Hal.raw_load_u32(cur)
+        let w1 = Hal.raw_load_u32(cur + 4u64)
+        let (a0, a1) = marvin32_mix_b57(p0 + w0, p1)
+        let (b0, b1) = marvin32_mix_b57(a0 + w1, a1)
+        p0 = b0
+        p1 = b1
+        cur = cur + 8u64
+        rem = rem - 8u64
+    }
+    if rem >= 4u64 {
+        let w0 = Hal.raw_load_u32(cur)
+        let (a0, a1) = marvin32_mix_b57(p0 + w0, p1)
+        p0 = a0
+        p1 = a1
+        cur = cur + 4u64
+        rem = rem - 4u64
+    }
+    let fin: u32 = 0x0000_0080u32
+    if rem == 1u64 {
+        fin = Hal.raw_load_u8(cur).to_u32() | 0x0000_8000u32
+    } else if rem == 2u64 {
+        fin = Hal.raw_load_u8(cur).to_u32()
+            | (Hal.raw_load_u8(cur + 1u64).to_u32() << 8u32)
+            | 0x0080_0000u32
+    } else if rem == 3u64 {
+        fin = Hal.raw_load_u8(cur).to_u32()
+            | (Hal.raw_load_u8(cur + 1u64).to_u32() << 8u32)
+            | (Hal.raw_load_u8(cur + 2u64).to_u32() << 16u32)
+            | 0x8000_0000u32
+    }
+    let (c0, c1) = marvin32_mix_b57(p0 + fin, p1)
+    let (r0, r1) = marvin32_mix_b57(c0, c1)
+    Hal.raw_store_u32(p_result, r0)
+    Hal.raw_store_u32(p_result + 4u64, r1)
+}
