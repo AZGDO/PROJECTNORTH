@@ -5478,6 +5478,168 @@ entry:
         self.assertIn("call x86_64_sysvcc i64 @mid_dead(i64 %arg_1)", out)
         self.assertNotIn("%__lkf_orig_1", out)
 
+    def test_elide_var_bank_memcpy_ir(self) -> None:
+        ir = (
+            f'target triple = "{fpl.TARGET_TRIPLE}"\n'
+            'define hidden fastcc i64 @"blood$fear_out_fear_out.f_big_chunk$1"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %slot_1 = alloca [32 x i64], align 8\n'
+            '  %areg_0 = alloca [32 x i64], align 8\n'
+            '  br label %arr_pre_0\n'
+            'arr_pre_0:\n'
+            '  br label %arr_hdr_0\n'
+            'arr_hdr_0:\n'
+            '  %ari_0 = phi i64 [ 0, %arr_pre_0 ], [ %arn_0, %arr_latch_0 ]\n'
+            '  %arc_0 = icmp ult i64 %ari_0, 32\n'
+            '  br i1 %arc_0, label %arr_body_0, label %arr_done_0\n'
+            'arr_body_0:\n'
+            '  %arp_0 = getelementptr inbounds [32 x i64], ptr %areg_0, i64 0, i64 %ari_0\n'
+            '  store i64 0, ptr %arp_0, align 8\n'
+            '  br label %arr_latch_0\n'
+            'arr_latch_0:\n'
+            '  %arn_0 = add nuw i64 %ari_0, 1\n'
+            '  br label %arr_hdr_0\n'
+            'arr_done_0:\n'
+            '  call void @llvm.memcpy.p0.p0.i64(ptr align 8 %slot_1, ptr align 8 %areg_0, i64 256, i1 false)\n'
+            '  %p = getelementptr inbounds [32 x i64], ptr %slot_1, i64 0, i64 3\n'
+            '  %v = load i64, ptr %p, align 8\n'
+            '  ret i64 %v\n'
+            '}\n'
+        )
+        out, n = fpl._elide_var_bank_memcpy_ir(ir)
+        self.assertEqual(n, 1)
+        self.assertNotIn("%slot_1", out)
+        self.assertNotIn("llvm.memcpy.p0.p0.i64", out)
+        self.assertIn("call void @llvm.memset.p0.i64(ptr nonnull align 8 %areg_0, i8 0, i64 256, i1 false)", out)
+        self.assertIn("getelementptr inbounds [32 x i64], ptr %areg_0, i64 0, i64 3", out)
+
+    def test_hoist_sargs_pack2_non_arg0_call_and_ra_nosargs(self) -> None:
+        ir = (
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_hoist_p2$1"(ptr %arg_0, i64 %arg_1) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [192 x i8], align 16\n'
+            '  %__lkf_r_0 = call { i64, ptr } asm sideeffect "call flex_lkf_enter_s16", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr %arg_0, ptr %__lkf_0, i64 56)\n'
+            '  %__lkf_orig_0 = extractvalue { i64, ptr } %__lkf_r_0, 0\n'
+            '  %h = call i64 @llvm.fshl.i64(i64 %arg_1, i64 %arg_1, i64 3)\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %a48 = or disjoint i64 %sp, 48\n'
+            '  %p48 = inttoptr i64 %a48 to ptr\n'
+            '  %p56 = getelementptr inbounds i8, ptr %p48, i64 8\n'
+            '  %v56 = load i64, ptr %p56, align 1\n'
+            '  %r = add i64 %h, %v56\n'
+            '  store i64 %__lkf_orig_0, ptr %arg_0, align 8\n'
+            '  ret i64 %r\n'
+            '}\n'
+            'define hidden x86_64_sysvcc noundef i64 @"blood$fear_out_fear_out.f_ra_nosargs$2"(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_1 = alloca [64 x i8], align 16\n'
+            '  %__lkf_r_1 = call { i64, ptr } asm sideeffect "call flex_lkf_enter_ra_nosargs", '
+            '"={rax},={r10},{rdi},1,{r11},~{r9},~{memory}"(ptr %arg_0, ptr %__lkf_1, i64 56)\n'
+            '  %__lkf_orig_1 = extractvalue { i64, ptr } %__lkf_r_1, 0\n'
+            '  %sp = load i64, ptr %arg_0, align 8\n'
+            '  %p0 = inttoptr i64 %sp to ptr\n'
+            '  %ra = load i64, ptr %p0, align 1\n'
+            '  store i64 %__lkf_orig_1, ptr %arg_0, align 8\n'
+            '  ret i64 %ra\n'
+            '}\n'
+        )
+        out, n_fn, n_ops, b_saved = fpl._hoist_sargs_from_lkf_ir(ir)
+        self.assertEqual(n_fn, 2)
+        self.assertEqual(n_ops, 2)
+        self.assertEqual(b_saved, 128)
+        self.assertIn("@flex_sarg_ld64(i64 %__lkf_orig_0, i64 56)", out)
+        self.assertIn("@flex_sarg_ld64(i64 %__lkf_orig_1, i64 0)", out)
+        self.assertNotIn("flex_lkf_enter_ra_nosargs", out)
+
+    def test_promote_lkf_slots_allows_nonescaping_asm_and_nonvol(self) -> None:
+        ir = (
+            'define internal x86_64_sysvcc i64 @f_asm_ok(ptr %arg_0) {\n'
+            'entry_alloca:\n'
+            '  %__lkf_0 = alloca [64 x i8], align 16\n'
+            '  %__lkf_orig_0 = load i64, ptr %arg_0, align 8\n'
+            '  %__lkf_base_0 = ptrtoint ptr %__lkf_0 to i64\n'
+            '  %__lkf_nsp_0 = add i64 %__lkf_base_0, 56\n'
+            '  store i64 %__lkf_nsp_0, ptr %arg_0, align 8\n'
+            '  %tid = call i64 asm sideeffect "movq %gs:($1), $0", "=r,r"(i64 392)\n'
+            '  %a0 = add i64 %__lkf_base_0, 16\n'
+            '  %p0 = inttoptr i64 %a0 to ptr\n'
+            '  store i64 %tid, ptr %p0, align 8\n'
+            '  %p1 = getelementptr inbounds i8, ptr %p0, i64 8\n'
+            '  %v1 = load volatile i64, ptr %p1, align 8\n'
+            '  %c = call x86_64_sysvcc i64 @flex_sp0_b_1234(ptr %arg_0, i64 %v1, i64 0, i64 0, i64 0)\n'
+            '  store i64 %__lkf_orig_0, ptr %arg_0, align 8\n'
+            '  ret i64 %c\n'
+            '}\n'
+        )
+        out, nf, nops = fpl._promote_lkf_slots_ir(ir)
+        self.assertEqual(nf, 1)
+        self.assertGreaterEqual(nops, 2)
+        self.assertIn("%p0 = getelementptr inbounds i8, ptr %__lkf_0, i64 16", out)
+        self.assertIn("%v1 = load i64, ptr %p1, align 8", out)
+
+    def test_shrink_post_opt_lkf_sparse_compaction_and_align8(self) -> None:
+        ir = (
+            'define internal x86_64_sysvcc i64 @f_sparse(i64 %a) {\n'
+            'entry:\n'
+            '  %__lkf_0 = alloca [128 x i8], align 16\n'
+            '  %p0 = getelementptr inbounds i8, ptr %__lkf_0, i64 16\n'
+            '  store i64 %a, ptr %p0, align 8\n'
+            '  %p1 = getelementptr inbounds i8, ptr %__lkf_0, i64 96\n'
+            '  store i64 5, ptr %p1, align 8\n'
+            '  %v0 = load i64, ptr %p0, align 8\n'
+            '  %v1 = load i64, ptr %p1, align 8\n'
+            '  %s = add i64 %v0, %v1\n'
+            '  ret i64 %s\n'
+            '}\n'
+        )
+        out, nf, saved = fpl._shrink_post_opt_lkf_allocas_ir(ir)
+        self.assertEqual(nf, 1)
+        self.assertEqual(saved, 112)
+        self.assertIn("%__lkf_0 = alloca [16 x i8], align 8", out)
+        self.assertIn("store i64 %a, ptr %__lkf_0, align 8", out)
+        self.assertIn("getelementptr inbounds i8, ptr %__lkf_0, i64 8", out)
+
+    def test_pass3t_and_pass3x_epilogue_outlining_and_xdata(self) -> None:
+        fn_t = "\n".join(
+            f".seh_proc fn_t_{i}\nfn_t_{i}:\n\tpushq\t%rbx\n\t.seh_pushreg %rbx\n\tsubq\t$32, %rsp\n\t.seh_stackalloc 32\n\t.seh_endprologue\n\taddq\t$32, %rsp\n\tpopq\t%rbx\n\tjmp\textern_tail_target\n.seh_endproc\n"
+            for i in range(10)
+        )
+        fn_x = "\n".join(
+            f".seh_proc fn_x_{i}\nfn_x_{i}:\n\tpushq\t%r12\n\t.seh_pushreg %r12\n\tpushq\t%rbx\n\t.seh_pushreg %rbx\n\tsubq\t$40, %rsp\n\t.seh_stackalloc 40\n\t.seh_endprologue\n\txorl\t%eax, %eax\n\taddq\t$40, %rsp\n\tpopq\t%rbx\n\tpopq\t%r12\n\tretq\n.seh_endproc\n"
+            for i in range(25)
+        )
+        asm = "\t.text\n" + fn_t + fn_x
+        out, n_h, saved = fpl._outline_seh_safe_asm(asm)
+        self.assertGreaterEqual(n_h, 2)
+        self.assertGreater(saved, 0)
+        self.assertIn("__pn_epit_0:", out)
+        self.assertIn("__pn_epix_0:", out)
+        self.assertIn("#PN_NO_PP_BEGIN", out)
+        self.assertIn("#PN_NO_PP_END", out)
+        self.assertIn(".byte (.Lpn_epix_e_0 - .Lpn_epix_real_0), 0x16", out)
+        self.assertIn(".byte (.Lpn_epit_e_0 - .Lpn_epit_b_0), 0x16", out)
+        # Ensure push/pop peephole never mutates instructions inside #PN_NO_PP_BEGIN..END.
+        pp_in = out.replace("xorl\t%eax, %eax", "movl\t$1, %eax")
+        pp_out, _, _ = fpl._peephole_push_pop_imm8_asm(pp_in)
+        self.assertIn("movl\t$1, %eax", pp_out)
+
+    def test_bpdata_option2_ctxe_host_guard(self) -> None:
+        bad = fpl.ManifestEntry(
+            rva=0xBEF6D0, size=0x275C9, name="sub_140bef6d0",
+            export_sym="flex_nt_sub_140bef6d0", native_sym="flex_nb_bef6d0",
+            safe=1, reason="ok", preserve_rax=0,
+        )
+        with self.assertRaises(SystemExit) as ctx:
+            fpl.merge_pe_dropin(
+                base_ntoskrnl=pathlib.Path("/nonexistent/base.exe"),
+                payload_dll=pathlib.Path("/nonexistent/payload.dll"),
+                selected_entries=[bad],
+                out_path=pathlib.Path("/tmp/unused.exe"),
+                bpdata_option2=True,
+            )
+        self.assertIn("CTXE host", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

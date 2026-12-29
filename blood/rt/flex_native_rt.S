@@ -1299,6 +1299,96 @@ flex_lkf_enter_s24:
     movq    24(%r10), %rdx
     ret
 
+/* Same contract as `flex_lkf_enter_s24`, copying incoming stack args a4..a31 (+40..+256). */
+.global flex_lkf_enter_ra_s32
+.def flex_lkf_enter_ra_s32; .scl 2; .type 32; .endef
+flex_lkf_enter_ra_s32:
+    movq    (%rdi), %rax
+    addq    %r11, %r10
+    movq    %r10, (%rdi)
+    testq   %rax, %rax
+    je      1f
+    movq    0(%rax), %r9;  movq %r9, 0(%r10)
+    jmp     .Llkf_s32_after_ra
+1:
+    ret
+
+.global flex_lkf_enter_s32
+.def flex_lkf_enter_s32; .scl 2; .type 32; .endef
+flex_lkf_enter_s32:
+    movq    (%rdi), %rax
+    addq    %r11, %r10
+    movq    %r10, (%rdi)
+    testq   %rax, %rax
+    je      1f
+.Llkf_s32_after_ra:
+    movl    %eax, %r9d
+    andl    $0xfff, %r9d
+    cmpl    $0xef8, %r9d
+    jae     2f
+3:
+    movq    40(%rax), %r9;  movq %r9, 40(%r10)
+    movq    48(%rax), %r9;  movq %r9, 48(%r10)
+    movq    56(%rax), %r9;  movq %r9, 56(%r10)
+    movq    64(%rax), %r9;  movq %r9, 64(%r10)
+    movq    72(%rax), %r9;  movq %r9, 72(%r10)
+    movq    80(%rax), %r9;  movq %r9, 80(%r10)
+    movq    88(%rax), %r9;  movq %r9, 88(%r10)
+    movq    96(%rax), %r9;  movq %r9, 96(%r10)
+    movq    104(%rax), %r9; movq %r9, 104(%r10)
+    movq    112(%rax), %r9; movq %r9, 112(%r10)
+    movq    120(%rax), %r9; movq %r9, 120(%r10)
+    movq    128(%rax), %r9; movq %r9, 128(%r10)
+    movq    136(%rax), %r9; movq %r9, 136(%r10)
+    movq    144(%rax), %r9; movq %r9, 144(%r10)
+    movq    152(%rax), %r9; movq %r9, 152(%r10)
+    movq    160(%rax), %r9; movq %r9, 160(%r10)
+    movq    168(%rax), %r9; movq %r9, 168(%r10)
+    movq    176(%rax), %r9; movq %r9, 176(%r10)
+    movq    184(%rax), %r9; movq %r9, 184(%r10)
+    movq    192(%rax), %r9; movq %r9, 192(%r10)
+    movq    200(%rax), %r9; movq %r9, 200(%r10)
+    movq    208(%rax), %r9; movq %r9, 208(%r10)
+    movq    216(%rax), %r9; movq %r9, 216(%r10)
+    movq    224(%rax), %r9; movq %r9, 224(%r10)
+    movq    232(%rax), %r9; movq %r9, 232(%r10)
+    movq    240(%rax), %r9; movq %r9, 240(%r10)
+    movq    248(%rax), %r9; movq %r9, 248(%r10)
+    movq    256(%rax), %r9; movq %r9, 256(%r10)
+1:
+    ret
+2:
+    movq    %gs:0x188, %r9
+    testq   %r9, %r9
+    je      3b
+    cmpq    0x30(%r9), %rax
+    jb      3b
+    movq    0x38(%r9), %r9
+    cmpq    %r9, %rax
+    jae     3b
+    movq    %r11, 8(%r10)
+    movq    %rcx, 16(%r10)
+    movq    %rdx, 24(%r10)
+    movq    %r9, %rcx
+    leaq    40(%rax), %r11
+    leaq    40(%r10), %rdx
+4:
+    xorl    %r9d, %r9d
+    cmpq    %rcx, %r11
+    jae     5f
+    movq    (%r11), %r9
+5:
+    movq    %r9, (%rdx)
+    addq    $8, %r11
+    addq    $8, %rdx
+    leaq    264(%r10), %r9
+    cmpq    %r9, %rdx
+    jb      4b
+    movq    8(%r10), %r11
+    movq    16(%r10), %rcx
+    movq    24(%r10), %rdx
+    ret
+
 /* Zero-frame hardware atomic bit-test-and-{set,reset,complement} leaves.
  * MS-x64 entry: ecx=op (0=bts, 1=btr, 2=btc), rdx=addr, r8=signed bit offset.
  * Avoids C's floor-div + lock cmpxchg retry loop and LLVM 19 iroutliner's
@@ -1619,6 +1709,66 @@ flex_memset_6c3a40:
     rep     stosq
     movl    %r11d, %ecx
     andl    $7, %ecx
+    rep     stosb
+    movq    %r9, %rax
+    ret
+
+/* Zero-frame, zero-Mem-arg x86_64_sysvcc memset for callers that do not observe mem.{xmm0,rdx}.
+ * Entry: rdi=dst, rsi=val, rdx=count. Returns dst in rax.
+ */
+.global flex_memset_6c3a40_nomem
+.def flex_memset_6c3a40_nomem; .scl 2; .type 32; .endef
+flex_memset_6c3a40_nomem:
+    movq    %rdx, %rcx              /* rcx = count */
+    movzbq  %sil, %rax
+    movabsq $0x0101010101010101, %r8
+    imulq   %r8, %rax               /* rax = pat64 */
+    movq    %rdi, %rsi              /* rsi = dst */
+    movq    %rdi, %r9               /* r9 = dst (saved for return) */
+    cmpq    $64, %rcx
+    jae     .Lms_nm_big
+    cmpq    $16, %rcx
+    jae     .Lms_16_63
+    cmpq    $4, %rcx
+    jae     .Lms_4_15
+    testq   %rcx, %rcx
+    je      .Lms_ret
+    movb    %al, (%rsi)
+    cmpq    $1, %rcx
+    je      .Lms_ret
+    movw    %ax, -2(%rsi,%rcx)
+    movq    %r9, %rax
+    ret
+.Lms_nm_big:
+    cmpq    $800, %rcx
+    jb      .Lms_nm_64_loop_chk
+    movq    g_flex_image_base(%rip), %r8
+    testb   $2, 0xe0a6c0(%r8)
+    jne     .Lms_big_rep
+.Lms_nm_64_loop_chk:
+    movq    %rax, (%rsi)
+    movq    %rax, 8(%rsi)
+    leaq    16(%rsi), %r10
+    andq    $-16, %r10
+    leaq    (%rsi,%rcx), %r11
+    subq    %r10, %r11
+    cmpq    $64, %r11
+    jb      .Lms_tail_16_63
+    movq    %r10, %rdi
+    movq    %r11, %rcx
+    shrq    $3, %rcx
+    cld
+    rep     stosq
+    movl    %r11d, %ecx
+    andl    $7, %ecx
+    rep     stosb
+    movq    %r9, %rax
+    ret
+.Lms_big_rep:
+    movq    %rsi, %rdi
+    cld
+    testb   $1, 0xe0a6c0(%r8)
+    je      .Lms_big_qword
     rep     stosb
     movq    %r9, %rax
     ret
