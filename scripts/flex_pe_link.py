@@ -12351,6 +12351,7 @@ def build_payload_dll(
                 sh_key.update(inspect.getsource(_specialize_fear_vec_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_downgrade_de_mem_modes_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_strip_private_frame_volatile_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_dedup_chunk_slice_allocas_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_ensure_eh_asynch_flag_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_mark_gs_base_readonly_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_mark_bugcheck_noreturn_ir).encode("utf-8"))
