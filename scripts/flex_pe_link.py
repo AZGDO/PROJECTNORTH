@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v93_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_s
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v52_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v53_ol_t_cnt2_w12_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -13533,7 +13533,7 @@ def _outline_seh_safe_asm(
         if cm is not None:
             tgt = cm.group(1)
             if cur_ins and not tgt.startswith(_OL_FORBID_CALL_PFX):
-                t_sites.append((list(cur_li[-8:]), list(cur_ins[-8:]), list(cur_bsz[-8:]), idx, tgt))
+                t_sites.append((list(cur_li[-12:]), list(cur_ins[-12:]), list(cur_bsz[-12:]), idx, tgt))
             cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         if (
             _OL_UNSAFE_MN_RE.match(mn)
@@ -13577,7 +13577,7 @@ def _outline_seh_safe_asm(
     t_cands = [
         (cnt * t_pb[key] - (t_pb[key] + 5), len(key[1]), key)
         for key, cnt in t_freq.items()
-        if cnt >= 3 and cnt * t_pb[key] - (t_pb[key] + 5) >= 4
+        if cnt >= 2 and cnt * t_pb[key] - (t_pb[key] + 5) >= 2
     ]
     t_helpers: list[tuple[str, tuple[str, ...]]] = []
     if t_cands:
@@ -13599,7 +13599,7 @@ def _outline_seh_safe_asm(
                 acc_t = [si for si in occ_t[key] if not t_used[si]]
                 pb = t_pb[key]
                 save_t = len(acc_t) * pb - (pb + 5)
-                if len(acc_t) >= 3 and save_t >= 4:
+                if len(acc_t) >= 2 and save_t >= 2:
                     tid = len(t_helpers)
                     t_helpers.append(key)
                     est_saved += save_t
