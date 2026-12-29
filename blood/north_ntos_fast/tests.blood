@@ -8426,3 +8426,215 @@ test "batch82 GUID parser (0x9ecf98 / H01), emu ALU (0x472800), path counter (0x
     // Inactive cursor bit advances via rotate_right before tier selection
     assert b82_smt_next_bit_pure(0x54u64, 0x55u64, 0x54u64, 0u16) == 4u16
 }
+
+// ===========================================================================
+// Batch-83 unit tests (NT-BATCH83-0001.md verified vectors)
+// ===========================================================================
+
+test "batch83 CRC-32C / CRC-64/NVME (0x7962f4), ASCII hash (0x65fb48), and DOSCALLS (0x7fa9c0)" {
+    let empty: [u8; 1] = [0u8]
+    assert b83_crc32c_slice(empty, 0u32) == 0x0000_0000u32
+    assert b83_crc64_nvme_slice(empty, 0u32) == 0x0000_0000_0000_0000u64
+
+    let d123: [u8; 9] = [49u8, 50u8, 51u8, 52u8, 53u8, 54u8, 55u8, 56u8, 57u8] // "123456789"
+    assert b83_crc32c_slice(d123, 9u32) == 0xE306_9283u32
+    assert b83_crc64_nvme_slice(d123, 9u32) == 0xAE8B_1486_0A79_9888u64
+
+    let abc: [u8; 3] = [97u8, 98u8, 99u8] // "abc"
+    assert b83_crc32c_slice(abc, 3u32) == 0x364B_3FB7u32
+    assert b83_crc64_nvme_slice(abc, 3u32) == 0x05E5_CABB_3FC1_FAEBu64
+
+    // 0x65fb48 case-insensitive ASCII hash (mul = 31)
+    let nt_mixed: [u8; 10] = [78u8, 116u8, 79u8, 112u8, 101u8, 110u8, 70u8, 105u8, 108u8, 101u8] // "NtOpenFile"
+    let nt_lower: [u8; 10] = [110u8, 116u8, 111u8, 112u8, 101u8, 110u8, 102u8, 105u8, 108u8, 101u8] // "ntopenfile"
+    assert b83_ascii_hash_slice(nt_mixed, 10u16, 31u32) == 0x0884_CE8Cu32
+    assert b83_ascii_hash_slice(nt_lower, 10u16, 31u32) == 0x0884_CE8Cu32
+    assert b83_ascii_hash_slice(empty, 0u16, 31u32) == 0x0000_0000u32
+
+    // H01 0x7fa9c0 NE "DOSCALLS" scanner
+    let ne: [u8; 64] = [0u8; 64]
+    assert b83_ne_has_doscalls_slice(ne, 64u64) == 0u32
+    ne[0x1Eu64] = 1u8   // cmod = 1
+    ne[0x28u64] = 0x30u8 // modtab = 0x30
+    ne[0x2Au64] = 0x34u8 // imptab = 0x34
+    ne[0x30u64] = 0x00u8 // name offset relative to imptab = 0
+    ne[0x34u64] = 8u8    // len = 8 ("DOSCALLS")
+    ne[0x35u64] = 68u8; ne[0x36u64] = 79u8; ne[0x37u64] = 83u8; ne[0x38u64] = 67u8
+    ne[0x39u64] = 65u8; ne[0x3Au64] = 76u8; ne[0x3Bu64] = 76u8; ne[0x3Cu64] = 83u8
+    assert b83_ne_has_doscalls_slice(ne, 64u64) == 1u32
+    ne[0x35u64] = 75u8 // "KOSCALLS"
+    assert b83_ne_has_doscalls_slice(ne, 64u64) == 0u32
+}
+
+test "batch83 Base64 (0x834fec + QUIRK-B64-01) and error-record validator (0x4b990c)" {
+    let dst: [u8; 32] = [0u8; 32]
+
+    // "TWFu" -> "Man"
+    let s1: [u8; 4] = [84u8, 87u8, 70u8, 117u8]
+    let r1 = b83_base64_decode_slice(s1, 4u32, mut dst, 32u32)
+    assert r1.0 == STATUS_SUCCESS_B83 && r1.1 == 3u32
+    assert dst[0] == 77u8 && dst[1] == 97u8 && dst[2] == 110u8
+
+    // "TWE=" -> "Ma"
+    let s2: [u8; 4] = [84u8, 87u8, 69u8, 61u8]
+    let r2 = b83_base64_decode_slice(s2, 4u32, mut dst, 32u32)
+    assert r2.0 == STATUS_SUCCESS_B83 && r2.1 == 2u32
+    assert dst[0] == 77u8 && dst[1] == 97u8
+
+    // "TQ==" -> "M"
+    let s3: [u8; 4] = [84u8, 81u8, 61u8, 61u8]
+    let r3 = b83_base64_decode_slice(s3, 4u32, mut dst, 32u32)
+    assert r3.0 == STATUS_SUCCESS_B83 && r3.1 == 1u32
+    assert dst[0] == 77u8
+
+    // "aGVsbG8gd29ybGQ=" -> "hello world"
+    let s4: [u8; 16] = [
+        97u8, 71u8, 86u8, 115u8, 98u8, 71u8, 56u8, 103u8,
+        100u8, 50u8, 57u8, 121u8, 98u8, 71u8, 81u8, 61u8,
+    ]
+    let r4 = b83_base64_decode_slice(s4, 16u32, mut dst, 32u32)
+    assert r4.0 == STATUS_SUCCESS_B83 && r4.1 == 11u32
+    assert dst[0] == 104u8 && dst[4] == 111u8 && dst[5] == 32u8 && dst[10] == 100u8
+
+    // QUIRK-B64-01: "AA\0TWFu" -> [0x00, 0x04, 0xd6, 0x16], len = 4
+    let s5: [u8; 7] = [65u8, 65u8, 0u8, 84u8, 87u8, 70u8, 117u8]
+    let r5 = b83_base64_decode_slice(s5, 7u32, mut dst, 32u32)
+    assert r5.0 == STATUS_SUCCESS_B83 && r5.1 == 4u32
+    assert dst[0] == 0x00u8 && dst[1] == 0x04u8 && dst[2] == 0xD6u8 && dst[3] == 0x16u8
+
+    // Overflow: "TWFu", max_out = 2 -> STATUS_INVALID_PARAMETER, len = 3, no bytes written
+    let dst_ov: [u8; 4] = [0xAAu8; 4]
+    let r6 = b83_base64_decode_slice(s1, 4u32, mut dst_ov, 2u32)
+    assert r6.0 == STATUS_INVALID_PARAMETER_B83 && r6.1 == 3u32
+    assert dst_ov[0] == 0xAAu8 && dst_ov[1] == 0xAAu8
+
+    // 0x4b990c tagged error-record validator
+    let e1 = b83_err_record_validate_pure(0x100u32, 0x48u32, 0x9000_0009u32, 0u16)
+    assert e1.0 == 15u32 && e1.1 == 16u32
+    let e2 = b83_err_record_validate_pure(0x100u32, 0x44u32, 0x9000_0009u32, 0u16)
+    assert e2.0 == 0u32 && e2.1 == 0u32
+    let e3 = b83_err_record_validate_pure(0x100u32, 0x48u32, 0xC00A_002Fu32, 0u16)
+    assert e3.0 == 0u32 && e3.1 == 0u32
+    let e4 = b83_err_record_validate_pure(0x100u32, 0x48u32, 0xC00A_0031u32, 0u16)
+    assert e4.0 == 10u32 && e4.1 == 56u32
+    let e5 = b83_err_record_validate_pure(0x100u32, 0x48u32, 0xC001_0000u32, 0x21u16)
+    assert e5.0 == 1u32 && e5.1 == 40u32
+    let e6 = b83_err_record_validate_pure(0x100u32, 0x48u32, 0xC010_0000u32, 0x10u16)
+    assert e6.0 == 16u32 && e6.1 == 16u32
+    let e7 = b83_err_record_validate_pure(0x100u32, 0x48u32, 0xC00D_0050u32, 0u16)
+    assert e7.0 == 13u32 && e7.1 == 80u32
+}
+
+test "batch83 timer util (0x5c4ed4), meta xref (0x660b18 + QUIRK-META-01), 4K cmp (0x3190c0)" {
+    // 0x5c4ed4 timer load-weighted utilization estimator
+    assert b83_timer_util_pure(10u32, 8u32, 1_562_500u64, 1000u32, 1u64, 1u64, 1u64, 1u64) == 0u32
+    assert b83_timer_util_pure(10u32, 9u32, 1_562_500u64, 1000u32, 1u64, 1u64, 1u64, 1u64) == 0u32
+    assert b83_timer_util_pure(10u32, 9u32, 1_562_500u64, 1000u32,
+        1_000_000_000_000u64, 1_000_000_000_000u64, 1_000_000_000_000u64, 1_000_000_000_000u64
+    ) == 1_732_421_875u32
+
+    // 0x660b18 metadata xref validator + QUIRK-META-01 wraparound early STATUS_SUCCESS
+    let meta: [u8; 256] = [0u8; 256]
+    // data_size = 0x100
+    meta[0x29u64] = 0x01u8
+    // T0: off = 0x80, count = 1, stride = 12
+    meta[0x2Cu64] = 0x80u8; meta[0x30u64] = 1u8; meta[0x34u64] = 12u8
+    // T1: off = 0x90, count = 1, stride = 8
+    meta[0x38u64] = 0x90u8; meta[0x3Cu64] = 1u8; meta[0x40u64] = 8u8
+    // T2: off = 0xA0, count = 1, stride = 8
+    meta[0x44u64] = 0xA0u8; meta[0x48u64] = 1u8; meta[0x4Cu64] = 8u8
+    // T3: off = 0xB0, count = 1, stride = 12
+    meta[0x5Cu64] = 0xB0u8; meta[0x60u64] = 1u8; meta[0x64u64] = 12u8
+    // T0[0]: flags bit 1 set (+0x0a), idx3 = 0 (+0x04)
+    meta[0x8Au64] = 0x02u8
+    // T3[0]: off = 0x20 (+0x04), wlen = 8 (+0x08 -> 16 B, end = 0x30 <= 0x100)
+    meta[0xB4u64] = 0x20u8; meta[0xB8u64] = 8u8
+    // T1[0].idx0 = 0, T2[0].idx0 = 0
+    assert b83_meta_validate_slice(meta) == STATUS_SUCCESS_B83
+
+    // Bad T1 reference -> STATUS_INTERNAL_DB_CORRUPTION
+    meta[0x94u64] = 1u8
+    assert b83_meta_validate_slice(meta) == STATUS_INTERNAL_DB_CORRUPTION_B83
+
+    // QUIRK-META-01: off = 0xFFFFFFF0, wlen = 0x10 (end wraps to 0x10 < off) -> immediate STATUS_SUCCESS
+    // even though T1[0].idx0 is still out of bounds!
+    meta[0x28u64] = 0xFFu8; meta[0x29u64] = 0xFFu8; meta[0x2Au64] = 0xFFu8; meta[0x2Bu64] = 0xFFu8
+    meta[0xB4u64] = 0xF0u8; meta[0xB5u64] = 0xFFu8; meta[0xB6u64] = 0xFFu8; meta[0xB7u64] = 0xFFu8
+    meta[0xB8u64] = 0x10u8
+    assert b83_meta_validate_slice(meta) == STATUS_SUCCESS_B83
+
+    // 0x3190c0 4 KiB reverse unrolled comparator
+    let p_a: [u64; 512] = [0x1122_3344_5566_7788u64; 512]
+    let p_b: [u64; 512] = [0x1122_3344_5566_7788u64; 512]
+    assert b83_compare_4k_reverse_slice(p_a, p_b) == 1u8
+    p_b[0u64] = 0x1122_3344_5566_7789u64
+    assert b83_compare_4k_reverse_slice(p_a, p_b) == 0u8
+    p_b[0u64] = 0x1122_3344_5566_7788u64
+    p_b[511u64] = 0x9122_3344_5566_7788u64
+    assert b83_compare_4k_reverse_slice(p_a, p_b) == 0u8
+}
+
+test "batch83 0x7afaf8 key16 hash, PTE builders (0x575460/0x5752e0), and PFN coalescer (0x447084)" {
+    // 0x7afaf8 16-byte LCG key hasher
+    let k_zero: [u8; 16] = [0u8; 16]
+    let h0 = b83_key16_hash_slice(k_zero)
+    assert h0.0 == 0x0000_0000u32 && h0.1 == 0x0000_0000u32
+
+    let k_seq: [u8; 16] = [
+        0u8, 1u8, 2u8, 3u8, 4u8, 5u8, 6u8, 7u8,
+        8u8, 9u8, 10u8, 11u8, 12u8, 13u8, 14u8, 15u8,
+    ]
+    let h1 = b83_key16_hash_slice(k_seq)
+    assert h1.0 == 0xB933_855Bu32 && h1.1 == 0x3933_855Cu32
+
+    let k_ff: [u8; 16] = [0xFFu8; 16]
+    let h2 = b83_key16_hash_slice(k_ff)
+    assert h2.0 == 0x9E74_16FAu32 && h2.1 == 0x1E74_16FBu32
+
+    let k_one: [u8; 16] = [0x01u8; 16]
+    let h3 = b83_key16_hash_slice(k_one)
+    assert h3.0 == 0x5D9B_05B5u32 && h3.1 == 0x5D9B_05B5u32
+
+    // 0x575460 present PTE builder
+    let pp0 = b83_pte_present_step_pure(0u64, 0x12345u64, 0u32)
+    assert pp0.0 && pp0.1 == 0x0000_0000_1234_5001u64
+    let pp1 = b83_pte_present_step_pure(0u64, 0x12345u64, 1u32)
+    assert pp1.0 && pp1.1 == 0x2000_0000_1234_5001u64
+    let pp3 = b83_pte_present_step_pure(0u64, 0x12345u64, 3u32)
+    assert pp3.0 && pp3.1 == 0x6000_0000_1234_5001u64
+    let ppm = b83_pte_present_step_pure(0x0000_0000_9999_9001u64, 0x12345u64, 1u32)
+    assert !ppm.0
+
+    // 0x5752e0 non-present PTE builder
+    let np0 = b83_pte_nonpresent_step_pure(0u64, 0x12345u64, 0u32)
+    assert np0.0 && np0.1 == 0x0000_0000_1234_5000u64
+    let np1 = b83_pte_nonpresent_step_pure(0u64, 0x12345u64, 1u32)
+    assert np1.0 && np1.1 == 0x0000_0000_1234_5001u64
+    let np3 = b83_pte_nonpresent_step_pure(0u64, 0x12345u64, 3u32)
+    assert np3.0 && np3.1 == 0x0000_0000_1234_5003u64
+    let npm = b83_pte_nonpresent_step_pure(0x0000_0000_9999_9000u64, 0x12345u64, 1u32)
+    assert !npm.0
+
+    // 0x447084 PFN run-length coalescer
+    let runs: [u64; 4] = [0u64; 4]
+    let a1 = b83_pfn_run_append_slice(32u32, 0u32, mut runs, 0x10u64, 3u32)
+    assert a1.0 == 0u8 && a1.1 == 1u32 && runs[0] == 0x10000u64
+    let a2 = b83_pfn_run_append_slice(32u32, a1.1, mut runs, 0x11u64, 3u32)
+    assert a2.0 == 0u8 && a2.1 == 1u32 && runs[0] == 0x10001u64
+
+    let runs_b: [u64; 4] = [0x10000u64, 0u64, 0u64, 0u64]
+    let ab = b83_pfn_run_append_slice(32u32, 1u32, mut runs_b, 0x0Fu64, 3u32)
+    assert ab.0 == 0u8 && ab.1 == 1u32 && runs_b[0] == 0x0F001u64
+
+    let runs_2: [u64; 4] = [0x10000u64, 0u64, 0u64, 0u64]
+    let a3 = b83_pfn_run_append_slice(16u32, 1u32, mut runs_2, 0x20u64, 2u32)
+    assert a3.0 == 1u8 && a3.1 == 2u32 && runs_2[0] == 0x10000u64 && runs_2[1] == 0x2000Fu64
+
+    let runs_1: [u64; 4] = [0u64; 4]
+    let a4 = b83_pfn_run_append_slice(32u32, 0u32, mut runs_1, 0x20u64, 1u32)
+    assert a4.0 == 0u8 && a4.1 == 1u32 && runs_1[0] == 0x20400u64
+
+    let runs_0: [u64; 4] = [0u64; 4]
+    let a5 = b83_pfn_run_append_slice(32u32, 0u32, mut runs_0, 0x20u64, 0u32)
+    assert a5.0 == 0u8 && a5.1 == 1u32 && runs_0[0] == 0x20800u64
+}
