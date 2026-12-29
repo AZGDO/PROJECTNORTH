@@ -240,6 +240,18 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_140798cf4",
     "nb_fast_sub_14083dff4",
     "nb_fast_sub_140c7dfc8",
+    "nb_fast_sub_1405592b0",
+    "nb_fast_sub_14026bc18",
+    "nb_fast_sub_140595be8",
+    "nb_fast_sub_1409b9da8",
+    "nb_fast_sub_1406a6f58",
+    "nb_fast_sub_1408d7ee8",
+    "nb_fast_sub_14047e424",
+    "nb_fast_sub_140483b38",
+    "nb_fast_sub_14047fcd4",
+    "nb_fast_sub_14026c3b0",
+    "nb_fast_sub_140593ee0",
+    "nb_fast_sub_1406a7144",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).

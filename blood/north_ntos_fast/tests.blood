@@ -9146,3 +9146,165 @@ test "batch86 updated spec contracts: H08 wrap quirk, 0005 overflow formulas, H2
     assert ((0x0FFAu16.to_u32() & 0x0FFFu32) + 0x06u32) == 0x1000u32
     assert ((0x0FFBu16.to_u32() & 0x0FFFu32) + 0x06u32) > 0x1000u32
 }
+
+// ===========================================================================
+// Batch-87 Tests (NT-BATCH87-0001.md §5.1 quirks + §5.2 vectors)
+// ===========================================================================
+
+test "batch87 LZ header params, sector rounding, and H16 sizing" {
+    // NT-BATCH87-0001 (0x796418): hdr = 0x0010 / 0x002C
+    let p1 = b87_lz_header_params_pure(0x0010u16)
+    assert p1.0 == 16u32
+    assert p1.1 == 0u32
+    assert p1.2 == 65290u32
+    assert p1.3 == 248u32
+    assert p1.4 == 576u32
+
+    let p2 = b87_lz_header_params_pure(0x002Cu16)
+    assert p2.0 == 12u32
+    assert p2.1 == 1u32
+    assert p2.2 == 3849u32
+    assert p2.3 == 244u32
+    assert p2.4 == 512u32
+
+    // NT-BATCH87-0010 (0x526844): align512_x64([0, 1, 512, 513, 1024])
+    assert b87_align512_x64(0u32) == 0u32
+    assert b87_align512_x64(1u32) == 64u32
+    assert b87_align512_x64(512u32) == 64u32
+    assert b87_align512_x64(513u32) == 128u32
+    assert b87_align512_x64(1024u32) == 128u32
+
+    // NT-BATCH87-H15 / H16 (0x5257f4 / 0x535a44): n = [0, 1, 4, 2048, 2049]
+    assert nb_fast_sub_140535a44(0u32) == 0u32
+    assert nb_fast_sub_140535a44(1u32) == 96u32
+    assert nb_fast_sub_140535a44(4u32) == 288u32
+    assert nb_fast_sub_140535a44(2048u32) == 131104u32
+    assert nb_fast_sub_140535a44(2049u32) == 0u32
+    assert nb_fast_sub_1405257f4(4u32) == 288u32
+    assert nb_fast_sub_1405257f4(2049u32) == 0u32
+}
+
+test "batch87 H02 min mask, H05 max mask, H07 checked mul, H09 level, H21 mode" {
+    // H02 / H05: mask=0x1F, w=[3, 1, 2, 1, 4, ...]
+    let w: [u8; 8] = [3u8, 1u8, 2u8, 1u8, 4u8, 0u8, 0u8, 0u8]
+    assert b87_h02_min_mask_pure(0x1Fu64, w) == 0x0Au64
+    assert b87_h05_max_mask_pure(0x1Fu64, w) == 0x10u64
+    assert b87_h02_min_mask_pure(0u64, w) == 0u64
+    assert b87_h05_max_mask_pure(0u64, w) == 0u64
+
+    // H07 (0x4415f0)
+    let m1 = b87_h07_checked_mul_pure(10u64, 16u64)
+    assert m1.0 == 0u32 && m1.1 == 160u64
+    let m2 = b87_h07_checked_mul_pure(1u64 << 32u64, 1u64 << 32u64)
+    assert m2.0 == 0xC000_0095u32 && m2.1 == 0xFFFF_FFFF_FFFF_FFFFu64
+    let m3 = b87_h07_checked_mul_pure(0u64, 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert m3.0 == 0u32 && m3.1 == 0u64
+
+    // H09 (0x47a004): flags = [0, 1, 2, 4, 6] -> [1, 1, 2, 3, 3]
+    assert b87_h09_level_pure(0u32) == 1u32
+    assert b87_h09_level_pure(1u32) == 1u32
+    assert b87_h09_level_pure(2u32) == 2u32
+    assert b87_h09_level_pure(4u32) == 3u32
+    assert b87_h09_level_pure(6u32) == 3u32
+
+    // H21 (0x559b04) mode-to-type compatibility matrix
+    assert b87_h21_mode_ok_pure(5u32, 6u32)
+    assert b87_h21_mode_ok_pure(2u32, 4u32) && !b87_h21_mode_ok_pure(3u32, 4u32)
+    assert b87_h21_mode_ok_pure(3u32, 5u32) && b87_h21_mode_ok_pure(5u32, 5u32) && !b87_h21_mode_ok_pure(2u32, 5u32)
+    assert b87_h21_mode_ok_pure(0u32, 0u32) && b87_h21_mode_ok_pure(1u32, 0u32) && !b87_h21_mode_ok_pure(2u32, 0u32)
+    assert b87_h21_mode_ok_pure(3u32, 1u32) && b87_h21_mode_ok_pure(4u32, 1u32) && !b87_h21_mode_ok_pure(2u32, 1u32)
+    assert b87_h21_mode_ok_pure(0u32, 2u32) && b87_h21_mode_ok_pure(2u32, 2u32) && !b87_h21_mode_ok_pure(1u32, 2u32)
+    assert b87_h21_mode_ok_pure(1u32, 3u32) && b87_h21_mode_ok_pure(3u32, 3u32) && !b87_h21_mode_ok_pure(0u32, 3u32)
+    assert !b87_h21_mode_ok_pure(0u32, 7u32)
+}
+
+test "batch87 QUIRK-BATCH87-0005 alpha blend magic multiply div 255" {
+    assert nb_fast_sub_14047e584(0x000000u32, 0xFFFFFFu32, 0u8) == 0x000000u32
+    assert nb_fast_sub_14047e584(0x000000u32, 0xFFFFFFu32, 128u8) == 0x808080u32
+    assert nb_fast_sub_14047e584(0x000000u32, 0xFFFFFFu32, 255u8) == 0xFFFFFFu32
+    assert nb_fast_sub_14047e584(0x102030u32, 0x804020u32, 64u8) == 0x2B272Bu32
+    // Verify exact truncating magic multiply without rounding bias:
+    assert b87_div255_magic(254u32) == 0u32
+    assert b87_div255_magic(255u32) == 1u32
+    assert b87_div255_magic(255u32 * 255u32) == 255u32
+}
+
+test "batch87 H23 email delimiter, H24 version suffix, and QUIRK-BATCH87-0002 slot bit-12 drop" {
+    // H23 (0x5eb544): ["user@host", "a@b@c", "plain"] -> [5, 4, 5]
+    let e1: [u16; 9] = [0x75u16, 0x73u16, 0x65u16, 0x72u16, 0x40u16, 0x68u16, 0x6Fu16, 0x73u16, 0x74u16]
+    let e2: [u16; 5] = [0x61u16, 0x40u16, 0x62u16, 0x40u16, 0x63u16]
+    let e3: [u16; 5] = [0x70u16, 0x6Cu16, 0x61u16, 0x69u16, 0x6Eu16]
+    assert b87_h23_find_last_at_pure(e1, 9u32) == 5u32
+    assert b87_h23_find_last_at_pure(e2, 5u32) == 4u32
+    assert b87_h23_find_last_at_pure(e3, 5u32) == 5u32
+
+    // H24 (0x6626a8): ["-10-0", "-6-2", "--3", "-1-"] -> [(10,0), (6,2), (0,3), False]
+    let v1: [u8; 5] = [0x2Du8, 0x31u8, 0x30u8, 0x2Du8, 0x30u8]
+    let v2: [u8; 4] = [0x2Du8, 0x36u8, 0x2Du8, 0x32u8]
+    let v3: [u8; 3] = [0x2Du8, 0x2Du8, 0x33u8]
+    let v4: [u8; 3] = [0x2Du8, 0x31u8, 0x2Du8]
+    let r1 = b87_h24_parse_ver_pure(v1, 5u64)
+    let r2 = b87_h24_parse_ver_pure(v2, 4u64)
+    let r3 = b87_h24_parse_ver_pure(v3, 3u64)
+    let r4 = b87_h24_parse_ver_pure(v4, 3u64)
+    assert r1.0 && r1.1 == 10u8 && r1.2 == 0u8
+    assert r2.0 && r2.1 == 6u8 && r2.2 == 2u8
+    assert r3.0 && r3.1 == 0u8 && r3.2 == 3u8
+    assert !r4.0
+
+    // H29 (0x6a7144) / QUIRK-BATCH87-0002: bit 12 dropped -> 0x1000 aliases 0x0
+    assert b87_h29_slot_pure(0x0000u64) == 0x0000u64
+    assert b87_h29_slot_pure(0x0008u64) == 0x0001u64
+    assert b87_h29_slot_pure(0x0FF8u64) == 0x01FFu64
+    assert b87_h29_slot_pure(0x1000u64) == 0x0000u64
+    assert b87_h29_slot_pure(0x2000u64) == 0x0200u64
+}
+
+test "batch87 QUIRK-BATCH87-0003 working-set bounds clamp & GT4 sanity" {
+    // min > max disallowed without ws_flags & 1 -> 0xC000004C
+    let a = b87_ws_clamp_pure(100u64, 50u64, 0x14u64, 0u8, 0u32, 0u32)
+    assert a.0 == 0xC000_004Cu32
+
+    // min > max clamped with ws_flags & 1 -> 0x40000002, max = min
+    let b = b87_ws_clamp_pure(100u64, 50u64, 0x14u64, 0u8, 0u32, 1u32)
+    assert b.0 == 0x4000_0002u32 && b.1 == 100u64 && b.2 == 100u64
+
+    // Ceiling clamp + floor clamp
+    let c = b87_ws_clamp_pure(5u64, 0x0000_0008_0000_0000u64, 0x14u64, 0u8, 0u32, 1u32)
+    assert c.0 == 0x4000_0002u32 && c.1 == 0x14u64 && c.2 == 0x0000_0007_FFFF_FFF0u64
+
+    // Valid bounds unchanged -> STATUS_SUCCESS
+    let d = b87_ws_clamp_pure(0x100u64, 0x2000u64, 0x14u64, 0u8, 0u32, 0u32)
+    assert d.0 == 0u32 && d.1 == 0x100u64 && d.2 == 0x2000u64
+
+    // max <= floor + 6 without clamp -> 0xC000004C; with clamp -> floor + 7
+    let e = b87_ws_clamp_pure(0x14u64, 0x1Au64, 0x14u64, 0u8, 0u32, 0u32)
+    assert e.0 == 0xC000_004Cu32
+    let f = b87_ws_clamp_pure(0x14u64, 0x1Au64, 0x14u64, 0u8, 0u32, 1u32)
+    assert f.0 == 0x4000_0002u32 && f.2 == 0x1Bu64
+
+    // Secondary gap check with ctx_flags low nibble >= 1 -> min clamped to 0x1000, max to 0x1007
+    let g = b87_ws_clamp_pure(0x100u64, 0x200u64, 0x14u64, 0x01u8, 4u32, 1u32)
+    assert g.0 == 0x4000_0002u32 && g.1 == 0x1000u64 && g.2 == 0x1007u64
+
+    // Secondary gap check disallowed without ws_flags & 1 -> 0xC000004C
+    let h = b87_ws_clamp_pure(0x100u64, 0x200u64, 0x14u64, 0x01u8, 4u32, 0u32)
+    assert h.0 == 0xC000_004Cu32
+
+    // Pure helper label-char sanity (mirrors H15) and b87_bsf64 / b87_bswap16 / b87_bsr32
+    assert b87_is_valid_label_char_pure(0x0061u16)
+    assert b87_is_valid_label_char_pure(0x002Du16)
+    assert !b87_is_valid_label_char_pure(0x0020u16)
+    assert b87_bsf64(0x100u64) == 8u32
+    assert b87_bsf64(0u64) == 64u32
+    assert b87_bswap16(0x1234u16) == 0x3412u16
+    assert b87_bsr32(65290u32) == 15u32
+
+    // QUIRK-BATCH87-0001 constant sanity
+    assert POOL_TAG_HEKE_B87 == 0x6548_654Bu32
+    assert POOL_TAG_CCPH_B87 == 0x6850_6343u32
+    assert POOL_TAG_CCPM_B87 == 0x4D50_6343u32
+    assert POOL_TAG_CCPW_B87 == 0x5750_6343u32
+    assert POOL_TAG_PNPV_B87 == 0x5670_6E50u32
+    assert B87_ELEVATED_MASK == 0x0000_0011_2016_0684u64
+}
