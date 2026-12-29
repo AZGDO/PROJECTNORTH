@@ -4840,6 +4840,69 @@ entry_alloca:
         self.assertEqual(out_ir.count(" = alloca { ptr, i64 }, align 8"), 2)
         self.assertIn("call fastcc void @f_x__c2(ptr %arg_0, ptr %s0_0, ptr %s1_0)", out_ir)
 
+    def test_seh_rpc_5ef_5e5_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "declare void @fear_seh_enter_rpc$a(i64)\n"
+            "declare void @fear_seh_enter_5ef$a(i64)\n"
+            "declare void @fear_seh_enter_5e5$a(i64)\n"
+            "declare void @fear_seh_enter_5ef_fin$a(i64, i64, i64)\n"
+            "declare void @fear_seh_leave$a(i64)\n"
+            "declare i64 @fear_seh_hit$a(i64)\n"
+            "declare i64 @fear_seh_code$a()\n"
+            "declare void @ext_fn()\n"
+            "declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp0(i64, i64, i64, i64, i64, i64)\n"
+            "define dso_local x86_64_sysvcc i64 @f_rpc(ptr %arg_0) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_rpc$a(i64 1)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
+            "define dso_local x86_64_sysvcc i64 @f_5ef(ptr %arg_0) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_5ef$a(i64 1)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
+            "define dso_local x86_64_sysvcc i64 @f_5e5(ptr %arg_0) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_5e5$a(i64 1)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
+            "define dso_local x86_64_sysvcc i64 @f_5ef_fin(ptr %arg_0) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_5ef_fin$a(i64 1, i64 11581246, i64 1234)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
+        )
+        out_ir, n_sc = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
+        self.assertEqual(n_sc, 4)
+        self.assertIn("[ptr @__pn_seh_flt_rpc]", out_ir)
+        self.assertIn("[ptr @__pn_seh_flt_5ef]", out_ir)
+        self.assertIn("[ptr @__pn_seh_flt_5e5]", out_ir)
+        self.assertIn("@__nt_rva_0 = external dso_local global i8", out_ir)
+        self.assertIn("unwind label %seh_disp_fin_shared", out_ir)
+        self.assertNotIn("[ptr null]", out_ir)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "t.ll"
+            obj_p = pathlib.Path(td) / "t.obj"
+            ll_p.write_text(out_ir)
+            r = subprocess.run(
+                ["clang", "-c", "-O2", "-target", "x86_64-pc-windows-msvc", str(ll_p), "-o", str(obj_p)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
 
 
 

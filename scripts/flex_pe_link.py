@@ -9548,6 +9548,10 @@ def _has_seh_enter(text: str) -> bool:
         or "fear_seh_enter_596$" in text
         or "fear_seh_enter_4c0_fin$" in text
         or "fear_seh_enter_a40$" in text
+        or "fear_seh_enter_rpc$" in text
+        or "fear_seh_enter_5ef$" in text
+        or "fear_seh_enter_5e5$" in text
+        or "fear_seh_enter_5ef_fin$" in text
     )
 
 
@@ -9813,6 +9817,7 @@ def _lower_seh_except1_ir(
     used_fsrtl_flt = False
     used_fin = False
     used_eq_imms: set[int] = set()
+    used_ext_flts: set[str] = set()
     used_596_fns: list[tuple[str, str]] = []  # (fn_sym, kind: '596'|'4c0'|'a40')
     used_seh_div: set[str] = set()
     fn_re = re.compile(r'^(define [^\n]*?\{[ \t]*\n)(.*?)(^\})', re.MULTILINE | re.DOTALL)
@@ -9825,7 +9830,7 @@ def _lower_seh_except1_ir(
         return True
 
     def _proc_fn(m: re.Match[str]) -> str:
-        nonlocal n_scopes, n_ea_scopes, used_pm_flt, used_fsrtl_flt, used_fin, used_eq_imms, used_596_fns, used_seh_div
+        nonlocal n_scopes, n_ea_scopes, used_pm_flt, used_fsrtl_flt, used_fin, used_eq_imms, used_ext_flts, used_596_fns, used_seh_div
         hdr, body, end_b = m.group(1), m.group(2), m.group(3)
         if not _has_seh_enter(body):
             return m.group(0)
@@ -9864,7 +9869,7 @@ def _lower_seh_except1_ir(
             "fear_div128_s": "flex_seh_div128_s",
             "fear_rem128_s": "flex_seh_rem128_s",
         }
-        spans: list[tuple[int, int, list[int], bool, bool, bool, bool, bool, bool, int | None, str]] = []
+        spans: list[tuple[int, int, list[int], bool, bool, bool, bool, bool, bool, int | None, str, str]] = []
         in_s = False
         s_beg = -1
         s_calls: list[int] = []
@@ -9876,6 +9881,7 @@ def _lower_seh_except1_ir(
         s_exc_fin = False
         s_eq_imm: int | None = None
         s_st_kind = ""
+        s_ext_flt = ""
         for idx, ln in enumerate(lines):
             if _has_seh_enter(ln):
                 in_s = True
@@ -9886,12 +9892,26 @@ def _lower_seh_except1_ir(
                 s_fsrtl = "fear_seh_enter_fsrtl$" in ln or "fear_seh_enter_fsrtl_fin$" in ln
                 s_fin = "fear_seh_enter_fin$" in ln
                 s_fin_e1 = "fear_seh_enter_fin_e1$" in ln
-                s_exc_fin = "fear_seh_enter_pm_fin$" in ln or "fear_seh_enter_fsrtl_fin$" in ln or "fear_seh_enter_4c0_fin$" in ln
+                s_exc_fin = (
+                    "fear_seh_enter_pm_fin$" in ln
+                    or "fear_seh_enter_fsrtl_fin$" in ln
+                    or "fear_seh_enter_4c0_fin$" in ln
+                    or "fear_seh_enter_5ef_fin$" in ln
+                )
                 s_eq_imm = None
                 s_st_kind = (
                     "4c0"
                     if "fear_seh_enter_4c0_fin$" in ln
                     else ("a40" if "fear_seh_enter_a40$" in ln else ("596" if "fear_seh_enter_596$" in ln else ""))
+                )
+                s_ext_flt = (
+                    "rpc"
+                    if "fear_seh_enter_rpc$" in ln
+                    else (
+                        "5ef"
+                        if ("fear_seh_enter_5ef$" in ln or "fear_seh_enter_5ef_fin$" in ln)
+                        else ("5e5" if "fear_seh_enter_5e5$" in ln else "")
+                    )
                 )
                 if "fear_seh_enter_eq$" in ln:
                     em = re.search(r'fear_seh_enter_eq\$[^\s("]*"?\([^,]+,\s*i64\s+(?:noundef\s+)?(-?\d+)\s*\)', ln)
@@ -9899,7 +9919,7 @@ def _lower_seh_except1_ir(
                         raise RuntimeError(f"failed to parse fear_seh_enter_eq immediate: {ln.strip()}")
                     s_eq_imm = int(em.group(1)) & 0xFFFFFFFF
             elif "fear_seh_leave$" in ln and in_s:
-                spans.append((s_beg, idx, s_calls, s_mem, s_pm, s_fsrtl, s_fin, s_fin_e1, s_exc_fin, s_eq_imm, s_st_kind))
+                spans.append((s_beg, idx, s_calls, s_mem, s_pm, s_fsrtl, s_fin, s_fin_e1, s_exc_fin, s_eq_imm, s_st_kind, s_ext_flt))
                 in_s = False
                 s_beg = -1
                 s_calls = []
@@ -9911,6 +9931,7 @@ def _lower_seh_except1_ir(
                 s_exc_fin = False
                 s_eq_imm = None
                 s_st_kind = ""
+                s_ext_flt = ""
             elif in_s:
                 if fn_ea and ("load volatile " in ln or "store volatile " in ln or "atomicrmw " in ln or "cmpxchg " in ln):
                     s_mem = True
@@ -9930,6 +9951,7 @@ def _lower_seh_except1_ir(
         scope_is_exc_fin: dict[int, bool] = {}
         scope_eq_imm: dict[int, int] = {}
         scope_st_kind: dict[int, str] = {}
+        scope_ext_flt: dict[int, str] = {}
         fn_st_kinds: set[str] = set()
         spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
         spill_loads: dict[int, tuple[str, str, str]] = {}  # lidx -> (lhs, ty, alloca_name)
@@ -9940,7 +9962,7 @@ def _lower_seh_except1_ir(
         has_fin_e1 = False
         has_exc_fin = False
         call_seq = 0
-        for sid, (bi, li, cidxs, has_mem, is_pm, is_fsrtl, is_fin, is_fin_e1, is_exc_fin, eq_imm, st_kind) in enumerate(spans):
+        for sid, (bi, li, cidxs, has_mem, is_pm, is_fsrtl, is_fin, is_fin_e1, is_exc_fin, eq_imm, st_kind, ext_flt) in enumerate(spans):
             scope_enter_idx[bi] = sid
             scope_leave_idx[li] = sid
             scope_is_pm[sid] = is_pm
@@ -9950,6 +9972,8 @@ def _lower_seh_except1_ir(
             scope_is_exc_fin[sid] = is_exc_fin
             if st_kind:
                 scope_st_kind[sid] = st_kind
+            if ext_flt:
+                scope_ext_flt[sid] = ext_flt
             if eq_imm is not None:
                 scope_eq_imm[sid] = eq_imm
             is_active = len(cidxs) > 0 or (fn_ea and has_mem)
@@ -9964,6 +9988,8 @@ def _lower_seh_except1_ir(
                     used_fsrtl_flt = True
                 if eq_imm is not None:
                     used_eq_imms.add(eq_imm)
+                if ext_flt:
+                    used_ext_flts.add(ext_flt)
                 if st_kind:
                     fn_st_kinds.add(st_kind)
                 if is_fin:
@@ -10154,7 +10180,11 @@ def _lower_seh_except1_ir(
                                         else (
                                             f"@__pn_seh_flt_eq_{scope_eq_imm[sid]:08x}"
                                             if sid in scope_eq_imm
-                                            else "null"
+                                            else (
+                                                f"@__pn_seh_flt_{scope_ext_flt[sid]}"
+                                                if sid in scope_ext_flt
+                                                else "null"
+                                            )
                                         )
                                     )
                                 )
@@ -10199,7 +10229,11 @@ def _lower_seh_except1_ir(
                                         else (
                                             f"@__pn_seh_flt_eq_{scope_eq_imm[sid]:08x}"
                                             if sid in scope_eq_imm
-                                            else "null"
+                                            else (
+                                                f"@__pn_seh_flt_{scope_ext_flt[sid]}"
+                                                if sid in scope_ext_flt
+                                                else "null"
+                                            )
                                         )
                                     )
                                 )
@@ -10398,6 +10432,46 @@ def _lower_seh_except1_ir(
                 f"  %r = zext i1 %eq to i32\n"
                 f"  ret i32 %r\n"
                 f"}}"
+            )
+    if used_ext_flts:
+        if "@__nt_rva_0 =" not in out:
+            decls.append("@__nt_rva_0 = external dso_local global i8")
+        if "rpc" in used_ext_flts and "i32 @__pn_seh_flt_rpc(" not in out:
+            decls.append(
+                "$__pn_seh_flt_rpc = comdat any\n"
+                "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_rpc(ptr %ep, ptr %frame) nounwind comdat {\n"
+                "entry:\n"
+                "  %er = load ptr, ptr %ep, align 8\n"
+                "  %ec = load i32, ptr %er, align 4\n"
+                "  %iatp = getelementptr i8, ptr @__nt_rva_0, i64 1378008\n"
+                "  %fn = load ptr, ptr %iatp, align 8\n"
+                "  %r = call win64cc i32 %fn(i32 %ec)\n"
+                "  ret i32 %r\n"
+                "}"
+            )
+        if "5ef" in used_ext_flts and "i32 @__pn_seh_flt_5ef(" not in out:
+            decls.append(
+                "$__pn_seh_flt_5ef = comdat any\n"
+                "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_5ef(ptr %ep, ptr %frame) nounwind comdat {\n"
+                "entry:\n"
+                "  %er = load ptr, ptr %ep, align 8\n"
+                "  %ec = load i32, ptr %er, align 4\n"
+                "  %fn = getelementptr i8, ptr @__nt_rva_0, i64 6223648\n"
+                "  %r = call win64cc i32 %fn(i32 %ec, ptr %ep)\n"
+                "  ret i32 %r\n"
+                "}"
+            )
+        if "5e5" in used_ext_flts and "i32 @__pn_seh_flt_5e5(" not in out:
+            decls.append(
+                "$__pn_seh_flt_5e5 = comdat any\n"
+                "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_5e5(ptr %ep, ptr %frame) nounwind comdat {\n"
+                "entry:\n"
+                "  %er = load ptr, ptr %ep, align 8\n"
+                "  %ec = load i32, ptr %er, align 4\n"
+                "  %fn = getelementptr i8, ptr @__nt_rva_0, i64 6183564\n"
+                "  %r = call win64cc i32 %fn(i32 %ec, ptr %ep)\n"
+                "  ret i32 %r\n"
+                "}"
             )
     if used_seh_div:
         for dsym in sorted(used_seh_div):
