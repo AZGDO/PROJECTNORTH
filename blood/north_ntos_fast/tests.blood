@@ -7469,3 +7469,144 @@ test "batch77 rehash, circular bit, equal-range bsearch, pack hash" {
     let p3 = b77_pack_hash_step_pure(p2.0, p2.1, digits, 9u64, 16u64)
     assert p3.0 == 0x19u64 && (p3.0 + p3.1) == 0x8AA3_4573_66B4_B7B3u64
 }
+
+test "batch78 MmMdlPageContentsState, mask128 classifier, min deadline, unicode digit" {
+    // NT-BATCH78-0005 MmMdlPageContentsState vectors + QUIRK-MM-0078
+    let m0 = b78_mdl_page_contents_state_pure(0x0001u16, 2u32)
+    assert m0.0 == 0u32 && m0.1 == 0x0001u16
+    let m1 = b78_mdl_page_contents_state_pure(0x4001u16, 2u32)
+    assert m1.0 == 1u32 && m1.1 == 0x4001u16
+    let m2 = b78_mdl_page_contents_state_pure(0x0001u16, 1u32)
+    assert m2.0 == 1u32 && m2.1 == 0x4001u16
+    let m3 = b78_mdl_page_contents_state_pure(0x4001u16, 0u32)
+    assert m3.0 == 0u32 && m3.1 == 0x0001u16
+    let m4 = b78_mdl_page_contents_state_pure(0x4001u16, 99u32)
+    assert m4.0 == 99u32 && m4.1 == 0x0001u16
+
+    // NT-BATCH78-0016 sub_140a8c368 vectors
+    assert b78_classify_mask128_pure(0u64, 0u64, 0u32, 0u8, 0u8) == 0u32
+    assert b78_classify_mask128_pure(1u64 << 34u64, 0u64, 0u32, 0u8, 0u8) == 0x0100u32
+    assert b78_classify_mask128_pure(1u64 << 34u64, 0u64, 0u32, 0u8, 1u8) == 0x0102u32
+    assert b78_classify_mask128_pure(1u64 << 33u64, 0u64, 0u32, 1u8, 0u8) == 0x0002u32
+    assert b78_classify_mask128_pure(0u64, 0x20u64, 0u32, 0u8, 0u8) == 0x1000u32
+    assert b78_classify_mask128_pure(0x1000u64, 0u64, 0x8000u32, 0u8, 0u8) == 0x8010u32
+    // Verify M1 sub-bits 8, 9, 10, 35, 36 (including overlaps with M2/M5)
+    assert b78_classify_mask128_pure(0x0100u64, 0u64, 0u32, 0u8, 0u8) == 0x0208u32
+    assert b78_classify_mask128_pure(0x0200u64, 0u64, 0u32, 0u8, 0u8) == 0x0022u32
+    assert b78_classify_mask128_pure(0x0400u64, 0u64, 0u32, 0u8, 0u8) == 0x004Au32
+    assert b78_classify_mask128_pure(1u64 << 35u64, 0u64, 0u32, 0u8, 0u8) == 0x0082u32
+    assert b78_classify_mask128_pure(1u64 << 36u64, 0u64, 0u32, 0u8, 0u8) == 0x0400u32
+
+    // NT-BATCH78-0018 sub_1402f0b10 vectors + QUIRK-KE-0078
+    let b1: [u64; 7] = [100u64, 100u64, 100u64, 0u64, 50u64, 10u64, 200u64]
+    let d1: [u32; 7] = [50u32, 10u32, 30u32, 0u32, 20u32, 5u32, 0u32]
+    let f1: [u8; 7]  = [1u8, 3u8, 1u8, 0u8, 1u8, 2u8, 1u8]
+    assert b78_select_min_deadline_slice(b1, d1, f1, 0u8) == 4u32
+
+    let b2: [u64; 7] = [100u64, 10u64, 100u64, 0u64, 50u64, 1u64, 200u64]
+    let d2: [u32; 7] = [50u32, 5u32, 30u32, 0u32, 20u32, 1u32, 0u32]
+    let f2: [u8; 7]  = [1u8, 3u8, 1u8, 0u8, 1u8, 2u8, 1u8]
+    assert b78_select_min_deadline_slice(b2, d2, f2, 0u8) == 4u32
+    assert b78_select_min_deadline_slice(b2, d2, f2, 1u8) == 1u32
+
+    let b3: [u64; 7] = [0xFFFF_FFFF_FFFF_FFFFu64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64]
+    let d3: [u32; 7] = [0u32; 7]
+    let f3: [u8; 7]  = [1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert b78_select_min_deadline_slice(b3, d3, f3, 0u8) == 7u32
+
+    // NT-BATCH78-0019 sub_140503dbc vectors + QUIRK-CRT-0078 (Tamil absent)
+    assert nb_fast_sub_140503dbc(0x0030u16) == 0i32
+    assert nb_fast_sub_140503dbc(0x0039u16) == 9i32
+    assert nb_fast_sub_140503dbc(0x003Au16) == -1i32
+    assert nb_fast_sub_140503dbc(0x0660u16) == 0i32
+    assert nb_fast_sub_140503dbc(0x06F9u16) == 9i32
+    assert nb_fast_sub_140503dbc(0x0966u16) == 0i32
+    assert nb_fast_sub_140503dbc(0x09EFu16) == 9i32
+    assert nb_fast_sub_140503dbc(0x0A6Au16) == 4i32
+    assert nb_fast_sub_140503dbc(0x0AEBu16) == 5i32
+    assert nb_fast_sub_140503dbc(0x0B67u16) == 1i32
+    assert nb_fast_sub_140503dbc(0x0BE6u16) == -1i32 // Tamil intentionally absent
+    assert nb_fast_sub_140503dbc(0x0BEFu16) == -1i32
+    assert nb_fast_sub_140503dbc(0x0C69u16) == 3i32 // Telugu
+    assert nb_fast_sub_140503dbc(0x0CEEu16) == 8i32
+    assert nb_fast_sub_140503dbc(0x0D6Cu16) == 6i32
+    assert nb_fast_sub_140503dbc(0x0E52u16) == 2i32
+    assert nb_fast_sub_140503dbc(0x0ED0u16) == 0i32
+    assert nb_fast_sub_140503dbc(0x0F29u16) == 9i32
+    assert nb_fast_sub_140503dbc(0x1045u16) == 5i32
+    assert nb_fast_sub_140503dbc(0x17E4u16) == 4i32
+    assert nb_fast_sub_140503dbc(0x1819u16) == 9i32 // Mongolian
+    assert nb_fast_sub_140503dbc(0x181Au16) == -1i32
+    assert nb_fast_sub_140503dbc(0xFF17u16) == 7i32 // Fullwidth
+}
+
+test "batch78 ApiSet contract name parser all 8 vectors" {
+    let out: [u16; 10] = [0u16; 10]
+
+    // 1. "api-ms-win-core-file-l1-2-0.dll" (UTF-16LE, len=31)
+    let a1: [u8; 64] = [
+        97u8,0u8, 112u8,0u8, 105u8,0u8, 45u8,0u8, 109u8,0u8, 115u8,0u8, 45u8,0u8,
+        119u8,0u8, 105u8,0u8, 110u8,0u8, 45u8,0u8, 99u8,0u8, 111u8,0u8, 114u8,0u8, 101u8,0u8, 45u8,0u8,
+        102u8,0u8, 105u8,0u8, 108u8,0u8, 101u8,0u8, 45u8,0u8, 108u8,0u8, 49u8,0u8, 45u8,0u8,
+        50u8,0u8, 45u8,0u8, 48u8,0u8, 46u8,0u8, 100u8,0u8, 108u8,0u8, 108u8,0u8, 0u8,0u8,
+    ]
+    assert b78_parse_apiset_slice(a1, 31u16, 1u8, mut out) == 1u8
+    assert out[0] == 3u16 && out[1] == 31u16 && out[2] == 25u16 && out[3] == 23u16
+    assert out[4] == 0u16 && out[5] == 0u16 && out[6] == 4u16 && out[7] == 6u16
+    assert out[8] == 20u16 && out[9] == 22u16
+
+    // 2. "ext-ms-win-ntuser-l2-1-10" (ANSI, len=25)
+    let a2: [u8; 26] = [
+        101u8,120u8,116u8,45u8,109u8,115u8,45u8,119u8,105u8,110u8,45u8,110u8,116u8,117u8,115u8,101u8,114u8,45u8,108u8,50u8,45u8,49u8,45u8,49u8,48u8,0u8,
+    ]
+    assert b78_parse_apiset_slice(a2, 25u16, 0u8, mut out) == 1u8
+    assert out[0] == 3u16 && out[1] == 25u16 && out[2] == 22u16 && out[3] == 20u16
+    assert out[4] == 0u16 && out[5] == 10u16 && out[6] == 4u16 && out[7] == 6u16
+    assert out[8] == 17u16 && out[9] == 18u16
+
+    // 3. "API-foo-bar-l1-1~hash" (UTF-16LE, len=21)
+    let a3: [u8; 44] = [
+        65u8,0u8, 80u8,0u8, 73u8,0u8, 45u8,0u8, 102u8,0u8, 111u8,0u8, 111u8,0u8, 45u8,0u8,
+        98u8,0u8, 97u8,0u8, 114u8,0u8, 45u8,0u8, 108u8,0u8, 49u8,0u8, 45u8,0u8, 49u8,0u8,
+        126u8,0u8, 104u8,0u8, 97u8,0u8, 115u8,0u8, 104u8,0u8, 0u8,0u8,
+    ]
+    assert b78_parse_apiset_slice(a3, 21u16, 1u8, mut out) == 1u8
+    assert out[0] == 2u16 && out[1] == 21u16 && out[2] == 21u16 && out[3] == 16u16
+    assert out[4] == 4u16 && out[5] == 0u16 && out[6] == 0u16 && out[7] == 0u16
+    assert out[8] == 0u16 && out[9] == 0u16
+
+    // 4. "api-foo-bar" (ANSI, len=11)
+    let a4: [u8; 12] = [97u8,112u8,105u8,45u8,102u8,111u8,111u8,45u8,98u8,97u8,114u8,0u8]
+    assert b78_parse_apiset_slice(a4, 11u16, 0u8, mut out) == 1u8
+    assert out[0] == 1u16 && out[1] == 11u16 && out[2] == 11u16 && out[3] == 11u16
+    assert out[4] == 0u16 && out[5] == 0u16 && out[6] == 0u16 && out[7] == 0u16
+    assert out[8] == 0u16 && out[9] == 0u16
+
+    // 5. "abc-def-l1-1-0" (ANSI, bad prefix)
+    let a5: [u8; 15] = [97u8,98u8,99u8,45u8,100u8,101u8,102u8,45u8,108u8,49u8,45u8,49u8,45u8,48u8,0u8]
+    assert b78_parse_apiset_slice(a5, 14u16, 0u8, mut out) == 0u8
+    assert out[0] == 0u16 && out[1] == 0u16
+
+    // 6. "api-ms-win-l1-1-65536" (ANSI, overflow -> clen stays 21)
+    let a6: [u8; 22] = [
+        97u8,112u8,105u8,45u8,109u8,115u8,45u8,119u8,105u8,110u8,45u8,108u8,49u8,45u8,49u8,45u8,54u8,53u8,53u8,51u8,54u8,0u8,
+    ]
+    assert b78_parse_apiset_slice(a6, 21u16, 0u8, mut out) == 0u8
+    assert out[0] == 0u16 && out[1] == 21u16 && out[2] == 0u16 && out[5] == 0u16
+
+    // 7. "api-ms-win-l1-1-65535" (UTF-16LE, max u16 version)
+    let a7: [u8; 44] = [
+        97u8,0u8, 112u8,0u8, 105u8,0u8, 45u8,0u8, 109u8,0u8, 115u8,0u8, 45u8,0u8,
+        119u8,0u8, 105u8,0u8, 110u8,0u8, 45u8,0u8, 108u8,0u8, 49u8,0u8, 45u8,0u8, 49u8,0u8, 45u8,0u8,
+        54u8,0u8, 53u8,0u8, 53u8,0u8, 51u8,0u8, 53u8,0u8, 0u8,0u8,
+    ]
+    assert b78_parse_apiset_slice(a7, 21u16, 1u8, mut out) == 1u8
+    assert out[0] == 3u16 && out[1] == 21u16 && out[2] == 15u16 && out[3] == 13u16
+    assert out[4] == 0u16 && out[5] == 65535u16 && out[6] == 4u16 && out[7] == 6u16
+    assert out[8] == 10u16 && out[9] == 12u16
+
+    // 8. "api-" (UTF-16LE, len=4 < 5)
+    let a8: [u8; 10] = [97u8,0u8, 112u8,0u8, 105u8,0u8, 45u8,0u8, 0u8,0u8]
+    assert b78_parse_apiset_slice(a8, 4u16, 1u8, mut out) == 0u8
+    assert out[0] == 0u16 && out[1] == 0u16
+}
