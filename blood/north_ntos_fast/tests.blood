@@ -2565,3 +2565,268 @@ test "batch60 G4 RtlVerifyVersionInfo comparison, quirks, and legacy fallback" {
     let leg_ge: u64 = (3u64 << 4u64) | (3u64 << 2u64)
     assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,0u32,0u32,0u32,0u16,0u16,0u16,0u8, 0x03u32, leg_ge) == STATUS_REVISION_MISMATCH_B60
 }
+
+test "batch61 MCB add/remove/merge/overlap/truncate vectors" {
+    let pairs: [u32; 32] = [0u32; 32]
+    let pc: [u32; 1] = [0u32]
+    let h = MCB_HOLE_B61
+
+    // Step 1-2: invalid negative vbn / zero count
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, -1i64, 0i64, 1i64) == STATUS_INVALID_PARAMETER_B61
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 0i64, 0i64, 0i64) == STATUS_INVALID_PARAMETER_B61
+    assert pc[0u64] == 0u32
+
+    // Step 3: AddEx(10, 100, 5) -> [(10, H), (15, 100)]
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 10i64, 100i64, 5i64) == 0i32
+    assert pc[0u64] == 2u32
+    assert pairs[0u64] == 10u32 && pairs[1u64] == h
+    assert pairs[2u64] == 15u32 && pairs[3u64] == 100u32
+
+    // Step 4: AddEx(15, 105, 5) -> [(10, H), (20, 100)] (coalesce right)
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 15i64, 105i64, 5i64) == 0i32
+    assert pc[0u64] == 2u32 && pairs[2u64] == 20u32 && pairs[3u64] == 100u32
+
+    // Step 5: AddEx(0, 50, 4) -> [(4, 50), (10, H), (20, 100)]
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 0i64, 50i64, 4i64) == 0i32
+    assert pc[0u64] == 3u32
+    assert pairs[0u64] == 4u32 && pairs[1u64] == 50u32
+    assert pairs[2u64] == 10u32 && pairs[3u64] == h
+    assert pairs[4u64] == 20u32 && pairs[5u64] == 100u32
+
+    // Step 6: AddEx(6, 56, 4) -> [(4, 50), (6, H), (10, 56), (20, 100)]
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 6i64, 56i64, 4i64) == 0i32
+    assert pc[0u64] == 4u32
+    assert pairs[2u64] == 6u32 && pairs[3u64] == h
+    assert pairs[4u64] == 10u32 && pairs[5u64] == 56u32
+
+    // Step 7: AddEx(4, 54, 2) -> [(10, 50), (20, 100)] (merge both sides)
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 4i64, 54i64, 2i64) == 0i32
+    assert pc[0u64] == 2u32
+    assert pairs[0u64] == 10u32 && pairs[1u64] == 50u32
+    assert pairs[2u64] == 20u32 && pairs[3u64] == 100u32
+
+    // Step 8: AddEx(10, 999, 2) -> STATUS_UNSUCCESSFUL
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 10i64, 999i64, 2i64) == STATUS_UNSUCCESSFUL_B61
+    assert pc[0u64] == 2u32
+
+    // Step 9: AddEx(10, 100, 5) -> idempotent duplicate
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 10i64, 100i64, 5i64) == 0i32
+    assert pc[0u64] == 2u32
+
+    // Step 10: AddEx(0, 50, 20) -> spans run with LBN mismatch
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 0i64, 50i64, 20i64) == STATUS_UNSUCCESSFUL_B61
+    assert pc[0u64] == 2u32
+
+    // Step 11: Remove(2, 3) -> [(2, 50), (5, H), (10, 55), (20, 100)]
+    assert b61_mcb_slice_remove(mut pairs, mut pc, 2i64, 3i64) == 1u8
+    assert pc[0u64] == 4u32
+    assert pairs[0u64] == 2u32 && pairs[1u64] == 50u32
+    assert pairs[2u64] == 5u32 && pairs[3u64] == h
+    assert pairs[4u64] == 10u32 && pairs[5u64] == 55u32
+    assert pairs[6u64] == 20u32 && pairs[7u64] == 100u32
+
+    // Step 12: Remove(15, 10) -> [(2, 50), (5, H), (10, 55), (15, 100)]
+    assert b61_mcb_slice_remove(mut pairs, mut pc, 15i64, 10i64) == 1u8
+    assert pc[0u64] == 4u32 && pairs[6u64] == 15u32 && pairs[7u64] == 100u32
+
+    // Step 13: Remove(0, 100) -> []
+    assert b61_mcb_slice_remove(mut pairs, mut pc, 0i64, 100i64) == 1u8
+    assert pc[0u64] == 0u32
+
+    // Extra: full-run removal merging adjacent holes, partial front trim
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 0i64, 10i64, 4i64) == 0i32
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 6i64, 20i64, 4i64) == 0i32
+    assert b61_mcb_slice_add_ex(mut pairs, mut pc, 12i64, 30i64, 4i64) == 0i32
+    // Remove(6, 4) removes middle run and merges holes [4..6), [6..10), [10..12) -> [(4,10),(12,H),(16,30)]
+    assert b61_mcb_slice_remove(mut pairs, mut pc, 6i64, 4i64) == 1u8
+    assert pc[0u64] == 3u32
+    assert pairs[0u64] == 4u32 && pairs[1u64] == 10u32
+    assert pairs[2u64] == 12u32 && pairs[3u64] == h
+    assert pairs[4u64] == 16u32 && pairs[5u64] == 30u32
+    // Remove(12, 2) partial front adjacent to hole expands hole to 14 and bumps LBN to 32
+    assert b61_mcb_slice_remove(mut pairs, mut pc, 12i64, 2i64) == 1u8
+    assert pc[0u64] == 3u32 && pairs[2u64] == 14u32 && pairs[5u64] == 32u32
+}
+
+priv fn b61_t_u16_eq_ascii(buf: [u16], byte_len: u16, expected: [u8], exp_len: u64) -> bool {
+    if byte_len.to_u64() != exp_len * 2u64 { return false }
+    let i: u64 = 0u64
+    while i < exp_len {
+        if buf[i] != expected[i].to_u16() { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+test "batch61 8dot3 checksum, collision, truncation, and QUIRK-8DOT3-0001 vectors" {
+    let empty: [u16; 1] = [0u16]
+    assert b61_8dot3_checksum_slice(empty, 0u64) == 0x0000u16
+    let ch_a: [u16; 1] = [97u16] // "a"
+    assert b61_8dot3_checksum_slice(ch_a, 1u64) == 0xEE85u16
+    let ch_A: [u16; 1] = [65u16] // "A"
+    assert b61_8dot3_checksum_slice(ch_A, 1u64) == 0x5C14u16
+
+    // "longfilename.txt"
+    let lf: [u16; 16] = [108u16,111u16,110u16,103u16,102u16,105u16,108u16,101u16,110u16,97u16,109u16,101u16,46u16,116u16,120u16,116u16]
+    assert b61_8dot3_checksum_slice(lf, 16u64) == 0xCEE9u16
+
+    let ck: [u16; 1] = [0u16]
+    let flags: [u8; 2] = [0u8; 2]
+    let cname: [u16; 8] = [0u16; 8]
+    let elen: [u32; 1] = [0u32]
+    let cext: [u16; 4] = [0u16; 4]
+    let lidx: [u32; 1] = [0u32]
+    let out: [u16; 16] = [0u16; 16]
+    let olen: [u16; 1] = [0u16]
+
+    // LastIndexValue 0 -> "LONGFI~1.TXT"
+    assert b61_8dot3_slice_gen(lf, 16u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e1: [u8; 12] = [76u8,79u8,78u8,71u8,70u8,73u8,126u8,49u8,46u8,84u8,88u8,84u8]
+    assert lidx[0u64] == 1u32 && b61_t_u16_eq_ascii(out, olen[0u64], e1, 12u64)
+
+    // LastIndexValue 3 -> "LONGFI~4.TXT"
+    lidx[0u64] = 3u32
+    assert b61_8dot3_slice_gen(lf, 16u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e2: [u8; 12] = [76u8,79u8,78u8,71u8,70u8,73u8,126u8,52u8,46u8,84u8,88u8,84u8]
+    assert lidx[0u64] == 4u32 && b61_t_u16_eq_ascii(out, olen[0u64], e2, 12u64)
+
+    // Next call (4 -> 5) inserts checksum 0xCEE9 ("9EEC") -> "LO9EEC~1.TXT"
+    assert b61_8dot3_slice_gen(lf, 16u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e3: [u8; 12] = [76u8,79u8,57u8,69u8,69u8,67u8,126u8,49u8,46u8,84u8,88u8,84u8]
+    assert lidx[0u64] == 1u32 && ck[0u64] == 0xCEE9u16 && b61_t_u16_eq_ascii(out, olen[0u64], e3, 12u64)
+
+    // QUIRK-8DOT3-0001: LastIndexValue 8 -> 9 shrinks NameLength from 6 to 5
+    lidx[0u64] = 8u32
+    assert b61_8dot3_slice_gen(lf, 16u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    assert flags[1u64] == 5u8
+
+    // All-nines when NameLength == 1 -> shrinks to 0 and returns STATUS_CANNOT_MAKE_8DOT3 (0xC0000427)
+    flags[1u64] = 1u8
+    lidx[0u64] = 98u32
+    assert b61_8dot3_slice_gen(lf, 16u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == STATUS_CANNOT_MAKE_8DOT3_B61
+    assert flags[1u64] == 0u8
+
+    // "ab.txt" -> "AB8D7B~1.TXT"
+    let ab: [u16; 6] = [97u16,98u16,46u16,116u16,120u16,116u16]
+    flags[0u64] = 0u8; flags[1u64] = 0u8; lidx[0u64] = 0u32
+    assert b61_8dot3_slice_gen(ab, 6u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e4: [u8; 12] = [65u8,66u8,56u8,68u8,55u8,66u8,126u8,49u8,46u8,84u8,88u8,84u8]
+    assert ck[0u64] == 0xB7D8u16 && b61_t_u16_eq_ascii(out, olen[0u64], e4, 12u64)
+
+    // ".hiddenfile" -> "HIDDEN~1"
+    let hf: [u16; 11] = [46u16,104u16,105u16,100u16,100u16,101u16,110u16,102u16,105u16,108u16,101u16]
+    flags[0u64] = 0u8; flags[1u64] = 0u8; lidx[0u64] = 0u32
+    assert b61_8dot3_slice_gen(hf, 11u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e5: [u8; 8] = [72u8,73u8,68u8,68u8,69u8,78u8,126u8,49u8]
+    assert b61_t_u16_eq_ascii(out, olen[0u64], e5, 8u64)
+
+    // "a+b,c;d.html" -> "A_B_C_~1.HT~"
+    let il: [u16; 12] = [97u16,43u16,98u16,44u16,99u16,59u16,100u16,46u16,104u16,116u16,109u16,108u16]
+    flags[0u64] = 0u8; flags[1u64] = 0u8; lidx[0u64] = 0u32
+    assert b61_8dot3_slice_gen(il, 12u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e6: [u8; 12] = [65u8,95u8,66u8,95u8,67u8,95u8,126u8,49u8,46u8,72u8,84u8,126u8]
+    assert b61_t_u16_eq_ascii(out, olen[0u64], e6, 12u64)
+
+    // "   .   " -> "2F82~1."
+    let sp: [u16; 7] = [32u16,32u16,32u16,46u16,32u16,32u16,32u16]
+    flags[0u64] = 0u8; flags[1u64] = 0u8; lidx[0u64] = 0u32
+    assert b61_8dot3_slice_gen(sp, 7u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e7: [u8; 7] = [50u8,70u8,56u8,50u8,126u8,49u8,46u8]
+    assert ck[0u64] == 0x28F2u16 && b61_t_u16_eq_ascii(out, olen[0u64], e7, 7u64)
+
+    // "trailing." -> "TRAILI~1"
+    let tr: [u16; 9] = [116u16,114u16,97u16,105u16,108u16,105u16,110u16,103u16,46u16]
+    flags[0u64] = 0u8; flags[1u64] = 0u8; lidx[0u64] = 0u32
+    assert b61_8dot3_slice_gen(tr, 9u64, 0u8, mut ck, mut flags, mut cname, mut elen, mut cext, mut lidx, 1u8, mut out, mut olen) == 0i32
+    let e8: [u8; 8] = [84u8,82u8,65u8,73u8,76u8,73u8,126u8,49u8]
+    assert b61_t_u16_eq_ascii(out, olen[0u64], e8, 8u64)
+}
+
+test "batch61 resource-attribute ACE validation and rounding (QUIRK-SE-0001)" {
+    // Supported types: 1, 2, 3, 5, 6, 16; FQBN (4) rejected; AttributeCount != 1 rejected.
+    assert b61_ace_type_valid_count(1u16, 1u32) == 0i32
+    assert b61_ace_type_valid_count(2u16, 1u32) == 0i32
+    assert b61_ace_type_valid_count(3u16, 1u32) == 0i32
+    assert b61_ace_type_valid_count(5u16, 1u32) == 0i32
+    assert b61_ace_type_valid_count(6u16, 1u32) == 0i32
+    assert b61_ace_type_valid_count(16u16, 1u32) == 0i32
+    assert b61_ace_type_valid_count(4u16, 1u32) == STATUS_INVALID_PARAMETER_B61
+    assert b61_ace_type_valid_count(2u16, 2u32) == STATUS_INVALID_PARAMETER_B61
+    assert b61_ace_type_valid_count(2u16, 0u32) == STATUS_INVALID_PARAMETER_B61
+    // Failure-path 4-byte rounding
+    assert b61_ace_align4_fail(68u32) == 68u32
+    assert b61_ace_align4_fail(69u32) == 72u32
+    assert b61_ace_align4_fail(70u32) == 72u32
+    assert b61_ace_align4_fail(71u32) == 72u32
+}
+
+test "batch61 FsRtlIsDbcsInExpression SBCS, DBCS, and >=14 state spill logic" {
+    let lb_sbcs: [u16; 256] = [0u16; 256]
+    let max_st: [u32; 1] = [0u32]
+
+    let star: [u8; 1] = [42u8] // "*"
+    let abc_txt: [u8; 7] = [97u8,98u8,99u8,46u8,116u8,120u8,116u8]
+    assert b61_dbcs_in_expr_slice(star, 1u64, abc_txt, 7u64, false, lb_sbcs, mut max_st) == 1u8
+    assert b61_dbcs_in_expr_slice(star, 1u64, abc_txt, 0u64, false, lb_sbcs, mut max_st) == 0u8
+    assert b61_dbcs_in_expr_slice(star, 0u64, abc_txt, 7u64, false, lb_sbcs, mut max_st) == 0u8
+
+    // "*.txt" vs "foo.txt" (true) and "foo.TXT" (false, case-sensitive)
+    let st_txt: [u8; 5] = [42u8,46u8,116u8,120u8,116u8]
+    let foo_txt: [u8; 7] = [102u8,111u8,111u8,46u8,116u8,120u8,116u8]
+    let foo_TXT: [u8; 7] = [102u8,111u8,111u8,46u8,84u8,88u8,84u8]
+    assert b61_dbcs_in_expr_slice(st_txt, 5u64, foo_txt, 7u64, false, lb_sbcs, mut max_st) == 1u8
+    assert b61_dbcs_in_expr_slice(st_txt, 5u64, foo_TXT, 7u64, false, lb_sbcs, mut max_st) == 0u8
+
+    // "foo?.bar" vs "foox.bar"
+    let fq: [u8; 8] = [102u8,111u8,111u8,63u8,46u8,98u8,97u8,114u8]
+    let fx: [u8; 8] = [102u8,111u8,111u8,120u8,46u8,98u8,97u8,114u8]
+    assert b61_dbcs_in_expr_slice(fq, 8u64, fx, 8u64, false, lb_sbcs, mut max_st) == 1u8
+
+    // "<.*" vs "a.b.c" (true), "<" vs "abc" (true), "<" vs "a.b" (false)
+    let lt_st: [u8; 3] = [60u8,46u8,42u8]
+    let abc_d: [u8; 5] = [97u8,46u8,98u8,46u8,99u8]
+    let lt: [u8; 1] = [60u8]
+    let abc: [u8; 3] = [97u8,98u8,99u8]
+    let a_b: [u8; 3] = [97u8,46u8,98u8]
+    assert b61_dbcs_in_expr_slice(lt_st, 3u64, abc_d, 5u64, false, lb_sbcs, mut max_st) == 1u8
+    assert b61_dbcs_in_expr_slice(lt, 1u64, abc, 3u64, false, lb_sbcs, mut max_st) == 1u8
+    assert b61_dbcs_in_expr_slice(lt, 1u64, a_b, 3u64, false, lb_sbcs, mut max_st) == 0u8
+
+    // "a>b" vs "a.b" (false) and "axb" (true)
+    let agb: [u8; 3] = [97u8,62u8,98u8]
+    let axb: [u8; 3] = [97u8,120u8,98u8]
+    assert b61_dbcs_in_expr_slice(agb, 3u64, a_b, 3u64, false, lb_sbcs, mut max_st) == 0u8
+    assert b61_dbcs_in_expr_slice(agb, 3u64, axb, 3u64, false, lb_sbcs, mut max_st) == 1u8
+
+    // 'abc"' vs "abc" (true) and "abc." (true)
+    let abcdq: [u8; 4] = [97u8,98u8,99u8,34u8]
+    let abcd: [u8; 4] = [97u8,98u8,99u8,46u8]
+    assert b61_dbcs_in_expr_slice(abcdq, 4u64, abc, 3u64, false, lb_sbcs, mut max_st) == 1u8
+    assert b61_dbcs_in_expr_slice(abcdq, 4u64, abcd, 4u64, false, lb_sbcs, mut max_st) == 1u8
+
+    // Simulated DBCS (CP932-like): lead byte 0x82 with trail byte 0x2E ('.') or 0x2A ('*') must NOT act as wildcard/dot!
+    let lb_dbcs: [u16; 256] = [0u16; 256]
+    lb_dbcs[0x82u64] = 0x0100u16
+    let db_name: [u8; 2] = [0x82u8, 0x2Eu8]
+    // "?" matches 1 DBCS 2-byte character!
+    let qm: [u8; 1] = [63u8]
+    assert b61_dbcs_in_expr_slice(qm, 1u64, db_name, 2u64, true, lb_dbcs, mut max_st) == 1u8
+    // In SBCS mode "?" would NOT match 2 bytes!
+    assert b61_dbcs_in_expr_slice(qm, 1u64, db_name, 2u64, false, lb_sbcs, mut max_st) == 0u8
+    // Trail byte 0x2E ('.') inside DBCS pair must NOT match '*.'; pure suffix fast path must check boundary!
+    let st_dot: [u8; 2] = [42u8, 46u8]
+    assert b61_dbcs_in_expr_slice(st_dot, 2u64, db_name, 2u64, true, lb_dbcs, mut max_st) == 0u8
+    assert b61_dbcs_in_expr_slice(st_dot, 2u64, db_name, 2u64, false, lb_sbcs, mut max_st) == 1u8
+    // "<" matches DBCS pair whose trail byte is 0x2E because it is NOT a char-boundary '.'
+    assert b61_dbcs_in_expr_slice(lt, 1u64, db_name, 2u64, true, lb_dbcs, mut max_st) == 1u8
+    assert max_st[0u64] < 14u32
+
+    // >= 14 active NFA states (triggers pool spill path in native implementation)
+    let many_expr: [u8; 20] = [
+        42u8,63u8,42u8,63u8,42u8,63u8,42u8,63u8,42u8,63u8,
+        42u8,63u8,42u8,63u8,42u8,63u8,42u8,63u8,42u8,97u8,
+    ]
+    let many_name: [u8; 16] = [97u8; 16]
+    assert b61_dbcs_in_expr_slice(many_expr, 20u64, many_name, 16u64, false, lb_sbcs, mut max_st) == 1u8
+    assert max_st[0u64] >= 14u32
+}

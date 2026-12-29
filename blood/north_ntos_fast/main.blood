@@ -571,6 +571,11 @@ pub fn main() {
     let _ = nb_fast_rtl_ipv6_string_to_address_a(0u64, 0u64, 0u64)
     let _ = nb_fast_rtl_ipv6_string_to_address_ex_a(0u64, 0u64, 0u64, 0u64)
     let _ = nb_fast_rtl_verify_version_info(0u64, 0u32, 0u64)
+    let _ = nb_fast_fsrtl_add_base_mcb_entry_ex(0u64, 0i64, 0i64, 0i64)
+    let _ = nb_fast_fsrtl_remove_base_mcb_entry(0u64, 0i64, 0i64)
+    let _ = nb_fast_rtl_generate_8dot3_name(0u64, 0u8, 0u64, 0u64)
+    let _ = nb_fast_rtl_add_resource_attribute_ace(0u64, 0u32, 0u32, 0u32, 0u64, 0u64, 0u64)
+    let _ = nb_fast_fsrtl_is_dbcs_in_expression(0u64, 0u64)
     }
     }
 }
