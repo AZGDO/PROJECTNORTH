@@ -796,5 +796,23 @@ pub fn main() {
     nb_fast_rtl_intersect_bit_maps_ex(0u64, 0u64)
     let _ = nb_fast_rtl_enumerate_generic_table_without_splaying(0u64, 0u64)
     }
+    if true {
+    let _ = nb_fast_sub_1407a0930(0u64, 0u64, 0u64)
+    let _ = nb_fast_ke_initialize_secondary_interrupt_services()
+    let _ = nb_fast_se_query_secure_boot_platform_manifest(0u64, 0u32)
+    let _ = nb_fast_ke_set_hardware_counter_configuration(0u64, 0u32)
+    let _ = nb_fast_se_auditing_hard_link_events(0u8, 0u64)
+    let _ = nb_fast_ex_allocate_auto_expand_push_lock(0u32)
+    let _ = nb_fast_rtl_get_last_range(0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_get_first_range(0u64, 0u64, 0u64)
+    let _ = nb_fast_io_allocate_work_item(0u64)
+    let _ = nb_fast_fsrtl_does_name_contain_wild_cards(0u64)
+    let _ = nb_fast_rtl_get_next_entry_hash_table(0u64, 0u64)
+    nb_fast_fsrtl_initialize_tunnel_cache(0u64)
+    nb_fast_ke_add_processor_affinity_ex(0u64, 0u32)
+    let _ = nb_fast_ke_query_hardware_counter_configuration(0u64, 0u32, 0u64)
+    let _ = nb_fast_ke_get_processor_index_from_number(0u64)
+    let _ = nb_fast_rtl_extend_correlation_vector(0u64)
+    }
     }
 }

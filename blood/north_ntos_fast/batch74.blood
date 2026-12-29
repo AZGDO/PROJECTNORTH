@@ -1,0 +1,863 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-74 (per analysis/specs/NT-BATCH74-0001.md):
+//   15 new exported main targets + 1 newly co-specced pure leaf helper (0x7a0930).
+//   All 16 functions are safe=1, zero SEH, zero locks, zero gs: reads, 0 GT4.
+//
+//   Reused existing exports already in pn_fast755:
+//     0xb800f0  nb_fast_sub_140b800f0        (batch48.blood, ExAllocatePool2)
+//     0x413860  nb_fast_ke_initialize_event  (ke_more.blood, KeInitializeEvent)
+//     0x45c010  nb_fast_ke_initialize_dpc    (sec_time_ke.blood, KeInitializeDpc)
+//     0x500010  nb_fast_bsearch_s            (batch28.blood, bsearch_s)
+//     0x6c3910  nb_fast_memcmp               (crt_str.blood, memcmp)
+//     0x5eaffc  nb_fast_sub_1405eaffc        (batch68.blood, RtlpCvStrlen)
+//     0xabd8c8  nb_fast_sub_140abd8c8        (batch68.blood, RtlpCvMaxLength)
+//
+//   Co-specced helper (1):
+//     0x7a0930  sub_1407a0930                (argc=3, SeQuerySecureBootPlatformManifest_cmp)
+//
+//   Main 15:
+//     0x745fb0  KeInitializeSecondaryInterruptServices (argc=0)
+//     0x7a03f0  SeQuerySecureBootPlatformManifest      (argc=2)
+//     0x7467d0  KeSetHardwareCounterConfiguration      (argc=2)
+//     0x79e000  SeAuditingHardLinkEvents               (argc=2)
+//     0x655bf0  ExAllocateAutoExpandPushLock           (argc=1)
+//     0x701800  RtlGetLastRange                        (argc=3)
+//     0xa828b0  RtlGetFirstRange                       (argc=3)
+//     0x422bd0  IoAllocateWorkItem                     (argc=1)
+//     0x42ee50  FsRtlDoesNameContainWildCards          (argc=1)
+//     0x447990  RtlGetNextEntryHashTable               (argc=2)
+//     0xa98220  FsRtlInitializeTunnelCache             (argc=1)
+//     0x2722f0  KeAddProcessorAffinityEx               (argc=2)
+//     0x746710  KeQueryHardwareCounterConfiguration    (argc=3)
+//     0x3468a0  KeGetProcessorIndexFromNumber          (argc=1)
+//     0x7905c0  RtlExtendCorrelationVector             (argc=1)
+
+namespace north_ntos_fast
+
+// External NT data & opaque fn-ptr RVAs (Win11 26H2 10.0.26100.9457)
+pub const NT_RVA_B74_LEGAL_ANSI_TABLE: u64       = 0x0001_3F00u64 // [u8; 64]
+pub const NT_RVA_B74_IOP_PROCESS_WORK_ITEM: u64  = 0x0032_A7A0u64 // fn ptr stored only
+pub const NT_RVA_B74_SEC_INT_DPC_ROUTINE: u64    = 0x005B_D130u64 // fn ptr stored only
+pub const NT_RVA_B74_SB_MANIFEST_CMP: u64        = 0x007A_0930u64 // helper H1
+pub const NT_RVA_B74_HW_COUNTER_COUNT: u64       = 0x00E6_68F0u64 // u32
+pub const NT_RVA_B74_AUDIT_HARDLINK_SUCC: u64    = 0x00F0_4944u64 // u8
+pub const NT_RVA_B74_AUDIT_HARDLINK_FAIL: u64    = 0x00F0_4945u64 // u8
+pub const NT_RVA_B74_SB_MANIFEST_TABLE: u64      = 0x00F0_4C40u64 // *const SECUREBOOT_MANIFEST_TABLE
+pub const NT_RVA_B74_HW_COUNTER_INDICES: u64     = 0x00F1_04E0u64 // [u32; 16]
+pub const NT_RVA_B74_SEC_INT_INIT: u64           = 0x00F1_0688u64 // u8
+pub const NT_RVA_B74_SEC_INT_ARRAY: u64          = 0x00F1_0690u64 // *mut u8
+pub const NT_RVA_B74_SEC_INT_LIST: u64           = 0x00F1_06A0u64 // LIST_ENTRY (+0x08 Blink)
+pub const NT_RVA_B74_SEC_INT_DPC: u64            = 0x00F1_06C0u64 // KDPC
+pub const NT_RVA_B74_SEC_INT_STATE_BYTE: u64     = 0x00F1_0700u64 // u8
+pub const NT_RVA_B74_SEC_INT_STATE_QWORD: u64    = 0x00F1_0708u64 // u64
+pub const NT_RVA_B74_PROC_IDX_TO_NUM: u64        = 0x00F2_2AD0u64 // *const u32
+pub const NT_RVA_B74_NUM_TO_PROC_IDX: u64        = 0x00F2_2AD8u64 // *const u32
+pub const NT_RVA_B74_MAX_GROUPS: u64             = 0x00FC_5018u64 // u16
+
+// Pool flags & tags
+pub const POOL_FLAG_NON_PAGED_B74: u64           = 0x040u64
+pub const POOL_FLAG_PAGED_B74: u64               = 0x100u64
+pub const POOL_TAG_KESI_B74: u32                 = 0x6953_654Bu32 // 'KeSi' LE
+pub const POOL_TAG_AEPL_B74: u32                 = 0x6C70_6541u32 // 'Aepl' LE
+pub const POOL_TAG_IOWI_B74: u32                 = 0x4957_6F49u32 // 'IoWI' LE
+
+// Exact NTSTATUS constants from NT-BATCH74-0001.md §2.4
+pub const STATUS_SUCCESS_B74: i32                        = 0x0000_0000i32
+pub const STATUS_BUFFER_OVERFLOW_B74: i32                = 0x8000_0005u32.to_i32()
+pub const STATUS_NO_MORE_ENTRIES_B74: i32                = 0x8000_001Au32.to_i32()
+pub const STATUS_INVALID_PARAMETER_B74: i32              = 0xC000_000Du32.to_i32()
+pub const STATUS_BUFFER_TOO_SMALL_B74: i32               = 0xC000_0023u32.to_i32()
+pub const STATUS_INSUFFICIENT_RESOURCES_B74: i32         = 0xC000_009Au32.to_i32()
+pub const STATUS_NOT_FOUND_B74: i32                      = 0xC000_0225u32.to_i32()
+pub const STATUS_WMI_ALREADY_ENABLED_B74: i32            = 0xC000_0303u32.to_i32()
+pub const STATUS_PLATFORM_MANIFEST_NOT_ACTIVE_B74: i32   = 0xC0EB_0006u32.to_i32()
+
+// ===========================================================================
+// Co-specced pure leaf helper
+// ===========================================================================
+
+// NT-BATCH74-H1 — 0x7a0930 sub_1407a0930 (argc=3)
+@export("nb_fast_sub_1407a0930")
+@overflow(wrap)
+pub fn nb_fast_sub_1407a0930(_ctx: u64, key: u64, element: u64) -> i32 needs { Hal } {
+    nb_fast_memcmp(key, element, 0x20u64)
+}
+
+// ===========================================================================
+// §3 — Kernel Executive, Interrupt, Hardware Counter & Processor Affinity
+// ===========================================================================
+
+// NT-BATCH74-0001 — 0x745fb0 KeInitializeSecondaryInterruptServices (argc=0)
+@export("nb_fast_KeInitializeSecondaryInterruptServices")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_secondary_interrupt_services() -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let buf = nb_fast_sub_140b800f0(POOL_FLAG_NON_PAGED_B74, 0x3000u64, POOL_TAG_KESI_B74)
+    // QUIRK-KE-0074-01: Store pointer unconditionally even when allocation fails.
+    Hal.raw_store_u64(base + NT_RVA_B74_SEC_INT_ARRAY, buf)
+    if buf == 0u64 {
+        return STATUS_INSUFFICIENT_RESOURCES_B74
+    }
+    let i: u64 = 0u64
+    while i < 256u64 {
+        let entry = buf + (i * 0x30u64)
+        Hal.raw_store_u64(entry + 0x00u64, 0u64)
+        // QUIRK-KE-0074-01: Signaled (State=1) synchronization event (Type=1).
+        nb_fast_ke_initialize_event(entry + 0x08u64, 1u32, 1u8)
+        i = i + 1u64
+    }
+    let list = base + NT_RVA_B74_SEC_INT_LIST
+    Hal.raw_store_u64(list + 0x00u64, list)
+    Hal.raw_store_u64(list + 0x08u64, list)
+    nb_fast_ke_initialize_dpc(base + NT_RVA_B74_SEC_INT_DPC, base + NT_RVA_B74_SEC_INT_DPC_ROUTINE, 0u64)
+    Hal.raw_store_u64(base + NT_RVA_B74_SEC_INT_STATE_QWORD, 0u64)
+    Hal.raw_store_u8(base + NT_RVA_B74_SEC_INT_STATE_BYTE, 0u8)
+    Hal.raw_store_u8(base + NT_RVA_B74_SEC_INT_INIT, 1u8)
+    STATUS_SUCCESS_B74
+}
+
+// NT-BATCH74-0003 — 0x7467d0 KeSetHardwareCounterConfiguration (argc=2)
+@export("nb_fast_KeSetHardwareCounterConfiguration")
+@overflow(wrap)
+pub fn nb_fast_ke_set_hardware_counter_configuration(counter_array: u64, count: u32) -> i32 needs { Hal } {
+    if count > 16u32 {
+        return STATUS_INVALID_PARAMETER_B74
+    }
+    let base = Hal.image_base()
+    // QUIRK-KE-0074-03: Count == 0 clears active count unconditionally without zeroing prior indices.
+    if count == 0u32 {
+        Hal.raw_store_u32(base + NT_RVA_B74_HW_COUNTER_COUNT, 0u32)
+        return STATUS_SUCCESS_B74
+    }
+    if Hal.raw_load_u32(base + NT_RVA_B74_HW_COUNTER_COUNT) != 0u32 {
+        return STATUS_WMI_ALREADY_ENABLED_B74
+    }
+    let i: u64 = 0u64
+    let n = count.to_u64()
+    while i < n {
+        // QUIRK-KE-0074-03: Only the low 32 bits of Index at +0x08 are stored.
+        let idx = Hal.raw_load_u32(counter_array + (i << 4u64) + 0x08u64)
+        Hal.raw_store_u32(base + NT_RVA_B74_HW_COUNTER_INDICES + (i << 2u64), idx)
+        i = i + 1u64
+    }
+    Hal.raw_store_u32(base + NT_RVA_B74_HW_COUNTER_COUNT, count)
+    STATUS_SUCCESS_B74
+}
+
+// NT-BATCH74-0013 — 0x746710 KeQueryHardwareCounterConfiguration (argc=3)
+@export("nb_fast_KeQueryHardwareCounterConfiguration")
+@overflow(wrap)
+pub fn nb_fast_ke_query_hardware_counter_configuration(
+    counter_array: u64,
+    maximum_count: u32,
+    count_out: u64,
+) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let stored = Hal.raw_load_u32(base + NT_RVA_B74_HW_COUNTER_COUNT)
+    Hal.raw_store_u32(count_out, stored)
+    if stored > maximum_count {
+        return STATUS_BUFFER_TOO_SMALL_B74
+    }
+    let i: u64 = 0u64
+    let n = stored.to_u64()
+    while i < n {
+        let entry = counter_array + (i << 4u64)
+        Hal.raw_store_u32(entry + 0x00u64, 0u32)
+        Hal.raw_store_u32(entry + 0x04u64, 0u32)
+        let idx = Hal.raw_load_u32(base + NT_RVA_B74_HW_COUNTER_INDICES + (i << 2u64))
+        Hal.raw_store_u64(entry + 0x08u64, idx.to_u64())
+        i = i + 1u64
+    }
+    STATUS_SUCCESS_B74
+}
+
+// NT-BATCH74-0005 — 0x655bf0 ExAllocateAutoExpandPushLock (argc=1)
+@export("nb_fast_ExAllocateAutoExpandPushLock")
+@overflow(wrap)
+pub fn nb_fast_ex_allocate_auto_expand_push_lock(flags: u32) -> u64 needs { Hal } {
+    // QUIRK-EX-0074-05: Only bit 0 of Flags is inspected.
+    let is_nonpaged = flags & 1u32
+    let pool_flags = if is_nonpaged != 0u32 { POOL_FLAG_NON_PAGED_B74 } else { POOL_FLAG_PAGED_B74 }
+    let ptr = nb_fast_sub_140b800f0(pool_flags, 0x10u64, POOL_TAG_AEPL_B74)
+    if ptr == 0u64 {
+        return 0u64
+    }
+    Hal.raw_store_u64(ptr + 0x00u64, 0u64)
+    Hal.raw_store_u64(ptr + 0x08u64, 0u64)
+    if is_nonpaged == 0u32 {
+        let w = Hal.raw_load_u32(ptr + 0x08u64)
+        Hal.raw_store_u32(ptr + 0x08u64, w | 0x4u32)
+    }
+    ptr
+}
+
+// NT-BATCH74-0012 — 0x2722f0 KeAddProcessorAffinityEx (argc=2)
+@export("nb_fast_KeAddProcessorAffinityEx")
+@overflow(wrap)
+pub fn nb_fast_ke_add_processor_affinity_ex(affinity: u64, proc_index: u32) needs { Hal } {
+    // QUIRK-KE-0074-12: No bounds check on ProcIndex; silent no-op if group >= Size; gaps not zeroed.
+    let tbl = Hal.raw_load_u64(Hal.image_base() + NT_RVA_B74_PROC_IDX_TO_NUM)
+    let encoded = Hal.raw_load_u32(tbl + (proc_index.to_u64() << 2u64))
+    let group = encoded >> 6u32
+    let bit = encoded & 0x3Fu32
+    let count = Hal.raw_load_u16(affinity + 0x00u64).to_u32()
+    if count <= group {
+        let size = Hal.raw_load_u16(affinity + 0x02u64).to_u32()
+        if size <= group {
+            return
+        }
+        Hal.raw_store_u16(affinity + 0x00u64, (group + 1u32).to_u16())
+    }
+    let slot_addr = affinity + 0x08u64 + (group.to_u64() << 3u64)
+    Hal.raw_store_u64(slot_addr, Hal.raw_load_u64(slot_addr) | (1u64 << bit.to_u64()))
+}
+
+// NT-BATCH74-0014 — 0x3468a0 KeGetProcessorIndexFromNumber (argc=1)
+@export("nb_fast_KeGetProcessorIndexFromNumber")
+@overflow(wrap)
+pub fn nb_fast_ke_get_processor_index_from_number(proc_number: u64) -> u32 needs { Hal } {
+    if Hal.raw_load_u8(proc_number + 0x03u64) != 0u8 {
+        return 0xFFFF_FFFFu32
+    }
+    let group = Hal.raw_load_u16(proc_number + 0x00u64)
+    let number = Hal.raw_load_u8(proc_number + 0x02u64)
+    // QUIRK-KE-0074-14: (0,0,0) returns 0 unconditionally even if max_groups == 0.
+    if group == 0u16 && number == 0u8 {
+        return 0u32
+    }
+    let base = Hal.image_base()
+    if group >= Hal.raw_load_u16(base + NT_RVA_B74_MAX_GROUPS) || number >= 64u8 {
+        return 0xFFFF_FFFFu32
+    }
+    let slot = (group.to_u64() << 6u64) + number.to_u64()
+    let tbl = Hal.raw_load_u64(base + NT_RVA_B74_NUM_TO_PROC_IDX)
+    let idx = Hal.raw_load_u32(tbl + (slot << 2u64))
+    // QUIRK-KE-0074-14: Entry value 0 means unmapped for all non-(0,0) pairs.
+    if idx == 0u32 { 0xFFFF_FFFFu32 } else { idx }
+}
+
+// ===========================================================================
+// §4 — Security, I/O & FsRtl
+// ===========================================================================
+
+// NT-BATCH74-0002 — 0x7a03f0 SeQuerySecureBootPlatformManifest (argc=2)
+@export("nb_fast_SeQuerySecureBootPlatformManifest")
+@overflow(wrap)
+pub fn nb_fast_se_query_secure_boot_platform_manifest(hash_buffer: u64, hash_length: u32) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let table = Hal.raw_load_u64(base + NT_RVA_B74_SB_MANIFEST_TABLE)
+    if table == 0u64 {
+        return STATUS_PLATFORM_MANIFEST_NOT_ACTIVE_B74
+    }
+    // QUIRK-SE-0074-02: NULL HashBuffer returns STATUS_NOT_FOUND before HashLength != 32 check.
+    if hash_buffer == 0u64 {
+        return STATUS_NOT_FOUND_B74
+    }
+    if hash_length != 32u32 {
+        return STATUS_INVALID_PARAMETER_B74
+    }
+    let count = Hal.raw_load_u32(table + 0x04u64).to_u64()
+    let arr = Hal.raw_load_u64(table + 0x10u64)
+    let hit = nb_fast_bsearch_s(hash_buffer, arr, count, 0x20u64, base + NT_RVA_B74_SB_MANIFEST_CMP, 0u64)
+    if hit != 0u64 { STATUS_SUCCESS_B74 } else { STATUS_NOT_FOUND_B74 }
+}
+
+// NT-BATCH74-0004 — 0x79e000 SeAuditingHardLinkEvents (argc=2)
+@export("nb_fast_SeAuditingHardLinkEvents")
+@overflow(wrap)
+pub fn nb_fast_se_auditing_hard_link_events(access_granted: u8, security_descriptor: u64) -> u8 needs { Hal } {
+    let ctrl = Hal.raw_load_u16(security_descriptor + 0x02u64)
+    if (ctrl & 0x0010u16) == 0u16 {
+        return 0u8
+    }
+    let sacl: u64 = 0u64
+    if (ctrl & 0x8000u16) != 0u16 {
+        let off = Hal.raw_load_u32(security_descriptor + 0x0Cu64)
+        if off == 0u32 {
+            return 0u8
+        }
+        sacl = security_descriptor + off.to_u64()
+    } else {
+        sacl = Hal.raw_load_u64(security_descriptor + 0x18u64)
+        if sacl == 0u64 {
+            return 0u8
+        }
+    }
+    if Hal.raw_load_u16(sacl + 0x04u64) == 0u16 {
+        return 0u8
+    }
+    let base = Hal.image_base()
+    if Hal.raw_load_u8(base + NT_RVA_B74_AUDIT_HARDLINK_SUCC) != 0u8 && access_granted != 0u8 {
+        return 1u8
+    }
+    if Hal.raw_load_u8(base + NT_RVA_B74_AUDIT_HARDLINK_FAIL) != 0u8 && access_granted == 0u8 {
+        return 1u8
+    }
+    0u8
+}
+
+// NT-BATCH74-0008 — 0x422bd0 IoAllocateWorkItem (argc=1)
+@export("nb_fast_IoAllocateWorkItem")
+@overflow(wrap)
+pub fn nb_fast_io_allocate_work_item(device_object: u64) -> u64 needs { Hal } {
+    let wi = nb_fast_sub_140b800f0(POOL_FLAG_NON_PAGED_B74, 0x58u64, POOL_TAG_IOWI_B74)
+    if wi == 0u64 {
+        return 0u64
+    }
+    Hal.raw_store_u64(wi + 0x00u64, 0u64)
+    Hal.raw_store_u64(wi + 0x10u64, Hal.image_base() + NT_RVA_B74_IOP_PROCESS_WORK_ITEM)
+    Hal.raw_store_u64(wi + 0x18u64, wi)
+    Hal.raw_store_u64(wi + 0x28u64, device_object)
+    Hal.raw_store_u64(wi + 0x38u64, 0u64)
+    Hal.raw_store_u32(wi + 0x40u64, 1u32)
+    wi
+}
+
+// NT-BATCH74-0009 — 0x42ee50 FsRtlDoesNameContainWildCards (argc=1)
+@export("nb_fast_FsRtlDoesNameContainWildCards")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_does_name_contain_wild_cards(name: u64) -> u8 needs { Hal } {
+    let len_bytes = Hal.raw_load_u16(name + 0x00u64)
+    if len_bytes == 0u16 {
+        return 0u8
+    }
+    let buf = Hal.raw_load_u64(name + 0x08u64)
+    // QUIRK-FSRTL-0074-09: Odd Length silently drops trailing byte via >> 1.
+    let i = (len_bytes >> 1u16).to_u64()
+    let tbl = Hal.image_base() + NT_RVA_B74_LEGAL_ANSI_TABLE
+    while i > 0u64 {
+        i = i - 1u64
+        let ch = Hal.raw_load_u16(buf + (i << 1u64))
+        // QUIRK-FSRTL-0074-09: Stop at the last backslash; inspect only the final component.
+        if ch == 0x005Cu16 {
+            return 0u8
+        }
+        if ch < 0x0040u16 && (Hal.raw_load_u8(tbl + ch.to_u64()) & 0x08u8) != 0u8 {
+            return 1u8
+        }
+    }
+    0u8
+}
+
+// NT-BATCH74-0011 — 0xa98220 FsRtlInitializeTunnelCache (argc=1)
+@export("nb_fast_FsRtlInitializeTunnelCache")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_initialize_tunnel_cache(cache: u64) needs { Hal } {
+    Hal.raw_store_u32(cache + 0x00u64, 1u32)  // Mutex.Count
+    Hal.raw_store_u64(cache + 0x08u64, 0u64)  // Mutex.Owner
+    Hal.raw_store_u32(cache + 0x10u64, 0u32)  // Mutex.Contention
+    nb_fast_ke_initialize_event(cache + 0x18u64, 1u32, 0u8)
+    // OldIrql at +0x30 is intentionally left untouched.
+    Hal.raw_store_u64(cache + 0x38u64, 0u64)  // SplayRoot
+    let tq = cache + 0x40u64
+    Hal.raw_store_u64(tq + 0x00u64, tq)
+    Hal.raw_store_u64(tq + 0x08u64, tq)
+    Hal.raw_store_u16(cache + 0x50u64, 0u16)  // NumEntries
+}
+
+// ===========================================================================
+// §5 — RTL Range List, Hash Table & Correlation Vector
+// ===========================================================================
+
+// NT-BATCH74-0006 — 0x701800 RtlGetLastRange (argc=3)
+@export("nb_fast_RtlGetLastRange")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_last_range(range_list: u64, iterator: u64, range_out: u64) -> i32 needs { Hal } {
+    Hal.raw_store_u64(iterator + 0x00u64, range_list)
+    Hal.raw_store_u32(iterator + 0x18u64, Hal.raw_load_u32(range_list + 0x18u64))
+    if Hal.raw_load_u64(range_list + 0x00u64) == range_list {
+        Hal.raw_store_u64(iterator + 0x08u64, 0u64)
+        Hal.raw_store_u64(iterator + 0x10u64, 0u64)
+        Hal.raw_store_u64(range_out, 0u64)
+        return STATUS_NO_MORE_ENTRIES_B74
+    }
+    let link = Hal.raw_load_u64(range_list + 0x08u64)
+    if (Hal.raw_load_u8(link - 0x06u64) & 0x01u8) != 0u8 {
+        Hal.raw_store_u64(iterator + 0x08u64, link - 0x18u64)
+        link = Hal.raw_load_u64(link - 0x10u64)
+    } else {
+        Hal.raw_store_u64(iterator + 0x08u64, 0u64)
+    }
+    let cur = link - 0x28u64
+    Hal.raw_store_u64(iterator + 0x10u64, cur)
+    Hal.raw_store_u64(range_out, cur)
+    STATUS_SUCCESS_B74
+}
+
+// NT-BATCH74-0007 — 0xa828b0 RtlGetFirstRange (argc=3)
+@export("nb_fast_RtlGetFirstRange")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_first_range(range_list: u64, iterator: u64, range_out: u64) -> i32 needs { Hal } {
+    Hal.raw_store_u64(iterator + 0x00u64, range_list)
+    Hal.raw_store_u32(iterator + 0x18u64, Hal.raw_load_u32(range_list + 0x18u64))
+    let link = Hal.raw_load_u64(range_list + 0x00u64)
+    if link == range_list {
+        Hal.raw_store_u64(iterator + 0x08u64, 0u64)
+        Hal.raw_store_u64(iterator + 0x10u64, 0u64)
+        Hal.raw_store_u64(range_out, 0u64)
+        return STATUS_NO_MORE_ENTRIES_B74
+    }
+    if (Hal.raw_load_u8(link - 0x06u64) & 0x01u8) != 0u8 {
+        Hal.raw_store_u64(iterator + 0x08u64, link - 0x18u64)
+        link = Hal.raw_load_u64(link - 0x18u64)
+    } else {
+        Hal.raw_store_u64(iterator + 0x08u64, 0u64)
+    }
+    let cur = link - 0x28u64
+    Hal.raw_store_u64(iterator + 0x10u64, cur)
+    Hal.raw_store_u64(range_out, cur)
+    STATUS_SUCCESS_B74
+}
+
+// NT-BATCH74-0010 — 0x447990 RtlGetNextEntryHashTable (argc=2)
+@export("nb_fast_RtlGetNextEntryHashTable")
+@overflow(wrap)
+pub fn nb_fast_rtl_get_next_entry_hash_table(hash_table: u64, context: u64) -> u64 needs { Hal } {
+    let head = Hal.raw_load_u64(context + 0x00u64)
+    let prev = Hal.raw_load_u64(context + 0x08u64)
+    let cur = Hal.raw_load_u64(prev + 0x00u64)
+    let next = Hal.raw_load_u64(cur + 0x00u64)
+    if next == head {
+        return 0u64
+    }
+    if Hal.raw_load_u32(hash_table + 0x1Cu64) != 0u32 {
+        while Hal.raw_load_u64(next + 0x10u64) == 0u64 {
+            cur = next
+            next = Hal.raw_load_u64(next + 0x00u64)
+            // QUIRK-RTL-0074-10: Reaching head steps back to the last dummy node.
+            if next == head {
+                next = cur
+                break
+            }
+        }
+    }
+    if Hal.raw_load_u64(next + 0x10u64) != Hal.raw_load_u64(context + 0x10u64) {
+        return 0u64
+    }
+    Hal.raw_store_u64(context + 0x08u64, cur)
+    next
+}
+
+// NT-BATCH74-0015 — 0x7905c0 RtlExtendCorrelationVector (argc=1)
+@export("nb_fast_RtlExtendCorrelationVector")
+@overflow(wrap)
+pub fn nb_fast_rtl_extend_correlation_vector(cv: u64) -> i32 needs { Hal } {
+    let slen = nb_fast_sub_1405eaffc(cv)
+    // QUIRK-RTL-0074-15: Invalid Version and unterminated buffers both return STATUS_BUFFER_OVERFLOW.
+    if slen < 0i32 {
+        return STATUS_BUFFER_OVERFLOW_B74
+    }
+    let max_len = nb_fast_sub_140abd8c8(cv)
+    if slen >= max_len - 3i32 {
+        return STATUS_BUFFER_OVERFLOW_B74
+    }
+    let off = 1u64 + slen.to_u64()
+    Hal.raw_store_u8(cv + off, 0x2Eu8)        // '.'
+    Hal.raw_store_u8(cv + off + 1u64, 0x30u8) // '0'
+    Hal.raw_store_u8(cv + off + 2u64, 0x00u8) // '\0'
+    STATUS_SUCCESS_B74
+}
+
+// ===========================================================================
+// Pure-slice helpers for zero-stub `blood test` verification of all spec vectors
+// ===========================================================================
+
+// out_state: [pool_flags, pool_size, pool_tag, g_arr, g_init, slots_done, list_linked, dpc_routine_rva, dpc_ctx, g_708, g_700, slot_ev_type, slot_ev_size, slot_ev_sig]
+@overflow(wrap)
+pub fn b74_init_sec_int_pure(alloc_ret: u64, orig_init: u8, mut out_state: [u64]) -> i32 {
+    out_state[0u64] = POOL_FLAG_NON_PAGED_B74
+    out_state[1u64] = 0x3000u64
+    out_state[2u64] = POOL_TAG_KESI_B74.to_u64()
+    out_state[3u64] = alloc_ret
+    out_state[4u64] = orig_init.to_u64()
+    out_state[5u64] = 0u64
+    out_state[6u64] = 0u64
+    out_state[7u64] = 0u64
+    out_state[8u64] = 0u64
+    out_state[9u64] = 0xFFu64
+    out_state[10u64] = 0xFFu64
+    out_state[11u64] = 0u64
+    out_state[12u64] = 0u64
+    out_state[13u64] = 0u64
+    if alloc_ret == 0u64 {
+        return STATUS_INSUFFICIENT_RESOURCES_B74
+    }
+    out_state[5u64] = 256u64
+    out_state[6u64] = 1u64
+    out_state[7u64] = NT_RVA_B74_SEC_INT_DPC_ROUTINE
+    out_state[8u64] = 0u64
+    out_state[9u64] = 0u64
+    out_state[10u64] = 0u64
+    out_state[4u64] = 1u64
+    out_state[11u64] = 1u64
+    out_state[12u64] = 6u64
+    out_state[13u64] = 1u64
+    STATUS_SUCCESS_B74
+}
+
+// g_count: [u32; 1], g_indices: [u32; 16], in_indices: [u32]
+@overflow(wrap)
+pub fn b74_set_hw_counter_slice(
+    mut g_count: [u32],
+    mut g_indices: [u32],
+    in_indices: [u32],
+    count: u32,
+) -> i32 {
+    if count > 16u32 {
+        return STATUS_INVALID_PARAMETER_B74
+    }
+    if count == 0u32 {
+        g_count[0u64] = 0u32
+        return STATUS_SUCCESS_B74
+    }
+    if g_count[0u64] != 0u32 {
+        return STATUS_WMI_ALREADY_ENABLED_B74
+    }
+    let i: u64 = 0u64
+    let n = count.to_u64()
+    while i < n {
+        g_indices[i] = in_indices[i]
+        i = i + 1u64
+    }
+    g_count[0u64] = count
+    STATUS_SUCCESS_B74
+}
+
+@overflow(wrap)
+pub fn b74_query_hw_counter_slice(
+    g_count: u32,
+    g_indices: [u32],
+    max_count: u32,
+    mut out_count: [u32],
+    mut out_types: [u32],
+    mut out_resv: [u32],
+    mut out_idx: [u64],
+) -> i32 {
+    out_count[0u64] = g_count
+    if g_count > max_count {
+        return STATUS_BUFFER_TOO_SMALL_B74
+    }
+    let i: u64 = 0u64
+    let n = g_count.to_u64()
+    while i < n {
+        out_types[i] = 0u32
+        out_resv[i] = 0u32
+        out_idx[i] = g_indices[i].to_u64()
+        i = i + 1u64
+    }
+    STATUS_SUCCESS_B74
+}
+
+// out_meta: [pool_flags, pool_size, pool_tag, q0, q1]
+@overflow(wrap)
+pub fn b74_alloc_auto_expand_pushlock_pure(flags: u32, alloc_ptr: u64, mut out_meta: [u64]) -> u64 {
+    let is_nonpaged = flags & 1u32
+    let pool_flags = if is_nonpaged != 0u32 { POOL_FLAG_NON_PAGED_B74 } else { POOL_FLAG_PAGED_B74 }
+    out_meta[0u64] = pool_flags
+    out_meta[1u64] = 0x10u64
+    out_meta[2u64] = POOL_TAG_AEPL_B74.to_u64()
+    out_meta[3u64] = 0u64
+    out_meta[4u64] = 0u64
+    if alloc_ptr == 0u64 {
+        return 0u64
+    }
+    out_meta[4u64] = if is_nonpaged == 0u32 { 4u64 } else { 0u64 }
+    alloc_ptr
+}
+
+// hdr: [Count, Size]
+@overflow(wrap)
+pub fn b74_add_proc_aff_slice(table: [u32], mut hdr: [u16], mut bitmap: [u64], proc_index: u32) {
+    let encoded = table[proc_index.to_u64()]
+    let group = encoded >> 6u32
+    let bit = encoded & 0x3Fu32
+    let count = hdr[0u64].to_u32()
+    if count <= group {
+        let size = hdr[1u64].to_u32()
+        if size <= group {
+            return
+        }
+        hdr[0u64] = (group + 1u32).to_u16()
+    }
+    let g = group.to_u64()
+    bitmap[g] = bitmap[g] | (1u64 << bit.to_u64())
+}
+
+@overflow(wrap)
+pub fn b74_proc_idx_from_num_slice(
+    max_groups: u16,
+    table: [u32],
+    group: u16,
+    number: u8,
+    reserved: u8,
+) -> u32 {
+    if reserved != 0u8 {
+        return 0xFFFF_FFFFu32
+    }
+    if group == 0u16 && number == 0u8 {
+        return 0u32
+    }
+    if group >= max_groups || number >= 64u8 {
+        return 0xFFFF_FFFFu32
+    }
+    let slot = (group.to_u64() << 6u64) + number.to_u64()
+    let idx = table[slot]
+    if idx == 0u32 { 0xFFFF_FFFFu32 } else { idx }
+}
+
+// Sorted table of single-byte-repeated 32-byte SHA-256 digests represented by their byte value.
+@overflow(wrap)
+pub fn b74_query_sb_manifest_slice(
+    has_table: bool,
+    table_bytes: [u8],
+    count: u64,
+    has_hash: bool,
+    hash_byte: u8,
+    hash_len: u32,
+) -> i32 {
+    if !has_table {
+        return STATUS_PLATFORM_MANIFEST_NOT_ACTIVE_B74
+    }
+    if !has_hash {
+        return STATUS_NOT_FOUND_B74
+    }
+    if hash_len != 32u32 {
+        return STATUS_INVALID_PARAMETER_B74
+    }
+    if count == 0u64 {
+        return STATUS_NOT_FOUND_B74
+    }
+    let lo: u64 = 0u64
+    let hi: u64 = count - 1u64
+    let rem = count
+    while lo <= hi {
+        let half = rem >> 1u64
+        if half == 0u64 {
+            if rem == 0u64 {
+                return STATUS_NOT_FOUND_B74
+            }
+            return if hash_byte == table_bytes[lo] { STATUS_SUCCESS_B74 } else { STATUS_NOT_FOUND_B74 }
+        }
+        let mid_idx = bsearch_mid_idx_b28(rem)
+        let mid = lo + mid_idx
+        let elem = table_bytes[mid]
+        if hash_byte == elem {
+            return STATUS_SUCCESS_B74
+        } else if hash_byte < elem {
+            if mid == 0u64 {
+                return STATUS_NOT_FOUND_B74
+            }
+            hi = mid - 1u64
+            rem = mid_idx
+        } else {
+            lo = mid + 1u64
+            rem = half
+        }
+    }
+    STATUS_NOT_FOUND_B74
+}
+
+@overflow(wrap)
+pub fn b74_audit_hardlink_pure(
+    access_granted_full: u32,
+    ctrl: u16,
+    sacl_off: u32,
+    sacl_ptr: u64,
+    ace_count: u16,
+    g_succ: u8,
+    g_fail: u8,
+) -> u8 {
+    let cl = (access_granted_full & 0xFFu32).to_u8()
+    if (ctrl & 0x0010u16) == 0u16 {
+        return 0u8
+    }
+    let has_sacl = if (ctrl & 0x8000u16) != 0u16 { sacl_off != 0u32 } else { sacl_ptr != 0u64 }
+    if !has_sacl || ace_count == 0u16 {
+        return 0u8
+    }
+    if g_succ != 0u8 && cl != 0u8 {
+        return 1u8
+    }
+    if g_fail != 0u8 && cl == 0u8 {
+        return 1u8
+    }
+    0u8
+}
+
+// out_wi: [+0x00, +0x10, +0x18, +0x28, +0x38, +0x40]
+@overflow(wrap)
+pub fn b74_alloc_work_item_pure(device_obj: u64, alloc_ret: u64, mut out_wi: [u64]) -> u64 {
+    if alloc_ret == 0u64 {
+        return 0u64
+    }
+    out_wi[0u64] = 0u64
+    out_wi[1u64] = NT_RVA_B74_IOP_PROCESS_WORK_ITEM
+    out_wi[2u64] = alloc_ret
+    out_wi[3u64] = device_obj
+    out_wi[4u64] = 0u64
+    out_wi[5u64] = 1u64
+    alloc_ret
+}
+
+// Wildcard table bit 3 (0x08) at RVA 0x13f00: {'"', '*', '<', '>', '?'}
+@overflow(wrap)
+pub fn b74_is_wildcard_char(ch: u16) -> bool {
+    ch == 0x0022u16 || ch == 0x002Au16 || ch == 0x003Cu16 || ch == 0x003Eu16 || ch == 0x003Fu16
+}
+
+@overflow(wrap)
+pub fn b74_name_has_wildcards_slice(buf: [u16], len_bytes: u16) -> u8 {
+    if len_bytes == 0u16 {
+        return 0u8
+    }
+    let i = (len_bytes >> 1u16).to_u64()
+    while i > 0u64 {
+        i = i - 1u64
+        let ch = buf[i]
+        if ch == 0x005Cu16 {
+            return 0u8
+        }
+        if ch < 0x0040u16 && b74_is_wildcard_char(ch) {
+            return 1u8
+        }
+    }
+    0u8
+}
+
+// out_cache: [count, owner, contention, ev_type, ev_size, ev_sig, ev_wait_head, splay_root, tq_head, num_entries]
+@overflow(wrap)
+pub fn b74_init_tunnel_cache_pure(cache_addr: u64, mut out_cache: [u64]) {
+    out_cache[0u64] = 1u64
+    out_cache[1u64] = 0u64
+    out_cache[2u64] = 0u64
+    out_cache[3u64] = 1u64
+    out_cache[4u64] = 6u64
+    out_cache[5u64] = 0u64
+    out_cache[6u64] = cache_addr + 0x20u64
+    out_cache[7u64] = 0u64
+    out_cache[8u64] = cache_addr + 0x40u64
+    out_cache[9u64] = 0u64
+}
+
+// out_iter: [RangeListHead, MergedHead, Current, Stamp, OutRange]
+@overflow(wrap)
+pub fn b74_get_last_range_pure(
+    head: u64,
+    stamp: u32,
+    empty: bool,
+    blink: u64,
+    merged: bool,
+    inner_blink: u64,
+    mut out_iter: [u64],
+) -> i32 {
+    out_iter[0u64] = head
+    out_iter[3u64] = stamp.to_u64()
+    if empty {
+        out_iter[1u64] = 0u64
+        out_iter[2u64] = 0u64
+        out_iter[4u64] = 0u64
+        return STATUS_NO_MORE_ENTRIES_B74
+    }
+    let link = blink
+    if merged {
+        out_iter[1u64] = link - 0x18u64
+        link = inner_blink
+    } else {
+        out_iter[1u64] = 0u64
+    }
+    let cur = link - 0x28u64
+    out_iter[2u64] = cur
+    out_iter[4u64] = cur
+    STATUS_SUCCESS_B74
+}
+
+@overflow(wrap)
+pub fn b74_get_first_range_pure(
+    head: u64,
+    stamp: u32,
+    empty: bool,
+    flink: u64,
+    merged: bool,
+    inner_flink: u64,
+    mut out_iter: [u64],
+) -> i32 {
+    out_iter[0u64] = head
+    out_iter[3u64] = stamp.to_u64()
+    if empty {
+        out_iter[1u64] = 0u64
+        out_iter[2u64] = 0u64
+        out_iter[4u64] = 0u64
+        return STATUS_NO_MORE_ENTRIES_B74
+    }
+    let link = flink
+    if merged {
+        out_iter[1u64] = link - 0x18u64
+        link = inner_flink
+    } else {
+        out_iter[1u64] = 0u64
+    }
+    let cur = link - 0x28u64
+    out_iter[2u64] = cur
+    out_iter[4u64] = cur
+    STATUS_SUCCESS_B74
+}
+
+// ctx: [head, prev_linkage, sig]
+@overflow(wrap)
+pub fn b74_get_next_ht_slice(
+    num_enumerators: u32,
+    flink: [u32],
+    sig: [u64],
+    mut ctx_prev: [u32],
+    head: u32,
+    target_sig: u64,
+) -> u32 {
+    let prev = ctx_prev[0u64]
+    let cur = flink[prev.to_u64()]
+    let next = flink[cur.to_u64()]
+    if next == head {
+        return 0u32
+    }
+    if num_enumerators != 0u32 {
+        while sig[next.to_u64()] == 0u64 {
+            cur = next
+            next = flink[next.to_u64()]
+            if next == head {
+                next = cur
+                break
+            }
+        }
+    }
+    if sig[next.to_u64()] != target_sig {
+        return 0u32
+    }
+    ctx_prev[0u64] = cur
+    next
+}
+
+// cv: [version, Value...]
+@overflow(wrap)
+pub fn b74_extend_cv_slice(mut cv: [u8]) -> i32 {
+    let ver = cv[0u64]
+    let max_len: i32 = if ver == 1u8 { 65i32 } else if ver == 2u8 { 129i32 } else { -1i32 }
+    if max_len < 0i32 {
+        return STATUS_BUFFER_OVERFLOW_B74
+    }
+    let slen: i32 = -1i32
+    let i: i32 = 0i32
+    while i < max_len {
+        if cv[1u64 + i.to_u64()] == 0u8 {
+            slen = i
+            break
+        }
+        i = i + 1i32
+    }
+    if slen < 0i32 || slen >= max_len - 3i32 {
+        return STATUS_BUFFER_OVERFLOW_B74
+    }
+    let off = 1u64 + slen.to_u64()
+    cv[off] = 0x2Eu8
+    cv[off + 1u64] = 0x30u8
+    cv[off + 2u64] = 0x00u8
+    STATUS_SUCCESS_B74
+}

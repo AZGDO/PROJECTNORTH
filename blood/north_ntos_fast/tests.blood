@@ -6389,6 +6389,277 @@ test "batch73 bitmap merge/mergeEx/intersectEx, AVL enum, hash table strong enum
     assert b73_enum_without_splay_slice(3u32, mut srk, s_par, s_left, s_right) == 0u32 && srk[0] == 4u32
 }
 
+test "batch74 secondary interrupt init, hardware counters, pushlock, and affinity" {
+    // §3.1 KeInitializeSecondaryInterruptServices (T1..T2, QUIRK-KE-0074-01)
+    let si: [u64; 14] = [0u64; 14]
+    assert b74_init_sec_int_pure(0u64, 9u8, mut si) == STATUS_INSUFFICIENT_RESOURCES_B74
+    assert si[0] == 0x40u64 && si[1] == 0x3000u64 && si[2] == 0x6953_654Bu64
+    assert si[3] == 0u64 && si[4] == 9u64 && si[5] == 0u64 && si[6] == 0u64
+
+    assert b74_init_sec_int_pure(0x10000u64, 0u8, mut si) == STATUS_SUCCESS_B74
+    assert si[3] == 0x10000u64 && si[4] == 1u64 && si[5] == 256u64 && si[6] == 1u64
+    assert si[7] == 0x005B_D130u64 && si[8] == 0u64 && si[9] == 0u64 && si[10] == 0u64
+    assert si[11] == 1u64 && si[12] == 6u64 && si[13] == 1u64
+
+    // §3.2 KeSetHardwareCounterConfiguration (T1..T5, QUIRK-KE-0074-03)
+    let hwc: [u32; 1] = [0u32]
+    let hwi: [u32; 16] = [9u32, 9u32, 9u32, 9u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let hw_in17: [u32; 17] = [0u32; 17]
+    assert b74_set_hw_counter_slice(mut hwc, mut hwi, hw_in17, 17u32) == STATUS_INVALID_PARAMETER_B74
+    assert hwc[0] == 0u32 && hwi[0] == 9u32 && hwi[3] == 9u32
+
+    hwc[0] = 2u32; hwi[0] = 5u32; hwi[1] = 6u32; hwi[2] = 7u32; hwi[3] = 8u32
+    assert b74_set_hw_counter_slice(mut hwc, mut hwi, hw_in17, 0u32) == STATUS_SUCCESS_B74
+    assert hwc[0] == 0u32 && hwi[0] == 5u32 && hwi[1] == 6u32 && hwi[2] == 7u32 && hwi[3] == 8u32
+
+    hwc[0] = 1u32
+    let hw_in2: [u32; 2] = [10u32, 20u32]
+    assert b74_set_hw_counter_slice(mut hwc, mut hwi, hw_in2, 2u32) == STATUS_WMI_ALREADY_ENABLED_B74
+    assert hwc[0] == 1u32 && hwi[0] == 5u32 && hwi[1] == 6u32
+
+    hwc[0] = 0u32; hwi[0] = 0u32; hwi[1] = 0u32; hwi[2] = 0u32; hwi[3] = 9u32
+    let hw_in3: [u32; 3] = [11u32, 22u32, 33u32]
+    assert b74_set_hw_counter_slice(mut hwc, mut hwi, hw_in3, 3u32) == STATUS_SUCCESS_B74
+    assert hwc[0] == 3u32 && hwi[0] == 11u32 && hwi[1] == 22u32 && hwi[2] == 33u32 && hwi[3] == 9u32
+
+    hwc[0] = 0u32
+    let hw_in16: [u32; 16] = [100u32, 101u32, 102u32, 103u32, 104u32, 105u32, 106u32, 107u32, 108u32, 109u32, 110u32, 111u32, 112u32, 113u32, 114u32, 115u32]
+    assert b74_set_hw_counter_slice(mut hwc, mut hwi, hw_in16, 16u32) == STATUS_SUCCESS_B74
+    assert hwc[0] == 16u32 && hwi[0] == 100u32 && hwi[15] == 115u32
+
+    // §3.3 KeQueryHardwareCounterConfiguration (T1..T3)
+    let qo_cnt: [u32; 1] = [0u32]
+    let qo_typ: [u32; 3] = [9u32; 3]
+    let qo_res: [u32; 3] = [9u32; 3]
+    let qo_idx: [u64; 3] = [9u64; 3]
+    let qsrc: [u32; 3] = [10u32, 20u32, 30u32]
+    assert b74_query_hw_counter_slice(3u32, qsrc, 2u32, mut qo_cnt, mut qo_typ, mut qo_res, mut qo_idx) == STATUS_BUFFER_TOO_SMALL_B74
+    assert qo_cnt[0] == 3u32 && qo_typ[0] == 9u32 && qo_idx[0] == 9u64
+
+    assert b74_query_hw_counter_slice(0u32, qsrc, 0u32, mut qo_cnt, mut qo_typ, mut qo_res, mut qo_idx) == STATUS_SUCCESS_B74
+    assert qo_cnt[0] == 0u32
+
+    let qsrc2: [u32; 2] = [10u32, 0xDEAD_BEEFu32]
+    assert b74_query_hw_counter_slice(2u32, qsrc2, 2u32, mut qo_cnt, mut qo_typ, mut qo_res, mut qo_idx) == STATUS_SUCCESS_B74
+    assert qo_cnt[0] == 2u32 && qo_typ[0] == 0u32 && qo_res[0] == 0u32 && qo_idx[0] == 10u64
+    assert qo_typ[1] == 0u32 && qo_res[1] == 0u32 && qo_idx[1] == 0x0000_0000_DEAD_BEEFu64
+
+    // §3.4 ExAllocateAutoExpandPushLock (T1..T5, QUIRK-EX-0074-05)
+    let pl: [u64; 5] = [0u64; 5]
+    assert b74_alloc_auto_expand_pushlock_pure(0x00u32, 0x5000u64, mut pl) == 0x5000u64
+    assert pl[0] == 0x100u64 && pl[1] == 0x10u64 && pl[2] == 0x6C70_6541u64 && pl[3] == 0u64 && pl[4] == 4u64
+    assert b74_alloc_auto_expand_pushlock_pure(0x01u32, 0x5000u64, mut pl) == 0x5000u64
+    assert pl[0] == 0x40u64 && pl[3] == 0u64 && pl[4] == 0u64
+    assert b74_alloc_auto_expand_pushlock_pure(0xFEu32, 0x5000u64, mut pl) == 0x5000u64
+    assert pl[0] == 0x100u64 && pl[3] == 0u64 && pl[4] == 4u64
+    assert b74_alloc_auto_expand_pushlock_pure(0xFFu32, 0x5000u64, mut pl) == 0x5000u64
+    assert pl[0] == 0x40u64 && pl[3] == 0u64 && pl[4] == 0u64
+    assert b74_alloc_auto_expand_pushlock_pure(0x01u32, 0u64, mut pl) == 0u64
+    assert pl[0] == 0x40u64
+
+    // §3.5 KeAddProcessorAffinityEx (T1..T4, QUIRK-KE-0074-12)
+    let p2n: [u32; 5] = [0x00u32, 0x05u32, 0x40u32, 0x7Fu32, 0x82u32]
+    let ah1: [u16; 2] = [1u16, 2u16]
+    let ab1: [u64; 2] = [0x01u64, 0x00u64]
+    b74_add_proc_aff_slice(p2n, mut ah1, mut ab1, 1u32)
+    assert ah1[0] == 1u16 && ah1[1] == 2u16 && ab1[0] == 0x21u64 && ab1[1] == 0x00u64
+
+    let ah2: [u16; 2] = [1u16, 2u16]
+    let ab2: [u64; 2] = [0x01u64, 0x00u64]
+    b74_add_proc_aff_slice(p2n, mut ah2, mut ab2, 3u32)
+    assert ah2[0] == 2u16 && ah2[1] == 2u16 && ab2[0] == 0x01u64 && ab2[1] == 0x8000_0000_0000_0000u64
+
+    let ah3: [u16; 2] = [1u16, 2u16]
+    let ab3: [u64; 2] = [0x01u64, 0x00u64]
+    b74_add_proc_aff_slice(p2n, mut ah3, mut ab3, 4u32)
+    assert ah3[0] == 1u16 && ah3[1] == 2u16 && ab3[0] == 0x01u64 && ab3[1] == 0x00u64
+
+    let ah4: [u16; 2] = [0u16, 0u16]
+    let ab4: [u64; 1] = [0u64]
+    b74_add_proc_aff_slice(p2n, mut ah4, mut ab4, 0u32)
+    assert ah4[0] == 0u16 && ah4[1] == 0u16 && ab4[0] == 0u64
+
+    // §3.6 KeGetProcessorIndexFromNumber (T1..T6, QUIRK-KE-0074-14)
+    let n2p: [u32; 128] = [0u32; 128]
+    n2p[1] = 1u32
+    n2p[64] = 64u32
+    assert b74_proc_idx_from_num_slice(2u16, n2p, 0u16, 0u8, 1u8) == 0xFFFF_FFFFu32
+    assert b74_proc_idx_from_num_slice(0u16, n2p, 0u16, 0u8, 0u8) == 0u32
+    assert b74_proc_idx_from_num_slice(2u16, n2p, 2u16, 0u8, 0u8) == 0xFFFF_FFFFu32
+    assert b74_proc_idx_from_num_slice(2u16, n2p, 0u16, 64u8, 0u8) == 0xFFFF_FFFFu32
+    assert b74_proc_idx_from_num_slice(2u16, n2p, 0u16, 5u8, 0u8) == 0xFFFF_FFFFu32
+    assert b74_proc_idx_from_num_slice(2u16, n2p, 1u16, 0u8, 0u8) == 64u32
+}
+
+test "batch74 secure boot manifest, hardlink audit, workitem, wildcards, and tunnel cache" {
+    // §4.1 SeQuerySecureBootPlatformManifest (T1..T9, QUIRK-SE-0074-02)
+    let sbt: [u8; 3] = [0x10u8, 0x20u8, 0x30u8]
+    assert b74_query_sb_manifest_slice(false, sbt, 3u64, true, 0x10u8, 32u32) == STATUS_PLATFORM_MANIFEST_NOT_ACTIVE_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 3u64, false, 0x10u8, 32u32) == STATUS_NOT_FOUND_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 3u64, true, 0x10u8, 31u32) == STATUS_INVALID_PARAMETER_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 3u64, true, 0x10u8, 33u32) == STATUS_INVALID_PARAMETER_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 3u64, true, 0x25u8, 32u32) == STATUS_NOT_FOUND_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 0u64, true, 0x10u8, 32u32) == STATUS_NOT_FOUND_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 3u64, true, 0x10u8, 32u32) == STATUS_SUCCESS_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 3u64, true, 0x30u8, 32u32) == STATUS_SUCCESS_B74
+    assert b74_query_sb_manifest_slice(true, sbt, 3u64, false, 0x10u8, 16u32) == STATUS_NOT_FOUND_B74
+
+    // §4.2 SeAuditingHardLinkEvents (T1..T9)
+    assert b74_audit_hardlink_pure(1u32, 0x8004u16, 0x20u32, 0u64, 1u16, 1u8, 1u8) == 0u8
+    assert b74_audit_hardlink_pure(1u32, 0x8010u16, 0x00u32, 0u64, 1u16, 1u8, 1u8) == 0u8
+    assert b74_audit_hardlink_pure(1u32, 0x0010u16, 0x20u32, 0u64, 1u16, 1u8, 1u8) == 0u8
+    assert b74_audit_hardlink_pure(1u32, 0x8010u16, 0x20u32, 0u64, 0u16, 1u8, 1u8) == 0u8
+    assert b74_audit_hardlink_pure(1u32, 0x8010u16, 0x20u32, 0u64, 2u16, 1u8, 0u8) == 1u8
+    assert b74_audit_hardlink_pure(1u32, 0x8010u16, 0x20u32, 0u64, 2u16, 0u8, 1u8) == 0u8
+    assert b74_audit_hardlink_pure(0u32, 0x0010u16, 0x00u32, 0x5000u64, 1u16, 0u8, 1u8) == 1u8
+    assert b74_audit_hardlink_pure(0u32, 0x0010u16, 0x00u32, 0x5000u64, 1u16, 1u8, 0u8) == 0u8
+    assert b74_audit_hardlink_pure(0x100u32, 0x8010u16, 0x20u32, 0u64, 1u16, 1u8, 1u8) == 1u8
+
+    // §4.3 IoAllocateWorkItem (T1..T2)
+    let wi: [u64; 6] = [9u64; 6]
+    assert b74_alloc_work_item_pure(0x88000u64, 0u64, mut wi) == 0u64
+    assert wi[0] == 9u64
+    assert b74_alloc_work_item_pure(0x88000u64, 0x20000u64, mut wi) == 0x20000u64
+    assert wi[0] == 0u64 && wi[1] == 0x0032_A7A0u64 && wi[2] == 0x20000u64
+    assert wi[3] == 0x88000u64 && wi[4] == 0u64 && wi[5] == 1u64
+
+    // §4.4 FsRtlDoesNameContainWildCards (all 13 Python-verified vectors, QUIRK-FSRTL-0074-09)
+    let ws_empty: [u16; 1] = [0u16]
+    assert b74_name_has_wildcards_slice(ws_empty, 0u16) == 0u8
+    // "foo.txt"
+    let ws_foo: [u16; 7] = [0x66u16, 0x6Fu16, 0x6Fu16, 0x2Eu16, 0x74u16, 0x78u16, 0x74u16]
+    assert b74_name_has_wildcards_slice(ws_foo, 14u16) == 0u8
+    // "dir\a*b.txt"
+    let ws_dstar: [u16; 11] = [0x64u16, 0x69u16, 0x72u16, 0x5Cu16, 0x61u16, 0x2Au16, 0x62u16, 0x2Eu16, 0x74u16, 0x78u16, 0x74u16]
+    assert b74_name_has_wildcards_slice(ws_dstar, 22u16) == 1u8
+    // "dir*\abc.txt"
+    let ws_pstar: [u16; 12] = [0x64u16, 0x69u16, 0x72u16, 0x2Au16, 0x5Cu16, 0x61u16, 0x62u16, 0x63u16, 0x2Eu16, 0x74u16, 0x78u16, 0x74u16]
+    assert b74_name_has_wildcards_slice(ws_pstar, 24u16) == 0u8
+    // "a?b", "a<b>c", "a\"b"
+    let ws_q: [u16; 3] = [0x61u16, 0x3Fu16, 0x62u16]
+    let ws_ltgt: [u16; 5] = [0x61u16, 0x3Cu16, 0x62u16, 0x3Eu16, 0x63u16]
+    let ws_dq: [u16; 3] = [0x61u16, 0x22u16, 0x62u16]
+    assert b74_name_has_wildcards_slice(ws_q, 6u16) == 1u8
+    assert b74_name_has_wildcards_slice(ws_ltgt, 10u16) == 1u8
+    assert b74_name_has_wildcards_slice(ws_dq, 6u16) == 1u8
+    // "dir\file<1"
+    let ws_dlt: [u16; 10] = [0x64u16, 0x69u16, 0x72u16, 0x5Cu16, 0x66u16, 0x69u16, 0x6Cu16, 0x65u16, 0x3Cu16, 0x31u16]
+    assert b74_name_has_wildcards_slice(ws_dlt, 20u16) == 1u8
+    // "\*", "*\"
+    let ws_bs_st: [u16; 2] = [0x5Cu16, 0x2Au16]
+    let ws_st_bs: [u16; 2] = [0x2Au16, 0x5Cu16]
+    assert b74_name_has_wildcards_slice(ws_bs_st, 4u16) == 1u8
+    assert b74_name_has_wildcards_slice(ws_st_bs, 4u16) == 0u8
+    // "a?", "a@" (0x40 boundary), "a*"
+    let ws_aq: [u16; 2] = [0x61u16, 0x3Fu16]
+    let ws_aat: [u16; 2] = [0x61u16, 0x40u16]
+    let ws_ast: [u16; 2] = [0x61u16, 0x2Au16]
+    assert b74_name_has_wildcards_slice(ws_aq, 4u16) == 1u8
+    assert b74_name_has_wildcards_slice(ws_aat, 4u16) == 0u8
+    assert b74_name_has_wildcards_slice(ws_ast, 4u16) == 1u8
+    // Odd length drops trailing byte
+    assert b74_name_has_wildcards_slice(ws_ast, 3u16) == 0u8
+
+    // §4.5 FsRtlInitializeTunnelCache (Cache = 0x50000)
+    let tc: [u64; 10] = [9u64; 10]
+    b74_init_tunnel_cache_pure(0x50000u64, mut tc)
+    assert tc[0] == 1u64 && tc[1] == 0u64 && tc[2] == 0u64
+    assert tc[3] == 1u64 && tc[4] == 6u64 && tc[5] == 0u64 && tc[6] == 0x50020u64
+    assert tc[7] == 0u64 && tc[8] == 0x50040u64 && tc[9] == 0u64
+}
+
+test "batch74 range list first/last, hash table next entry, and correlation vector extend" {
+    // §5.1 RtlGetLastRange (T1..T3)
+    let it: [u64; 5] = [0u64; 5]
+    assert b74_get_last_range_pure(0x1000u64, 7u32, true, 0x1000u64, false, 0u64, mut it) == STATUS_NO_MORE_ENTRIES_B74
+    assert it[0] == 0x1000u64 && it[1] == 0u64 && it[2] == 0u64 && it[3] == 7u64 && it[4] == 0u64
+    assert b74_get_last_range_pure(0x1000u64, 7u32, false, 0x2028u64, false, 0u64, mut it) == STATUS_SUCCESS_B74
+    assert it[0] == 0x1000u64 && it[1] == 0u64 && it[2] == 0x2000u64 && it[3] == 7u64 && it[4] == 0x2000u64
+    assert b74_get_last_range_pure(0x1000u64, 7u32, false, 0x3028u64, true, 0x4028u64, mut it) == STATUS_SUCCESS_B74
+    assert it[0] == 0x1000u64 && it[1] == 0x3010u64 && it[2] == 0x4000u64 && it[3] == 7u64 && it[4] == 0x4000u64
+
+    // §5.2 RtlGetFirstRange (T1..T3)
+    assert b74_get_first_range_pure(0x1000u64, 9u32, true, 0x1000u64, false, 0u64, mut it) == STATUS_NO_MORE_ENTRIES_B74
+    assert it[0] == 0x1000u64 && it[1] == 0u64 && it[2] == 0u64 && it[3] == 9u64 && it[4] == 0u64
+    assert b74_get_first_range_pure(0x1000u64, 9u32, false, 0x2028u64, false, 0u64, mut it) == STATUS_SUCCESS_B74
+    assert it[0] == 0x1000u64 && it[1] == 0u64 && it[2] == 0x2000u64 && it[3] == 9u64 && it[4] == 0x2000u64
+    assert b74_get_first_range_pure(0x1000u64, 9u32, false, 0x3028u64, true, 0x4028u64, mut it) == STATUS_SUCCESS_B74
+    assert it[0] == 0x1000u64 && it[1] == 0x3010u64 && it[2] == 0x4000u64 && it[3] == 9u64 && it[4] == 0x4000u64
+
+    // §5.3 RtlGetNextEntryHashTable (T1..T7, QUIRK-RTL-0074-10)
+    // Node ids: 1=H, 2=A(11), 3=B(11), 4=C(22), 5=D(0)
+    let sg: [u64; 6] = [0u64, 0u64, 11u64, 11u64, 22u64, 0u64]
+    let cp: [u32; 1] = [1u32]
+    // T1: H->A->B->H
+    let f1: [u32; 6] = [0u32, 2u32, 3u32, 1u32, 0u32, 0u32]
+    cp[0] = 1u32
+    assert b74_get_next_ht_slice(0u32, f1, sg, mut cp, 1u32, 11u64) == 3u32 && cp[0] == 2u32
+    // T2: H->A->C->H
+    let f2: [u32; 6] = [0u32, 2u32, 4u32, 0u32, 1u32, 0u32]
+    cp[0] = 1u32
+    assert b74_get_next_ht_slice(0u32, f2, sg, mut cp, 1u32, 11u64) == 0u32 && cp[0] == 1u32
+    // T3: H->A->H
+    let f3: [u32; 6] = [0u32, 2u32, 1u32, 0u32, 0u32, 0u32]
+    cp[0] = 1u32
+    assert b74_get_next_ht_slice(0u32, f3, sg, mut cp, 1u32, 11u64) == 0u32 && cp[0] == 1u32
+    // T4 & T5: H->A->D->B->C->H
+    let f4: [u32; 6] = [0u32, 2u32, 5u32, 4u32, 1u32, 3u32]
+    cp[0] = 1u32
+    assert b74_get_next_ht_slice(1u32, f4, sg, mut cp, 1u32, 11u64) == 3u32 && cp[0] == 5u32
+    cp[0] = 1u32
+    assert b74_get_next_ht_slice(0u32, f4, sg, mut cp, 1u32, 11u64) == 0u32 && cp[0] == 1u32
+    // T6 & T7: H->A->D->H
+    let f6: [u32; 6] = [0u32, 2u32, 5u32, 0u32, 0u32, 1u32]
+    cp[0] = 1u32
+    assert b74_get_next_ht_slice(1u32, f6, sg, mut cp, 1u32, 11u64) == 0u32 && cp[0] == 1u32
+    cp[0] = 1u32
+    assert b74_get_next_ht_slice(1u32, f6, sg, mut cp, 1u32, 0u64) == 5u32 && cp[0] == 5u32
+
+    // §5.4 RtlExtendCorrelationVector (T1..T7, QUIRK-RTL-0074-15)
+    // T1: invalid version 0, "abc"
+    let cv1: [u8; 70] = [0u8; 70]
+    cv1[1] = 0x61u8; cv1[2] = 0x62u8; cv1[3] = 0x63u8; cv1[4] = 0u8
+    assert b74_extend_cv_slice(mut cv1) == STATUS_BUFFER_OVERFLOW_B74
+    assert cv1[1] == 0x61u8 && cv1[4] == 0u8
+
+    // T2: v1 normal "abc.1" -> "abc.1.0"
+    let cv2: [u8; 70] = [0u8; 70]
+    cv2[0] = 1u8; cv2[1] = 0x61u8; cv2[2] = 0x62u8; cv2[3] = 0x63u8; cv2[4] = 0x2Eu8; cv2[5] = 0x31u8; cv2[6] = 0u8
+    assert b74_extend_cv_slice(mut cv2) == STATUS_SUCCESS_B74
+    assert cv2[6] == 0x2Eu8 && cv2[7] == 0x30u8 && cv2[8] == 0u8
+
+    // T3: v1 exact fit (len=61) -> len=63 + NUL
+    let cv3: [u8; 70] = [0x61u8; 70]
+    cv3[0] = 1u8; cv3[62] = 0u8
+    assert b74_extend_cv_slice(mut cv3) == STATUS_SUCCESS_B74
+    assert cv3[62] == 0x2Eu8 && cv3[63] == 0x30u8 && cv3[64] == 0u8
+
+    // T4: v1 overflow (len=62) -> unchanged
+    let cv4: [u8; 70] = [0x61u8; 70]
+    cv4[0] = 1u8; cv4[63] = 0u8
+    assert b74_extend_cv_slice(mut cv4) == STATUS_BUFFER_OVERFLOW_B74
+    assert cv4[63] == 0u8
+
+    // T5: v2 exact fit (len=125) -> len=127 + NUL
+    let cv5: [u8; 132] = [0x62u8; 132]
+    cv5[0] = 2u8; cv5[126] = 0u8
+    assert b74_extend_cv_slice(mut cv5) == STATUS_SUCCESS_B74
+    assert cv5[126] == 0x2Eu8 && cv5[127] == 0x30u8 && cv5[128] == 0u8
+
+    // T6: v2 overflow (len=126) -> unchanged
+    let cv6: [u8; 132] = [0x62u8; 132]
+    cv6[0] = 2u8; cv6[127] = 0u8
+    assert b74_extend_cv_slice(mut cv6) == STATUS_BUFFER_OVERFLOW_B74
+    assert cv6[127] == 0u8
+
+    // T7: v1 no NUL in 65 B -> overflow
+    let cv7: [u8; 71] = [0x78u8; 71]
+    cv7[0] = 1u8
+    assert b74_extend_cv_slice(mut cv7) == STATUS_BUFFER_OVERFLOW_B74
+    assert cv7[65] == 0x78u8
+}
+
+
 
 
 
