@@ -1680,28 +1680,80 @@ flex_sp14m_rva_common:
     jmp     flex_sysv_call_x64_sp14_mem
 
 /* Caller-frame-bounded indirect dispatch via `mem.rax` (e.g. `_guard_dispatch_icall` `0x6b77f0`).
+ * Performs Win11 CFG bitmap validation (`GuardCfgBitmap` @ `nt_base + 0x12018b8`,
+ * including non-16B `r10|1` pair check and fail tail-call to `0x6b7740`), while also
+ * allowing targets in our appended `.btext` payload range `[nt_base + 0x1600000, nt_base + SizeOfImage)`.
  * Entry (x86_64_sysvcc): rdi=&mem, rsi=a0, rdx=a1, rcx=a2, r8=a3.
  */
+.macro flex_cfg_check_rax
+    movq    g_flex_image_base(%rip), %r10
+    movq    %rax, %r11
+    subq    %r10, %r11
+    cmpq    $0x1600000, %r11
+    jb      10f
+    pushq   %rdx
+    movslq  0x3c(%r10), %rdx
+    movl    0x50(%r10, %rdx), %edx
+    cmpq    %rdx, %r11
+    popq    %rdx
+    jb      30f
+10:
+    testq   %rax, %rax
+    jge     .Lflex_cfg_fail
+    movq    0x12018b8(%r10), %r11
+    testq   %r11, %r11
+    je      30f
+    movq    %rax, %r10
+    shrq    $9, %r10
+    movq    (%r11, %r10, 8), %r11
+    movq    %rax, %r10
+    shrq    $3, %r10
+    testb   $0x0f, %al
+    jne     20f
+    btq     %r10, %r11
+    jae     .Lflex_cfg_fail
+    jmp     30f
+20:
+    btrq    $0, %r10
+    btq     %r10, %r11
+    jae     .Lflex_cfg_fail
+    orq     $1, %r10
+    btq     %r10, %r11
+    jae     .Lflex_cfg_fail
+30:
+    lfence
+.endm
+
+.Lflex_cfg_fail:
+    movq    %rax, %rcx
+    movq    g_flex_image_base(%rip), %r10
+    addq    $0x6b7740, %r10
+    jmpq    *%r10
+
 .global flex_icall_rax_sp0
 .def flex_icall_rax_sp0; .scl 2; .type 32; .endef
 flex_icall_rax_sp0:
-    movq    0x10(%rdi), %rdi
+    movq    0x10(%rdi), %rax
+    flex_cfg_check_rax
+    movq    %rax, %rdi
     jmp     flex_sysv_call_x64_sp0
 
 .global flex_icall_rax_sp8
 .def flex_icall_rax_sp8; .scl 2; .type 32; .endef
 flex_icall_rax_sp8:
-    movq    0x10(%rdi), %r10
+    movq    0x10(%rdi), %rax
     movq    0x00(%rdi), %r9
-    movq    %r10, %rdi
+    flex_cfg_check_rax
+    movq    %rax, %rdi
     jmp     flex_sysv_call_x64_sp8
 
 .global flex_icall_rax_sp14
 .def flex_icall_rax_sp14; .scl 2; .type 32; .endef
 flex_icall_rax_sp14:
-    movq    0x10(%rdi), %r10
+    movq    0x10(%rdi), %rax
     movq    0x00(%rdi), %r9
-    movq    %r10, %rdi
+    flex_cfg_check_rax
+    movq    %rax, %rdi
     jmp     flex_sysv_call_x64_sp14
 
 /* Direct zero-hop indirect dispatch via `mem.rax` for `s2`/`s16`/`s24`/`lkf_big` callers
@@ -1710,9 +1762,10 @@ flex_icall_rax_sp14:
 .global flex_icall_rax_sp
 .def flex_icall_rax_sp; .scl 2; .type 32; .endef
 flex_icall_rax_sp:
-    movq    0x10(%rdi), %r10
+    movq    0x10(%rdi), %rax
     movq    0x00(%rdi), %r9
-    movq    %r10, %rdi
+    flex_cfg_check_rax
+    movq    %rax, %rdi
     jmp     flex_sysv_call_x64_sp
 
 /* Zero-shadow-space x86_64_sysvcc shims for Blood trap/gs_base helpers so
