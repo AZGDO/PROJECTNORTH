@@ -679,5 +679,30 @@ pub fn main() {
     let _ = nb_fast_rtl_drain_non_volatile_flush(0u64)
     nb_fast_ke_copy_affinity_ex2(0u64, 0u64)
     }
+    if true {
+    let _ = nb_fast_sub_140402ca0(0u64, 0u32, 0u64)
+    let _ = nb_fast_sub_140391040(0u64, 0u32, 0u32)
+    let _ = nb_fast_fsrtl_split_base_mcb(0u64, 0i64, 0i64)
+    nb_fast_fsrtl_truncate_base_mcb(0u64, 0i64)
+    let _ = nb_fast_sub_1404253d0(0u64, 0u32)
+    let _ = nb_fast_rtl_lookup_entry_hash_table(0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_contract_hash_table(0u64)
+    nb_fast_sub_140a6e118(0u64)
+    let _ = nb_fast_sub_1407052e0(0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_add_range(0u64, 0u64, 0u64, 0u8, 0u32, 0u64, 0u64)
+    let _ = nb_fast_rtl_merge_range_lists(0u64, 0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_invert_range_list_ex(0u64, 0u64, 0u8, 0u64, 0u64)
+    let _ = nb_fast_rtl_delete_range(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_equal_unicode_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_map_security_error_to_nt_status(0i32)
+    let _ = nb_fast_sub_140abd8c8(0u64)
+    let _ = nb_fast_sub_14079076c(0u64)
+    let _ = nb_fast_sub_1405eaffc(0u64)
+    let _ = nb_fast_rtl_validate_correlation_vector(0u64)
+    nb_fast_rtl_init_code_page_table(0u64, 0u64)
+    nb_fast_sub_140396fa8(0u64, 0u64)
+    nb_fast_rtl_delete_no_splay(0u64, 0u64)
+    nb_fast_rtl_rb_replace_node(0u64, 0u64, 0u64)
+    }
     }
 }

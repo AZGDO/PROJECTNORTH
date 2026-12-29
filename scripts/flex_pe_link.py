@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v96_seh_try_ec_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v97_seh_try_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v42_seh_try_ec_noblame"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -162,6 +162,12 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_RtlIoEncodeMemIoResource",
     "nb_fast_RtlCompareUnicodeStrings",
     "nb_fast_RtlInsertElementGenericTableFull",
+    "nb_fast_RtlInsertElementGenericTableFullAvl",
+    "nb_fast_RtlFindRange",
+    "nb_fast_RtlUpcaseUnicodeToCustomCPN",
+    "nb_fast_sub_140a3d2c0",
+    "nb_fast_RtlInvertRangeListEx",
+    "nb_fast_RtlAddRange",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -10258,6 +10264,12 @@ def _lower_seh_except1_ir(
     _se_st_re = re.compile(
         r"^(\s*)store volatile\s+i(8|16|32|64)\s+(%[\w.$-]+|-?\d+),\s*ptr\s+(%[\w.$-]+)(?:,\s*align\s+\d+)?(?:\s*,[^\n]*)?$"
     )
+    _se_fld_re = re.compile(
+        r'^(\s*)(%[\w.$-]+)\s*=\s*call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*fear_load_u(8|16|32|64)\$[^\s("]*"?\(\s*ptr\s+[^,]+,\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+)\s*\)'
+    )
+    _se_fst_re = re.compile(
+        r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i8\s+@"?[^\s("]*fear_store_u(8|16|32|64)\$[^\s("]*"?\(\s*ptr\s+[^,]+,\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+),\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+)\s*\)'
+    )
     _se_sc_enter_re = re.compile(r'fear_seh_enter\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)')
     _se_sc_hit_re = re.compile(
         r'^(\s*)(%[\w.$-]+)\s*=\s*call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*fear_seh_hit\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)'
@@ -10303,11 +10315,6 @@ def _lower_seh_except1_ir(
                         if _has_seh_enter(sl) or "atomicrmw " in sl or "cmpxchg " in sl:
                             ok = False
                             break
-                        if "call " in sl:
-                            cm = _SEH_ANY_CALL_RE.match(sl)
-                            if cm is not None and _is_faulting_call(cm.group(6)):
-                                ok = False
-                                break
                         if "load volatile " in sl:
                             ml = _se_ld_re.match(sl)
                             if ml is None:
@@ -10320,6 +10327,15 @@ def _lower_seh_except1_ir(
                                 ok = False
                                 break
                             mem_idxs.append((j, "st", ms))
+                        elif "fear_load_u" in sl and (mfl := _se_fld_re.match(sl)) is not None:
+                            mem_idxs.append((j, "fld", mfl))
+                        elif "fear_store_u" in sl and (mfs := _se_fst_re.match(sl)) is not None:
+                            mem_idxs.append((j, "fst", mfs))
+                        elif "call " in sl:
+                            cm = _SEH_ANY_CALL_RE.match(sl)
+                            if cm is not None and _is_faulting_call(cm.group(6)):
+                                ok = False
+                                break
                         j += 1
                     if ok and j < nb and "fear_seh_leave$" in blines[j] and len(mem_idxs) in (1, 2):
                         ind = ln[: len(ln) - len(ln.lstrip())]
@@ -10345,6 +10361,31 @@ def _lower_seh_except1_ir(
                                     rep_lines.append(f"{_ind_m}{vv} = extractvalue {{ i64, i64 }} {rv}, 0")
                                     rep_lines.append(f"{_ind_m}{lhs} = trunc i64 {vv} to i{bits}")
                                 new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
+                            elif kind == "fld":
+                                _ind_m, lhs, bits, addr_v = mm.groups()
+                                sym = f"flex_seh_try_ld{bits}_ec"
+                                used_try_ec.add(sym)
+                                pv = f"%__st_p_{sc}"
+                                rv = f"%__st_r_{sc}"
+                                rep_lines = [
+                                    f"{_ind_m}{pv} = inttoptr i64 {addr_v} to ptr",
+                                    f"{_ind_m}{rv} = call x86_64_sysvcc {{ i64, i64 }} @{sym}(ptr {pv})",
+                                    f"{_ind_m}{lhs} = extractvalue {{ i64, i64 }} {rv}, 0",
+                                    f"{_ind_m}{fl_var} = extractvalue {{ i64, i64 }} {rv}, 1",
+                                ]
+                                new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
+                            elif kind == "fst":
+                                _ind_m, lhs_opt, bits, addr_v, val_v = mm.groups()
+                                sym = f"flex_seh_try_st{bits}_ec"
+                                used_try_ec.add(sym)
+                                pv = f"%__st_p_{sc}"
+                                rep_lines = [
+                                    f"{_ind_m}{pv} = inttoptr i64 {addr_v} to ptr",
+                                    f"{_ind_m}{fl_var} = call x86_64_sysvcc i64 @{sym}(ptr {pv}, i64 {val_v})",
+                                ]
+                                if lhs_opt:
+                                    rep_lines.append(f"{_ind_m}{lhs_opt} = add i8 0, 0")
+                                new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
                             else:
                                 _ind_m, bits, val_v, ptr_v = mm.groups()
                                 sym = f"flex_seh_try_st{bits}_ec"
@@ -10365,7 +10406,6 @@ def _lower_seh_except1_ir(
                                 _i0, l_lhs, l_bits, l_ptr = mm0.groups()
                                 _i1, s_bits, s_val, s_ptr = mm1.groups()
                                 if l_bits == s_bits and s_val == l_lhs:
-                                    # Ensure loaded tmp is unused anywhere outside the store line.
                                     tmp_re = re.compile(rf"{re.escape(l_lhs)}(?![\w.$-])")
                                     used_elsewhere = any(
                                         k != m1 and tmp_re.search(blines[k])
@@ -10378,6 +10418,33 @@ def _lower_seh_except1_ir(
                                             list(blines[i + 1 : m0])
                                             + list(blines[m0 + 1 : m1])
                                             + [f"{_i1}{fl_var} = call x86_64_sysvcc i64 @{sym}(ptr {s_ptr}, ptr {l_ptr})"]
+                                            + list(blines[m1 + 1 : j])
+                                        )
+                            elif k0 == "fld" and k1 == "fst":
+                                _i0, l_lhs, l_bits, l_addr = mm0.groups()
+                                _i1, s_lhs_opt, s_bits, s_addr, s_val = mm1.groups()
+                                if l_bits == s_bits and s_val == l_lhs:
+                                    tmp_re = re.compile(rf"{re.escape(l_lhs)}(?![\w.$-])")
+                                    used_elsewhere = any(
+                                        k != m1 and tmp_re.search(blines[k])
+                                        for k in range(m0 + 1, nb)
+                                    )
+                                    if not used_elsewhere:
+                                        sym = f"flex_seh_try_ldst{l_bits}_ec"
+                                        used_try_ec.add(sym)
+                                        dp = f"%__st_dp_{sc}"
+                                        sp = f"%__st_sp_{sc}"
+                                        rep_pair = [
+                                            f"{_i1}{dp} = inttoptr i64 {s_addr} to ptr",
+                                            f"{_i1}{sp} = inttoptr i64 {l_addr} to ptr",
+                                            f"{_i1}{fl_var} = call x86_64_sysvcc i64 @{sym}(ptr {dp}, ptr {sp})",
+                                        ]
+                                        if s_lhs_opt:
+                                            rep_pair.append(f"{_i1}{s_lhs_opt} = add i8 0, 0")
+                                        new_mid = (
+                                            list(blines[i + 1 : m0])
+                                            + list(blines[m0 + 1 : m1])
+                                            + rep_pair
                                             + list(blines[m1 + 1 : j])
                                         )
                         if new_mid is not None:

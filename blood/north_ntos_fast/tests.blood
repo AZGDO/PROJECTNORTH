@@ -4493,3 +4493,338 @@ test "batch67 UTF-8/UTF-16 sizing, GUID format, HashUnicodeString, ps_bytes, NV 
     assert d3[0u64] == 0u64 && d3[1u64] == 0u64
 }
 
+// ===========================================================================
+// Batch-68 unit tests (every Python-verified vector in NT-BATCH68-0001.md)
+// ===========================================================================
+
+test "batch68 FsRtlSplitBaseMcb and FsRtlTruncateBaseMcb vectors" {
+    let h = MCB_HOLE_B68
+    // Middle of run: vbn=5, amt=3
+    let p1: [u32; 16] = [10u32, 100u32, 15u32, h, 25u32, 200u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let m1: [u32; 1] = [3u32]
+    assert b68_mcb_split_slice(mut p1, mut m1, 5i64, 3i64)
+    assert m1[0u64] == 5u32
+    assert p1[0u64] == 5u32 && p1[1u64] == 100u32
+    assert p1[2u64] == 8u32 && p1[3u64] == h
+    assert p1[4u64] == 13u32 && p1[5u64] == 105u32
+    assert p1[6u64] == 18u32 && p1[7u64] == h
+    assert p1[8u64] == 28u32 && p1[9u64] == 200u32
+
+    // Start of run 0: vbn=0, amt=4
+    let p2: [u32; 16] = [10u32, 100u32, 15u32, h, 25u32, 200u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let m2: [u32; 1] = [3u32]
+    assert b68_mcb_split_slice(mut p2, mut m2, 0i64, 4i64)
+    assert m2[0u64] == 4u32
+    assert p2[0u64] == 4u32 && p2[1u64] == h
+    assert p2[2u64] == 14u32 && p2[3u64] == 100u32
+    assert p2[4u64] == 19u32 && p2[5u64] == h
+    assert p2[6u64] == 29u32 && p2[7u64] == 200u32
+
+    // Inside hole: vbn=12, amt=2
+    let p3: [u32; 16] = [10u32, 100u32, 15u32, h, 25u32, 200u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let m3: [u32; 1] = [3u32]
+    assert b68_mcb_split_slice(mut p3, mut m3, 12i64, 2i64)
+    assert m3[0u64] == 3u32
+    assert p3[0u64] == 10u32 && p3[1u64] == 100u32
+    assert p3[2u64] == 17u32 && p3[3u64] == h
+    assert p3[4u64] == 27u32 && p3[5u64] == 200u32
+
+    // Start of run after hole: vbn=15, amt=5
+    let p4: [u32; 16] = [10u32, 100u32, 15u32, h, 25u32, 200u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let m4: [u32; 1] = [3u32]
+    assert b68_mcb_split_slice(mut p4, mut m4, 15i64, 5i64)
+    assert m4[0u64] == 3u32
+    assert p4[0u64] == 10u32 && p4[1u64] == 100u32
+    assert p4[2u64] == 20u32 && p4[3u64] == h
+    assert p4[4u64] == 30u32 && p4[5u64] == 200u32
+
+    // Beyond end: vbn=30, amt=2 -> false, unchanged
+    let p5: [u32; 16] = [10u32, 100u32, 15u32, h, 25u32, 200u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32]
+    let m5: [u32; 1] = [3u32]
+    assert !b68_mcb_split_slice(mut p5, mut m5, 30i64, 2i64)
+    assert m5[0u64] == 3u32 && p5[0u64] == 10u32 && p5[4u64] == 25u32
+
+    // Low 32-bit truncation quirk: vbn = (1<<32) | 12
+    assert b68_mcb_split_slice(mut p5, mut m5, 0x1_0000_000Cu64.to_i64(), 2i64)
+    assert m5[0u64] == 3u32 && p5[2u64] == 17u32 && p5[4u64] == 27u32
+
+    // Truncate vectors (§3.2)
+    let t1: [u32; 6] = [10u32, 100u32, 15u32, h, 25u32, 200u32]
+    let tm: [u32; 1] = [3u32]
+    b68_mcb_truncate_slice(mut t1, mut tm, 0i64); assert tm[0u64] == 0u32
+
+    let t2: [u32; 6] = [10u32, 100u32, 15u32, h, 25u32, 200u32]
+    tm[0u64] = 3u32
+    b68_mcb_truncate_slice(mut t2, mut tm, 6i64)
+    assert tm[0u64] == 1u32 && t2[0u64] == 6u32 && t2[1u64] == 100u32
+
+    let t3: [u32; 6] = [10u32, 100u32, 15u32, h, 25u32, 200u32]
+    tm[0u64] = 3u32
+    b68_mcb_truncate_slice(mut t3, mut tm, 13i64)
+    assert tm[0u64] == 1u32 && t3[0u64] == 10u32 && t3[1u64] == 100u32
+
+    let t4: [u32; 6] = [10u32, 100u32, 15u32, h, 25u32, 200u32]
+    tm[0u64] = 3u32
+    b68_mcb_truncate_slice(mut t4, mut tm, 10i64)
+    assert tm[0u64] == 1u32 && t4[0u64] == 10u32 && t4[1u64] == 100u32
+
+    let t5: [u32; 6] = [10u32, 100u32, 15u32, h, 25u32, 200u32]
+    tm[0u64] = 3u32
+    b68_mcb_truncate_slice(mut t5, mut tm, 99i64)
+    assert tm[0u64] == 3u32 && t5[0u64] == 10u32 && t5[2u64] == 15u32 && t5[4u64] == 25u32
+}
+
+test "batch68 HashTable LCG mix and 2-level directory vectors" {
+    let mix: [u32; 1] = [0u32]
+    let _ = b66_ht_hash_index(0x0000_0000u64, 0u32, 0x7Fu32, 0u32, mut mix); assert mix[0u64] == 0x0000_0000u32
+    let _ = b66_ht_hash_index(0x0000_0001u64, 0u32, 0x7Fu32, 0u32, mut mix); assert mix[0u64] == 0x0001_41C6u32
+    let _ = b66_ht_hash_index(0x1234_5678u64, 0u32, 0x7Fu32, 0u32, mut mix); assert mix[0u64] == 0x92C5_0B71u32
+    let _ = b66_ht_hash_index(0x1234_5678u64, 4u32, 0x7Fu32, 0u32, mut mix); assert mix[0u64] == 0xF92B_0FD4u32
+    let _ = b66_ht_hash_index(0xDEAD_BEEFu64, 0u32, 0x7Fu32, 0u32, mut mix); assert mix[0u64] == 0xE2C3_1C01u32
+    let _ = b66_ht_hash_index(0xFFFF_FFFFu64, 8u32, 0x7Fu32, 0u32, mut mix); assert mix[0u64] == 0xCCFE_2B39u32
+
+    let ds: [u32; 2] = [0u32; 2]
+    b66_ht_dir_coords(2048u32, 0u32, mut ds);    assert ds[0u64] == 0u32 && ds[1u64] == 0u32
+    b66_ht_dir_coords(2048u32, 127u32, mut ds);  assert ds[0u64] == 0u32 && ds[1u64] == 127u32
+    b66_ht_dir_coords(2048u32, 128u32, mut ds);  assert ds[0u64] == 1u32 && ds[1u64] == 0u32
+    b66_ht_dir_coords(2048u32, 255u32, mut ds);  assert ds[0u64] == 1u32 && ds[1u64] == 127u32
+    b66_ht_dir_coords(2048u32, 256u32, mut ds);  assert ds[0u64] == 1u32 && ds[1u64] == 128u32
+    b66_ht_dir_coords(2048u32, 383u32, mut ds);  assert ds[0u64] == 1u32 && ds[1u64] == 255u32
+    b66_ht_dir_coords(2048u32, 384u32, mut ds);  assert ds[0u64] == 2u32 && ds[1u64] == 0u32
+    b66_ht_dir_coords(2048u32, 1024u32, mut ds); assert ds[0u64] == 3u32 && ds[1u64] == 128u32
+}
+
+test "batch68 RtlInvertRangeListEx vectors (QUIRK-RTL-0003)" {
+    let mx = 0xFFFF_FFFF_FFFF_FFFFu64
+    let empty_in: [u64; 2] = [0u64; 2]
+    let out: [u64; 8] = [0u64; 8]
+
+    assert b68_invert_ranges_slice(empty_in, 0u64, mut out) == 1u64
+    assert out[0u64] == 0u64 && out[1u64] == mx
+
+    let r1: [u64; 2] = [0x100u64, 0x1FFu64]
+    assert b68_invert_ranges_slice(r1, 1u64, mut out) == 2u64
+    assert out[0u64] == 0u64 && out[1u64] == 0xFFu64 && out[2u64] == 0x200u64 && out[3u64] == mx
+
+    let r2: [u64; 2] = [0u64, 0xFFu64]
+    assert b68_invert_ranges_slice(r2, 1u64, mut out) == 1u64
+    assert out[0u64] == 0x100u64 && out[1u64] == mx
+
+    let r3: [u64; 2] = [0xFFFF_FFFF_FFFF_F000u64, mx]
+    assert b68_invert_ranges_slice(r3, 1u64, mut out) == 1u64
+    assert out[0u64] == 0u64 && out[1u64] == 0xFFFF_FFFF_FFFF_EFFFu64
+
+    let r4: [u64; 2] = [0u64, mx]
+    assert b68_invert_ranges_slice(r4, 1u64, mut out) == 0u64
+
+    let r5: [u64; 4] = [0x10u64, 0x1Fu64, 0x40u64, 0x4Fu64]
+    assert b68_invert_ranges_slice(r5, 2u64, mut out) == 3u64
+    assert out[0u64] == 0u64 && out[1u64] == 0xFu64
+    assert out[2u64] == 0x20u64 && out[3u64] == 0x3Fu64
+    assert out[4u64] == 0x50u64 && out[5u64] == mx
+
+    let r6: [u64; 4] = [0x10u64, 0x1Fu64, 0x20u64, 0x2Fu64]
+    assert b68_invert_ranges_slice(r6, 2u64, mut out) == 2u64
+    assert out[0u64] == 0u64 && out[1u64] == 0xFu64
+    assert out[2u64] == 0x30u64 && out[3u64] == mx
+}
+
+test "batch68 RtlMapSecurityErrorToNtStatus complete table (QUIRK-RTL-0004)" {
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0300u32.to_i32()) == STATUS_INSUFFICIENT_RESOURCES_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0301u32.to_i32()) == STATUS_INVALID_HANDLE_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0302u32.to_i32()) == STATUS_NOT_SUPPORTED_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0303u32.to_i32()) == STATUS_BAD_NETWORK_PATH_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0304u32.to_i32()) == STATUS_INTERNAL_ERROR_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0305u32.to_i32()) == STATUS_NO_SUCH_PACKAGE_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0306u32.to_i32()) == STATUS_PRIVILEGE_NOT_HELD_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0307u32.to_i32()) == STATUS_NO_SUCH_PACKAGE_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0308u32.to_i32()) == STATUS_INVALID_PARAMETER_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0309u32.to_i32()) == STATUS_INVALID_PARAMETER_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_030Au32.to_i32()) == STATUS_NOT_SUPPORTED_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_030Bu32.to_i32()) == STATUS_CANNOT_IMPERSONATE_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_030Cu32.to_i32()) == STATUS_LOGON_FAILURE_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_030Du32.to_i32()) == STATUS_NO_SUCH_LOGON_SESSION_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_030Eu32.to_i32()) == STATUS_NO_SUCH_LOGON_SESSION_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_030Fu32.to_i32()) == STATUS_ACCESS_DENIED_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0310u32.to_i32()) == STATUS_ACCESS_DENIED_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0311u32.to_i32()) == STATUS_NO_LOGON_SERVERS_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0316u32.to_i32()) == STATUS_NO_SUCH_PACKAGE_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0324u32.to_i32()) == STATUS_TIME_DIFFERENCE_AT_DC_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0331u32.to_i32()) == STATUS_NOT_SUPPORTED_B68
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_035Du32.to_i32()) == STATUS_INVALID_PARAMETER_B68
+
+    // Passthrough boundaries
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x0000_0000i32) == 0x0000_0000i32
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x7FFF_FFFFi32) == 0x7FFF_FFFFi32
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8000_0000u32.to_i32()) == 0x8000_0000u32.to_i32()
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_02FFu32.to_i32()) == 0x8009_02FFu32.to_i32()
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_0312u32.to_i32()) == 0x8009_0312u32.to_i32()
+    assert nb_fast_rtl_map_security_error_to_nt_status(0x8009_035Eu32.to_i32()) == 0x8009_035Eu32.to_i32()
+    assert nb_fast_rtl_map_security_error_to_nt_status(0xFFFF_FFFFu32.to_i32()) == 0xFFFF_FFFFu32.to_i32()
+}
+
+test "batch68 RtlValidateCorrelationVector all 14 vectors" {
+    let ok = STATUS_SUCCESS_B68
+    let bad = STATUS_INVALID_PARAMETER_B68
+
+    // v1 "ABCDEFGHIJKLMNOP.0\0"
+    let cv1: [u8; 19] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,
+        46u8,48u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv1, 19u64) == ok
+
+    // v1 "0123456789+/abcd.0.2147483647\0"
+    let cv2: [u8; 30] = [
+        48u8,49u8,50u8,51u8,52u8,53u8,54u8,55u8,56u8,57u8,43u8,47u8,97u8,98u8,99u8,100u8,
+        46u8,48u8,46u8,50u8,49u8,52u8,55u8,52u8,56u8,51u8,54u8,52u8,55u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv2, 30u64) == ok
+
+    // v1 "ABCDEFGHIJKLMNOP.2147483648\0" -> bad
+    let cv3: [u8; 28] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,
+        46u8,50u8,49u8,52u8,55u8,52u8,56u8,51u8,54u8,52u8,56u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv3, 28u64) == bad
+
+    // v1 15-char base -> bad
+    let cv4: [u8; 18] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,
+        46u8,48u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv4, 18u64) == bad
+
+    // v1 disallowed '-' -> bad
+    let cv5: [u8; 19] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,45u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,
+        46u8,48u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv5, 19u64) == bad
+
+    // v1 missing dot -> bad
+    let cv6: [u8; 17] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv6, 17u64) == bad
+
+    // v1 trailing dot -> bad
+    let cv7: [u8; 20] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,
+        46u8,48u8,46u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv7, 20u64) == bad
+
+    // v1 11 digits "ABCDEFGHIJKLMNOP.00000000001\0" -> bad
+    let cv8: [u8; 29] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,
+        46u8,48u8,48u8,48u8,48u8,48u8,48u8,48u8,48u8,48u8,48u8,49u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv8, 29u64) == bad
+
+    // v1 no NUL in 65 bytes -> bad
+    let cv9: [u8; 65] = [65u8; 65]
+    assert b68_validate_cv_slice(1u8, cv9, 65u64) == bad
+
+    // v1 17-char base -> bad
+    let cv10: [u8; 20] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,81u8,
+        46u8,48u8,0u8,
+    ]
+    assert b68_validate_cv_slice(1u8, cv10, 20u64) == bad
+
+    // v2 "ABCDEFGHIJKLMNOPQRSTUV.0\0" -> ok
+    let cv11: [u8; 25] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,
+        81u8,82u8,83u8,84u8,85u8,86u8,46u8,48u8,0u8,
+    ]
+    assert b68_validate_cv_slice(2u8, cv11, 25u64) == ok
+
+    // v2 16-char base -> bad
+    assert b68_validate_cv_slice(2u8, cv1, 19u64) == bad
+
+    // v2 "ABCDEFGHIJKLMNOPQRSTUV.1.2147483648\0" -> bad
+    let cv13: [u8; 36] = [
+        65u8,66u8,67u8,68u8,69u8,70u8,71u8,72u8,73u8,74u8,75u8,76u8,77u8,78u8,79u8,80u8,
+        81u8,82u8,83u8,84u8,85u8,86u8,46u8,49u8,46u8,
+        50u8,49u8,52u8,55u8,52u8,56u8,51u8,54u8,52u8,56u8,0u8,
+    ]
+    assert b68_validate_cv_slice(2u8, cv13, 36u64) == bad
+
+    // v3 bad version -> bad
+    assert b68_validate_cv_slice(3u8, cv1, 19u64) == bad
+}
+
+test "batch68 FsRtlDissectDbcs (QUIRK-FSRTL-0001), DeleteNoSplay, RbReplaceNode" {
+    let out: [u16; 4] = [0u16; 4]
+    let s_empty: [u8; 1] = [0u8]
+    b68_dissect_dbcs_slice(s_empty, 0u16, false, 0u8, mut out)
+    assert out[1u64] == 0u16 && out[3u64] == 0u16
+
+    let s_slash: [u8; 1] = [0x5Cu8]
+    b68_dissect_dbcs_slice(s_slash, 1u16, false, 0u8, mut out)
+    assert out[0u64] == 1u16 && out[1u64] == 0u16 && out[3u64] == 0u16
+
+    let s_foo: [u8; 3] = [102u8, 111u8, 111u8]
+    b68_dissect_dbcs_slice(s_foo, 3u16, false, 0u8, mut out)
+    assert out[0u64] == 0u16 && out[1u64] == 3u16 && out[3u64] == 0u16
+
+    // "\\foo\\bar\\baz"
+    let s_p1: [u8; 12] = [0x5Cu8,102u8,111u8,111u8,0x5Cu8,98u8,97u8,114u8,0x5Cu8,98u8,97u8,122u8]
+    b68_dissect_dbcs_slice(s_p1, 12u16, false, 0u8, mut out)
+    assert out[0u64] == 1u16 && out[1u64] == 3u16 && out[2u64] == 5u16 && out[3u64] == 7u16
+
+    // "foo\\bar"
+    let s_p2: [u8; 7] = [102u8,111u8,111u8,0x5Cu8,98u8,97u8,114u8]
+    b68_dissect_dbcs_slice(s_p2, 7u16, false, 0u8, mut out)
+    assert out[0u64] == 0u16 && out[1u64] == 3u16 && out[2u64] == 4u16 && out[3u64] == 3u16
+
+    // "\\\\server\\share"
+    let s_p3: [u8; 14] = [0x5Cu8,0x5Cu8,115u8,101u8,114u8,118u8,101u8,114u8,0x5Cu8,115u8,104u8,97u8,114u8,101u8]
+    b68_dissect_dbcs_slice(s_p3, 14u16, false, 0u8, mut out)
+    assert out[0u64] == 1u16 && out[1u64] == 0u16 && out[2u64] == 2u16 && out[3u64] == 12u16
+
+    // "\\foo\\"
+    let s_p4: [u8; 5] = [0x5Cu8,102u8,111u8,111u8,0x5Cu8]
+    b68_dissect_dbcs_slice(s_p4, 5u16, false, 0u8, mut out)
+    assert out[0u64] == 1u16 && out[1u64] == 3u16 && out[3u64] == 0u16
+
+    // DBCS trail '\\' skipped: [0x82, '\\', 'a', '\\', 'b']
+    let s_dbcs1: [u8; 5] = [0x82u8, 0x5Cu8, 97u8, 0x5Cu8, 98u8]
+    b68_dissect_dbcs_slice(s_dbcs1, 5u16, true, 0x82u8, mut out)
+    assert out[0u64] == 0u16 && out[1u64] == 3u16 && out[2u64] == 4u16 && out[3u64] == 1u16
+
+    // QUIRK-FSRTL-0001 dangling DBCS lead byte: ['a', 0x82] -> first_len == 3
+    let s_dbcs2: [u8; 2] = [97u8, 0x82u8]
+    b68_dissect_dbcs_slice(s_dbcs2, 2u16, true, 0x82u8, mut out)
+    assert out[0u64] == 0u16 && out[1u64] == 3u16 && out[3u64] == 0u16
+
+    // RtlpSwapSplayNodes sibling topology (a=2, b=3, parent=1)
+    let spar: [u32; 4] = [0u32, 1u32, 1u32, 1u32]
+    let sl:   [u32; 4] = [0u32, 2u32, 0u32, 0u32]
+    let sr:   [u32; 4] = [0u32, 3u32, 0u32, 0u32]
+    b68_swap_splay_slice(mut spar, mut sl, mut sr, 2u32, 3u32)
+    assert sl[1u64] == 3u32 && sr[1u64] == 2u32 && spar[2u64] == 1u32 && spar[3u64] == 1u32
+
+    // RtlDeleteNoSplay: delete root 2 with left=1, right=3 -> root becomes pred=1, right=3
+    let dpar: [u32; 4] = [0u32, 2u32, 2u32, 2u32]
+    let dl:   [u32; 4] = [0u32, 0u32, 1u32, 0u32]
+    let dr:   [u32; 4] = [0u32, 0u32, 3u32, 0u32]
+    let droot: [u32; 1] = [2u32]
+    b68_delete_no_splay_slice(mut dpar, mut dl, mut dr, mut droot, 2u32)
+    assert droot[0u64] == 1u32 && dpar[1u64] == 1u32 && dr[1u64] == 3u32 && dpar[3u64] == 1u32
+
+    // RtlRbReplaceNode: encoded tree, replace root=1 (min=1, right=2) with new=3
+    let tree_addr = 0x1000u64
+    let addrs: [u64; 4] = [0u64, 0x2000u64, 0x3000u64, 0x4000u64]
+    let tm: [u64; 3] = [tree_addr ^ 0x2000u64, (tree_addr ^ 0x2000u64) | 1u64, tree_addr]
+    let rl: [u64; 4] = [0u64, 0u64, 0u64, 0u64]
+    let rr: [u64; 4] = [0u64, 2u64, 0u64, 0u64]
+    let rpv: [u64; 4] = [0u64, 0u64, 0x2000u64 | 1u64, 0u64]
+    b68_rb_replace_slice(mut tm, mut rl, mut rr, mut rpv, 1u64, 3u64, 0x2000u64, 0x4000u64, addrs)
+    assert tm[0u64] == (tree_addr ^ 0x4000u64)
+    assert tm[1u64] == ((tree_addr ^ 0x4000u64) | 1u64)
+    assert rr[3u64] == 2u64
+    assert rpv[2u64] == (0x4000u64 | 1u64)
+}
+
