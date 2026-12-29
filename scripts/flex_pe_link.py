@@ -6860,12 +6860,12 @@ def _build_nb_fast_sysv_obj(
                         p_arg = ", ".join(p_calls)
                         if rty_bare == "void":
                             shims.append(
-                                f"define dso_local win64cc {rty_raw} @{nsym}({p_hdr}) nounwind noinline {{\n"
+                                f"define dso_local win64cc {rty_raw} @{nsym}({p_hdr}) nounwind noinline uwtable {{\n"
                                 f"entry:\n  tail call x86_64_sysvcc void @{ssym}({p_arg}) noinline\n  ret void\n}}"
                             )
                         else:
                             shims.append(
-                                f"define dso_local win64cc {rty_raw} @{nsym}({p_hdr}) nounwind noinline {{\n"
+                                f"define dso_local win64cc {rty_raw} @{nsym}({p_hdr}) nounwind noinline uwtable {{\n"
                                 f"entry:\n  %r = tail call x86_64_sysvcc {rty_bare} @{ssym}({p_arg}) noinline\n  ret {rty_bare} %r\n}}"
                             )
                         line = re.sub(r"\b(?:ccc|win64cc|fastcc)\s+", "", line)
@@ -6904,9 +6904,10 @@ def _build_nb_fast_sysv_obj(
     t2 = re.sub(r"\b(call|invoke|tail\s+call)\s+fastcc\s+([^\n@]*?)@(\"?)blood\$", r"\1 x86_64_sysvcc \2@\3blood$", t2)
     if shims:
         t2 = t2.rstrip() + "\n\n" + "\n\n".join(shims) + "\n"
+    t2 = re.sub(r"^(attributes #\d+ = \{ )", r"\1noredzone ", t2, flags=re.MULTILINE)
     sysv_ll.write_text(t2, encoding="utf-8")
     subprocess.run([opt_exe, "-passes=default<Oz>,mergefunc,globaldce", str(sysv_ll), "-o", str(sysv_bc)], check=True)
-    subprocess.run([llc_exe, "-O2", "-enable-ipra", "-filetype=obj", str(sysv_bc), "-o", str(out_obj)], check=True)
+    subprocess.run([llc_exe, "-O2", "-enable-ipra", "-mattr=-sse,-sse2,-avx", "-filetype=obj", str(sysv_bc), "-o", str(out_obj)], check=True)
     return sysv_syms, replaced_objs
 
 
