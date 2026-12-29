@@ -8638,3 +8638,158 @@ test "batch83 0x7afaf8 key16 hash, PTE builders (0x575460/0x5752e0), and PFN coa
     let a5 = b83_pfn_run_append_slice(32u32, 0u32, mut runs_0, 0x20u64, 0u32)
     assert a5.0 == 0u8 && a5.1 == 1u32 && runs_0[0] == 0x20800u64
 }
+
+test "batch84 H06 name check (QUIRK-BATCH84-0003) and ASCC header validator (0x8cca5c)" {
+    let n1: [u16; 30] = [0u16; 30]
+    n1[0u64] = 0x0041u16 // "A"
+    assert !b84_h06_name_valid_slice(n1)
+
+    let n2: [u16; 30] = [0u16; 30]
+    n2[0u64] = 0x4241u16
+    n2[1u64] = 0x0043u16
+    assert b84_h06_name_valid_slice(n2)
+
+    let hdr: [u8; 256] = [0u8; 256]
+    // Too short -> 0x0A
+    let r_short = b84_ascc_validate_slice(hdr, 0xCFu32)
+    assert !r_short.0 && r_short.1 == 0x0Au32
+
+    // Bad magic -> 0x14
+    let r_mag = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert !r_mag.0 && r_mag.1 == 0x14u32
+
+    // Populate valid minimal header
+    hdr[0x00u64] = 0x1Fu8
+    hdr[0x04u64] = 0x41u8; hdr[0x05u64] = 0x53u8; hdr[0x06u64] = 0x43u8; hdr[0x07u64] = 0x43u8 // "ASCC"
+    hdr[0x08u64] = 0xD0u8 // buf_len
+    // 1-char name fails QUIRK-BATCH84-0003 -> 0x25
+    hdr[0x0Cu64] = 0x41u8
+    hdr[0x50u64] = 0xA0u8 // off1 = 0xA0 (8B aligned)
+    hdr[0x54u64] = 1u8    // sec1_cnt = 1 (16 B at 0xA0..0xAF)
+    let r_name = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert !r_name.0 && r_name.1 == 0x25u32
+
+    // Add second UTF-16 code unit -> passes
+    hdr[0x0Eu64] = 0x42u8
+    let r_ok = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert r_ok.0 && r_ok.1 == 0u32
+
+    // Unaligned off1 -> 0x26
+    hdr[0x50u64] = 0xA4u8
+    let r_align = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert !r_align.0 && r_align.1 == 0x26u32
+
+    // Sum check failure -> 0x78
+    hdr[0x50u64] = 0xA0u8
+    hdr[0x58u64] = 5u8
+    let r_sum = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert !r_sum.0 && r_sum.1 == 0x78u32
+    hdr[0x70u64] = 5u8
+    let r_sum_ok = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert r_sum_ok.0 && r_sum_ok.1 == 0u32
+
+    // Version > 1 -> 0x19
+    hdr[0x4Cu64] = 2u8
+    let r_ver = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert !r_ver.0 && r_ver.1 == 0x19u32
+    hdr[0x4Cu64] = 1u8
+
+    // sec2 out-of-bounds -> 0x5A
+    hdr[0x60u64] = 0xC0u8 // off2 = 0xC0, needs 24 B -> 0xD7 >= 0xD0
+    hdr[0x64u64] = 1u8
+    let r_s2 = b84_ascc_validate_slice(hdr, 0xD0u32)
+    assert !r_s2.0 && r_s2.1 == 0x5Au32
+}
+
+test "batch84 RCR emulator (0x5770b0), LZ hash3 (0xb73d30), and Desc32 builder (0x44dcd4)" {
+    // 0x5770b0 RCR vectors
+    let r1 = b84_rcr_emu_pure(0x8000_0001u32, 1u32, 3u32, 1u8, 0u32)
+    assert r1.0 == 0xC000_0000u32 && r1.1 == 0x0085u32
+
+    let r2 = b84_rcr_emu_pure(0x0000_0001u32, 1u32, 3u32, 1u8, 0u32)
+    assert r2.0 == 0x8000_0000u32 && r2.1 == 0x0885u32
+
+    let r3 = b84_rcr_emu_pure(0x0001u32, 1u32, 1u32, 1u8, 0u32)
+    assert r3.0 == 0x8000u32 && r3.1 == 0x0885u32
+
+    let r0 = b84_rcr_emu_pure(0x1234_5678u32, 1u32, 3u32, 0u8, 0x0246u32)
+    assert r0.0 == 0x1234_5678u32 && r0.1 == 0x0246u32
+
+    // 0xb73d30 LZ 3-byte hash vectors
+    assert b84_lz_hash3_pure(0x00u8, 0x00u8, 0x00u8) == 0x000u32
+    assert b84_lz_hash3_pure(0x61u8, 0x62u8, 0x63u8) == 0xABDu32
+    assert b84_lz_hash3_pure(0xFFu8, 0xFFu8, 0xFFu8) == 0x579u32
+
+    // 0x44dcd4 + H08 Desc32 builder vectors
+    let d1 = b84_desc32_build_pure(
+        0u32, 0u64, 0u8, 0u8, 0u8, 0x1234u16, 0u32, 0u64, false, 0u64, 0u64, 0u32,
+    )
+    assert d1.0 == 0x6000_0000_0000_0003u64
+    assert d1.1 == 0x0000_0100_0000_1234u64
+    assert d1.2 == 0xD300_0000_0000_0020u64
+    assert d1.3 == 0u64
+
+    let d2 = b84_desc32_build_pure(
+        1u32, 0x123456u64, 1u8, 1u8, 1u8, 0x00ABu16, 1u32, 0x1234u64, false, 0u64, 0x50000u64, 0x10u32,
+    )
+    assert d2.0 == 0x79C0_0000_0123_4803u64
+    assert d2.1 == 0x0000_1101_468A_00ABu64
+    assert d2.2 == 0xE700_0000_0005_0009u64
+    assert d2.3 == 0u64
+}
+
+test "batch84 H03 threshold, bitstream copy (0x794688), multi-NUL (0x45a368), and LZ match copy (0x5f0bf0)" {
+    // H03 frequency-step threshold vectors (scale = 0x10000 when table == NULL)
+    assert b84_h03_threshold_pure(100u64, 9999u64, 0u64, 100u32, 0x10000u32) == 0u32
+    assert b84_h03_threshold_pure(100u64, 10000u64, 0u64, 100u32, 0x10000u32) == 1u32
+    assert b84_h03_threshold_pure(100u64, 5000u64, 0u64, 50u32, 0x10000u32) == 1u32
+    assert b84_h03_threshold_pure(0u64, 10000u64, 1_000_000_000u64, 100u32, 0x10000u32) == 0u32
+
+    // 0x794688 unaligned bitstream copy vectors
+    let dst1: [u8; 2] = [0xFFu8, 0xFFu8]
+    let src1: [u8; 1] = [0x05u8]
+    b84_bitstream_copy_slice(mut dst1, 3u32, src1, 0u32, 3u64)
+    assert dst1[0u64] == 0xEFu8 && dst1[1u64] == 0xFFu8
+
+    let dst2: [u8; 3] = [0u8, 0u8, 0u8]
+    let src2: [u8; 2] = [0xABu8, 0xCDu8]
+    b84_bitstream_copy_slice(mut dst2, 5u32, src2, 2u32, 11u64)
+    assert dst2[0u64] == 0x40u8 && dst2[1u64] == 0x6Du8 && dst2[2u64] == 0x00u8
+
+    // 0x45a368 multi-NUL UTF-16 encoder + QUIRK-BATCH84-0004
+    let m1_in: [u16; 2] = [0x41u16, 0x42u16]
+    let m1_out: [u16; 16] = [0u16; 16]
+    let m1_res = b84_multi_nul_encode_slice(m1_in, 2u32, mut m1_out)
+    assert m1_res.0 == STATUS_SUCCESS_B84 && m1_res.1 == 3u32
+    assert m1_out[0u64] == 0x41u16 && m1_out[1u64] == 0x42u16 && m1_out[2u64] == 0u16
+
+    let m2_in: [u16; 3] = [0x41u16, 0x00u16, 0x42u16]
+    let m2_out: [u16; 16] = [0u16; 16]
+    let m2_res = b84_multi_nul_encode_slice(m2_in, 3u32, mut m2_out)
+    assert m2_res.0 == STATUS_SUCCESS_B84 && m2_res.1 == 11u32
+    assert m2_out[0u64] == 0x0Du16 && m2_out[1u64] == 0x0Au16 && m2_out[2u64] == 0x09u16 && m2_out[3u64] == 0x09u16
+    assert m2_out[4u64] == 0x41u16
+    assert m2_out[5u64] == 0x0Du16 && m2_out[6u64] == 0x0Au16 && m2_out[7u64] == 0x09u16 && m2_out[8u64] == 0x09u16
+    assert m2_out[9u64] == 0x42u16 && m2_out[10u64] == 0u16
+
+    // 0x5f0bf0 overlapping RLE match copy vectors
+    let z1: [u8; 10] = [65u8, 66u8, 67u8, 68u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert b84_lz_match_copy_slice(mut z1, 4u64, 1u32, 6u32) == 10u64
+    assert z1[4u64] == 68u8 && z1[5u64] == 68u8 && z1[9u64] == 68u8
+
+    let z2: [u8; 10] = [65u8, 66u8, 67u8, 68u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert b84_lz_match_copy_slice(mut z2, 4u64, 2u32, 6u32) == 10u64
+    assert z2[4u64] == 67u8 && z2[5u64] == 68u8 && z2[6u64] == 67u8 && z2[9u64] == 68u8
+
+    let z3: [u8; 10] = [65u8, 66u8, 67u8, 68u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert b84_lz_match_copy_slice(mut z3, 4u64, 3u32, 6u32) == 10u64
+    assert z3[4u64] == 66u8 && z3[5u64] == 67u8 && z3[6u64] == 68u8 && z3[7u64] == 66u8 && z3[9u64] == 68u8
+
+    let z4: [u8; 10] = [65u8, 66u8, 67u8, 68u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert b84_lz_match_copy_slice(mut z4, 4u64, 4u32, 6u32) == 10u64
+    assert z4[4u64] == 65u8 && z4[5u64] == 66u8 && z4[8u64] == 65u8 && z4[9u64] == 66u8
+
+    let z5: [u8; 13] = [65u8, 66u8, 67u8, 68u8, 69u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert b84_lz_match_copy_slice(mut z5, 5u64, 5u32, 8u32) == 13u64
+    assert z5[5u64] == 65u8 && z5[9u64] == 69u8 && z5[10u64] == 65u8 && z5[12u64] == 67u8
+}
