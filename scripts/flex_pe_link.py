@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v94_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v95_seh_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v41_xddedup_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v59_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v60_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -10146,7 +10146,7 @@ _NORETURN_BUGCHECK_DECL_RE = re.compile(
     r'^(declare [^\n]*@(?:'
     r'flex_sp(?:0|8|14)m?_b_(?:4fd110|4fd130|2b92d0|5e5640|53fb30|75dd80)'
     r'|"?blood\$fear_out_fear_out\.f_(?:KeBugCheck|KeBugCheckEx|HalBugCheckSystem|PoShutdownBugCheck|ExRaiseStatus|ExRaiseAccessViolation|ExRaiseDatatypeMisalignment|ExRaiseException|RtlRaiseStatus)\$[0-9a-f]+"?'
-    r'|nb_fast_ExRaiseDatatypeMisalignment'
+    r'|nb_(?:fast|sysv)_ExRaiseDatatypeMisalignment'
     r'|hal_flex_trap'
     r')\([^)\n]*\))(?![^\n]*\bnoreturn\b)([^\n]*)$',
     re.MULTILINE,
@@ -10431,8 +10431,16 @@ def _lower_seh_except1_ir(
         fn_has_beq1 = False
         spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
         spill_loads: dict[int, tuple[str, str, str]] = {}  # lidx -> (lhs, ty, alloca_name)
-        extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
-        extra_inits: list[str] = ["  store i64 0, ptr %__seh_hit, align 8", "  store i64 0, ptr %__seh_ec, align 8"]
+        need_hit = any("fear_seh_hit$" in ln for ln in lines)
+        need_ec = any("fear_seh_code$" in ln for ln in lines)
+        extra_allocas: list[str] = []
+        extra_inits: list[str] = []
+        if need_hit:
+            extra_allocas.append("  %__seh_hit = alloca i64, align 8")
+            extra_inits.append("  store i64 0, ptr %__seh_hit, align 8")
+        if need_ec:
+            extra_allocas.append("  %__seh_ec = alloca i64, align 8")
+            extra_inits.append("  store i64 0, ptr %__seh_ec, align 8")
         active_sids: list[int] = []
         active_fin_sids: list[int] = []
         has_fin_e1 = False
@@ -10705,7 +10713,8 @@ def _lower_seh_except1_ir(
                     elif scope_ext_flt[sid] == "beq1" and len(p_args) >= 2:
                         out_l.append(f"{ind}%__beq1_p_{sid} = inttoptr i64 {_strip_i64_p(p_args[1])} to ptr")
                         out_l.append(f"{ind}store ptr %__beq1_p_{sid}, ptr %__seh_beq1_p, align 8")
-                out_l.append(f"{ind}store i64 0, ptr %__seh_hit, align 8")
+                if need_hit and not scope_is_fin.get(sid) and not scope_is_fin_e1.get(sid):
+                    out_l.append(f"{ind}store i64 0, ptr %__seh_hit, align 8")
                 if coalesce_seh and scope_has_calls[sid]:
                     out_l.append(f"{ind}store volatile i32 {sid}, ptr %__seh_site, align 4")
                 if cm and cm.group(2):
@@ -10786,9 +10795,11 @@ def _lower_seh_except1_ir(
                                 )
                                 out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr {flt_sym}]")
                                 out_l.append(f"  %__seh_ec_{sid} = call i32 @llvm.eh.exceptioncode(token %__seh_cp_{sid})")
-                            out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
-                            out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
-                            out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
+                            if need_ec:
+                                out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
+                                out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
+                            if need_hit:
+                                out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
                             out_l.append(f"  catchret from %__seh_cp_{sid} to label %seh_leave_{sid}")
                         else:
                             if scope_is_fin_e1.get(sid):
@@ -10843,9 +10854,11 @@ def _lower_seh_except1_ir(
                                 )
                                 out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr {flt_sym}]")
                                 out_l.append(f"  %__seh_ec_{sid} = call i32 @llvm.eh.exceptioncode(token %__seh_cp_{sid})")
-                            out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
-                            out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
-                            out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
+                            if need_ec:
+                                out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
+                                out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
+                            if need_hit:
+                                out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
                             out_l.append(f"  catchret from %__seh_cp_{sid} to label %seh_leave_{sid}")
                     out_l.append(f"seh_leave_{sid}:")
                     cur_bb = f"seh_leave_{sid}"
@@ -10946,9 +10959,11 @@ def _lower_seh_except1_ir(
             out_l.append("seh_catch_shared:")
             out_l.append("  %__seh_cp_s = catchpad within %__seh_cs_s [ptr null]")
             out_l.append("  %__seh_ec_s = call i32 @llvm.eh.exceptioncode(token %__seh_cp_s)")
-            out_l.append("  %__seh_ec64_s = zext i32 %__seh_ec_s to i64")
-            out_l.append("  store i64 %__seh_ec64_s, ptr %__seh_ec, align 8")
-            out_l.append("  store i64 1, ptr %__seh_hit, align 8")
+            if need_ec:
+                out_l.append("  %__seh_ec64_s = zext i32 %__seh_ec_s to i64")
+                out_l.append("  store i64 %__seh_ec64_s, ptr %__seh_ec, align 8")
+            if need_hit:
+                out_l.append("  store i64 1, ptr %__seh_hit, align 8")
             out_l.append("  catchret from %__seh_cp_s to label %seh_switch_shared")
             out_l.append("seh_switch_shared:")
             out_l.append("  %__seh_site_v = load i32, ptr %__seh_site, align 4")
@@ -11462,7 +11477,36 @@ def _strip_seh_self_handler_rows(lines: list[str]) -> list[str]:
                 kept.append(r)
             if not any(len(r) == 4 for r in kept) and any(len(r) == 4 for r in rows):
                 kept = rows
+            # Merge adjacent/overlapping 4-long rows with identical (Handler, Target) in table order.
+            # Preserves exact Win64 __C_specific_handler linear-scan first-match semantics.
+            _exact_imgrel_re = re.compile(r'^\s*\.long\s+(\.L[A-Za-z0-9_.$]+)@IMGREL(?:\s*(?:#|//).*)?$')
+            merged_rows: list[list[str]] = []
             for r in kept:
+                if len(r) == 4 and merged_rows and len(merged_rows[-1]) == 4:
+                    prev = merged_rows[-1]
+                    ms1 = _exact_imgrel_re.match(prev[0])
+                    me1 = _exact_imgrel_re.match(prev[1])
+                    ms2 = _exact_imgrel_re.match(r[0])
+                    me2 = _exact_imgrel_re.match(r[1])
+                    if (
+                        ms1 is not None
+                        and me1 is not None
+                        and ms2 is not None
+                        and me2 is not None
+                        and prev[2].split("#", 1)[0].strip() == r[2].split("#", 1)[0].strip()
+                        and prev[3].split("#", 1)[0].strip() == r[3].split("#", 1)[0].strip()
+                        and ms1.group(1) in label_pos
+                        and me1.group(1) in label_pos
+                        and ms2.group(1) in label_pos
+                        and me2.group(1) in label_pos
+                    ):
+                        p_s1, p_e1 = label_pos[ms1.group(1)], label_pos[me1.group(1)]
+                        p_s2, p_e2 = label_pos[ms2.group(1)], label_pos[me2.group(1)]
+                        if p_s1 <= p_s2 <= p_e1 and p_e2 >= p_e1:
+                            prev[1] = r[1]
+                            continue
+                merged_rows.append(r)
+            for r in merged_rows:
                 out.extend(r)
             continue
         out.append(lines[i])

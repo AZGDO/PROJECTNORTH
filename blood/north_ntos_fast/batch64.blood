@@ -51,7 +51,7 @@ pub const STATUS_INVALID_PARAMETER_4_B64: i32 = 0xC000_00F2u32.to_i32()
 // ---------------------------------------------------------------------------
 
 @overflow(wrap)
-fn b64_valid_sid_mem(sid: u64) -> bool needs { Hal } {
+pub fn b64_valid_sid_mem(sid: u64) -> bool needs { Hal } {
     if sid <= MM_USER_PROBE_ADDR_B64 { return false }
     let rev = Hal.raw_load_u8(sid)
     let cnt = Hal.raw_load_u8(sid + 1u64)
@@ -62,7 +62,7 @@ fn b64_valid_sid_mem(sid: u64) -> bool needs { Hal } {
 // If any ACE starts at/past acl_end, returns false.
 // If final cur > acl_end, returns true with out_free = 0.
 @overflow(wrap)
-fn b64_first_free_ace_mem(acl: u64, mut out_free: [u64]) -> bool needs { Hal } {
+pub fn b64_first_free_ace_mem(acl: u64, mut out_free: [u64]) -> bool needs { Hal } {
     let acl_sz = Hal.raw_load_u16(acl + 2u64).to_u64()
     let ace_cnt = Hal.raw_load_u16(acl + 4u64).to_u32()
     let acl_end = acl + acl_sz
@@ -1601,7 +1601,7 @@ pub fn b64_pfx_name_count_slice(name: [u16], chars: u32) -> i16 {
 }
 
 @overflow(wrap)
-fn b64_pfx_name_count_mem(us: u64) -> i16 needs { Hal } {
+pub fn b64_pfx_name_count_mem(us: u64) -> i16 needs { Hal } {
     let chars = (Hal.raw_load_u16(us) >> 1u16).to_u32()
     if chars <= 1u32 { return 1i16 }
     let buf = Hal.raw_load_u64(us + 8u64)
@@ -1640,7 +1640,7 @@ fn b64_pfx_upcase_mem(ch: u16, upcase_tbl_slot: u64) -> u16 needs { Hal } {
 
 // Returns: 0 = Lt, 1 = Prefix, 2 = Equal, 3 = Gt.
 @overflow(wrap)
-fn b64_pfx_compare_mem(prefix_us: u64, name_us: u64, ci_idx: u32, upcase_tbl_slot: u64) -> u32 needs { Hal } {
+pub fn b64_pfx_compare_mem(prefix_us: u64, name_us: u64, ci_idx: u32, upcase_tbl_slot: u64) -> u32 needs { Hal } {
     let p_len = (Hal.raw_load_u16(prefix_us) >> 1u16).to_u32()
     let p_buf = Hal.raw_load_u64(prefix_us + 8u64)
     let n_len = (Hal.raw_load_u16(name_us) >> 1u16).to_u32()

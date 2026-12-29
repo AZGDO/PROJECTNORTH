@@ -3704,3 +3704,318 @@ test "batch64 G5 NSD QUIRK-NSD-0001, prefix count, UUIDv5, ProductInfo" {
     mbuf[36u64] = 0u8
     assert b64_product_info_map_slice(6u32, 3u32, 0u32, 0u32, 4u32, mbuf, 40u32) == 4u32
 }
+
+// ---------------------------------------------------------------------------
+// Batch-65 unit tests (every Python-verified vector in NT-BATCH65-0001.md §7)
+// ---------------------------------------------------------------------------
+
+test "batch65 RtlCompareAltitudes" {
+    let a1: [u16; 6] = [0x33u16, 0x37u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16] // "370000"
+    let a2: [u16; 7] = [0x30u16, 0x33u16, 0x37u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16] // "0370000"
+    assert b65_compare_altitudes_slice(a1, 6u32, a1, 6u32) == 0i32
+    assert b65_compare_altitudes_slice(a2, 7u32, a1, 6u32) == 0i32
+
+    let b1: [u16; 10] = [0x33u16, 0x37u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16, 0x2Eu16, 0x31u16, 0x30u16, 0x30u16] // "370000.100"
+    let b2: [u16; 8] = [0x33u16, 0x37u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16, 0x2Eu16, 0x31u16] // "370000.1"
+    assert b65_compare_altitudes_slice(b1, 10u32, b2, 8u32) == 0i32
+
+    let c1: [u16; 9] = [0x33u16, 0x37u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16, 0x2Eu16, 0x30u16, 0x30u16] // "370000.00"
+    let c2: [u16; 7] = [0x33u16, 0x37u16, 0x30u16, 0x30u16, 0x30u16, 0x30u16, 0x2Eu16] // "370000."
+    assert b65_compare_altitudes_slice(c1, 9u32, a1, 6u32) == 0i32
+    assert b65_compare_altitudes_slice(c2, 7u32, a1, 6u32) == 0i32
+
+    let d1: [u16; 2] = [0x39u16, 0x39u16] // "99"
+    let d2: [u16; 3] = [0x31u16, 0x30u16, 0x30u16] // "100"
+    assert b65_compare_altitudes_slice(d1, 2u32, d2, 3u32) == -1i32
+
+    let e1: [u16; 5] = [0x31u16, 0x30u16, 0x30u16, 0x2Eu16, 0x31u16] // "100.1"
+    let e2: [u16; 6] = [0x31u16, 0x30u16, 0x30u16, 0x2Eu16, 0x30u16, 0x39u16] // "100.09"
+    let e3: [u16; 6] = [0x31u16, 0x30u16, 0x30u16, 0x2Eu16, 0x31u16, 0x32u16] // "100.12"
+    assert b65_compare_altitudes_slice(e1, 5u32, e2, 6u32) == 1i32
+    assert b65_compare_altitudes_slice(e1, 5u32, e3, 6u32) == -1i32
+
+    let z1: [u16; 3] = [0x30u16, 0x30u16, 0x30u16] // "000"
+    let z2: [u16; 1] = [0u16] // ""
+    assert b65_compare_altitudes_slice(z1, 3u32, z2, 0u32) == 0i32
+}
+
+test "batch65 FsRtlRemoveDotsFromPath" {
+    let out_len: [u16; 1] = [0u16]
+
+    // "\\a\\b\\..\\c" -> "\\a\\c", new_len=8, tail zeroed
+    let p1: [u16; 9] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x62u16, 0x5Cu16, 0x2Eu16, 0x2Eu16, 0x5Cu16, 0x63u16]
+    assert b65_remove_dots_slice(mut p1, 18u16, mut out_len) == 0i32
+    assert out_len[0u64] == 8u16
+    assert p1[0u64] == 0x5Cu16 && p1[1u64] == 0x61u16 && p1[2u64] == 0x5Cu16 && p1[3u64] == 0x63u16
+    assert p1[4u64] == 0u16 && p1[5u64] == 0u16 && p1[6u64] == 0u16 && p1[7u64] == 0u16 && p1[8u64] == 0u16
+
+    // "\\a\\.\\b" -> "\\a\\b", new_len=8
+    let p2: [u16; 6] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x2Eu16, 0x5Cu16, 0x62u16]
+    assert b65_remove_dots_slice(mut p2, 12u16, mut out_len) == 0i32
+    assert out_len[0u64] == 8u16
+    assert p2[0u64] == 0x5Cu16 && p2[1u64] == 0x61u16 && p2[2u64] == 0x5Cu16 && p2[3u64] == 0x62u16
+    assert p2[4u64] == 0u16 && p2[5u64] == 0u16
+
+    // "\\a\\\\b\\\\c" -> "\\a\\b\\c", new_len=12
+    let p3: [u16; 8] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x5Cu16, 0x62u16, 0x5Cu16, 0x5Cu16, 0x63u16]
+    assert b65_remove_dots_slice(mut p3, 16u16, mut out_len) == 0i32
+    assert out_len[0u64] == 12u16
+    assert p3[0u64] == 0x5Cu16 && p3[1u64] == 0x61u16 && p3[2u64] == 0x5Cu16
+        && p3[3u64] == 0x62u16 && p3[4u64] == 0x5Cu16 && p3[5u64] == 0x63u16
+    assert p3[6u64] == 0u16 && p3[7u64] == 0u16
+
+    // "\\a\\.." -> "\\", new_len=2
+    let p4: [u16; 5] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x2Eu16, 0x2Eu16]
+    assert b65_remove_dots_slice(mut p4, 10u16, mut out_len) == 0i32
+    assert out_len[0u64] == 2u16
+    assert p4[0u64] == 0x5Cu16 && p4[1u64] == 0u16 && p4[4u64] == 0u16
+
+    // "\\." -> "\\", new_len=2
+    let p5: [u16; 2] = [0x5Cu16, 0x2Eu16]
+    assert b65_remove_dots_slice(mut p5, 4u16, mut out_len) == 0i32
+    assert out_len[0u64] == 2u16
+    assert p5[0u64] == 0x5Cu16 && p5[1u64] == 0u16
+
+    // Escape failures -> STATUS_IO_REPARSE_DATA_INVALID (0xC0000278)
+    let e1: [u16; 3] = [0x5Cu16, 0x2Eu16, 0x2Eu16] // "\\.."
+    out_len[0u64] = 0xBEEFu16
+    assert b65_remove_dots_slice(mut e1, 6u16, mut out_len) == STATUS_IO_REPARSE_DATA_INVALID_B65
+    assert out_len[0u64] == 0xBEEFu16
+    let e2: [u16; 2] = [0x2Eu16, 0x2Eu16] // ".."
+    assert b65_remove_dots_slice(mut e2, 4u16, mut out_len) == STATUS_IO_REPARSE_DATA_INVALID_B65
+    let e3: [u16; 4] = [0x2Eu16, 0x2Eu16, 0x5Cu16, 0x61u16] // "..\\a"
+    assert b65_remove_dots_slice(mut e3, 8u16, mut out_len) == STATUS_IO_REPARSE_DATA_INVALID_B65
+    let e4: [u16; 10] = [0x5Cu16, 0x61u16, 0x5Cu16, 0x2Eu16, 0x2Eu16, 0x5Cu16, 0x2Eu16, 0x2Eu16, 0x5Cu16, 0x62u16] // "\\a\\..\\..\\b"
+    assert b65_remove_dots_slice(mut e4, 20u16, mut out_len) == STATUS_IO_REPARSE_DATA_INVALID_B65
+
+    // Leading "\\\\" preserved: "\\\\a\\b" (5 UTF-16 code units = 10 bytes)
+    let p6: [u16; 5] = [0x5Cu16, 0x5Cu16, 0x61u16, 0x5Cu16, 0x62u16]
+    assert b65_remove_dots_slice(mut p6, 10u16, mut out_len) == 0i32
+    assert out_len[0u64] == 10u16
+    assert p6[0u64] == 0x5Cu16 && p6[1u64] == 0x5Cu16 && p6[2u64] == 0x61u16 && p6[3u64] == 0x5Cu16 && p6[4u64] == 0x62u16
+
+    // "foo\\bar\\.\\baz\\.." -> "foo\\bar", new_len=14, tail zeroed
+    let p7: [u16; 16] = [
+        0x66u16, 0x6Fu16, 0x6Fu16, 0x5Cu16,
+        0x62u16, 0x61u16, 0x72u16, 0x5Cu16,
+        0x2Eu16, 0x5Cu16,
+        0x62u16, 0x61u16, 0x7Au16, 0x5Cu16,
+        0x2Eu16, 0x2Eu16,
+    ]
+    assert b65_remove_dots_slice(mut p7, 32u16, mut out_len) == 0i32
+    assert out_len[0u64] == 14u16
+    assert p7[0u64] == 0x66u16 && p7[3u64] == 0x5Cu16 && p7[6u64] == 0x72u16
+    assert p7[7u64] == 0u16 && p7[15u64] == 0u16
+}
+
+test "batch65 FsRtlValidateReparsePointBuffer" {
+    let buf: [u8; 40] = [0u8; 40]
+    // 7-byte buffer -> 0xC0000278
+    assert b65_validate_reparse_slice(buf, 7u32) == STATUS_IO_REPARSE_DATA_INVALID_B65
+
+    // Bad tags -> 0xC0000276: tag=2, 0xA0000019, 0xB0000003
+    buf[0u64] = 2u8; buf[1u64] = 0u8; buf[2u64] = 0u8; buf[3u64] = 0u8
+    assert b65_validate_reparse_slice(buf, 8u32) == STATUS_IO_REPARSE_TAG_INVALID_B65
+    buf[0u64] = 0x19u8; buf[1u64] = 0u8; buf[2u64] = 0u8; buf[3u64] = 0xA0u8
+    assert b65_validate_reparse_slice(buf, 8u32) == STATUS_IO_REPARSE_TAG_INVALID_B65
+    buf[0u64] = 0x03u8; buf[1u64] = 0u8; buf[2u64] = 0u8; buf[3u64] = 0xB0u8
+    assert b65_validate_reparse_slice(buf, 8u32) == STATUS_IO_REPARSE_TAG_INVALID_B65
+
+    // 36-B mount point (tag=0xA0000003, dlen=28, sub_off=0, sub_len=12, prt_off=14, prt_len=4)
+    let mp: [u8; 36] = [0u8; 36]
+    mp[0u64] = 0x03u8; mp[3u64] = 0xA0u8
+    mp[4u64] = 28u8
+    mp[10u64] = 12u8
+    mp[12u64] = 14u8
+    mp[14u64] = 4u8
+    assert b65_validate_reparse_slice(mp, 36u32) == 0i32
+    // same w/ sub_off=2 -> 0xC0000278
+    mp[8u64] = 2u8
+    assert b65_validate_reparse_slice(mp, 36u32) == STATUS_IO_REPARSE_DATA_INVALID_B65
+    // mount point sub_len=0xFFFE, prt_len=4 -> 0xC0000095
+    mp[8u64] = 0u8; mp[10u64] = 0xFEu8; mp[11u64] = 0xFFu8; mp[14u64] = 4u8
+    assert b65_validate_reparse_slice(mp, 36u32) == STATUS_INTEGER_OVERFLOW_B65
+
+    // 32-B symlink (tag=0xA000000C, dlen=24, sub_off=0, sub_len=10, prt_off=10, prt_len=2)
+    let sl: [u8; 32] = [0u8; 32]
+    sl[0u64] = 0x0Cu8; sl[3u64] = 0xA0u8
+    sl[4u64] = 24u8
+    sl[10u64] = 10u8
+    sl[12u64] = 10u8
+    sl[14u64] = 2u8
+    assert b65_validate_reparse_slice(sl, 32u32) == 0i32
+    // sub_off=1 -> 0xC0000278
+    sl[8u64] = 1u8
+    assert b65_validate_reparse_slice(sl, 32u32) == STATUS_IO_REPARSE_DATA_INVALID_B65
+    // prt_len=0 -> 0xC0000278
+    sl[8u64] = 0u8; sl[14u64] = 0u8
+    assert b65_validate_reparse_slice(sl, 32u32) == STATUS_IO_REPARSE_DATA_INVALID_B65
+
+    // GUID tag 0x00000010, all-zero vs non-zero GUID
+    let gg: [u8; 24] = [0u8; 24]
+    gg[0u64] = 0x10u8
+    assert b65_validate_reparse_slice(gg, 24u32) == STATUS_IO_REPARSE_DATA_INVALID_B65
+    gg[8u64] = 1u8
+    assert b65_validate_reparse_slice(gg, 24u32) == 0i32
+
+    // WOF tag 0x80000017, dlen=0 (8 B or 24 B)
+    let wof: [u8; 24] = [0u8; 24]
+    wof[0u64] = 0x17u8; wof[3u64] = 0x80u8
+    assert b65_validate_reparse_slice(wof, 8u32) == 0i32
+    assert b65_validate_reparse_slice(wof, 24u32) == 0i32
+}
+
+test "batch65 FsRtlIsFatDbcsLegal SBCS" {
+    let sh: [u32; 1] = [0u32]
+    let dummy: [u8; 1] = [0u8]
+    assert b65_is_fat_dbcs_legal_sbcs_slice(dummy, 0u32, false, false, false, mut sh) == 0u8
+
+    // "12345678.123" -> 1
+    let ok1: [u8; 12] = [0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8, 0x38u8, 0x2Eu8, 0x31u8, 0x32u8, 0x33u8]
+    assert b65_is_fat_dbcs_legal_sbcs_slice(ok1, 12u32, false, false, false, mut sh) == 1u8
+
+    // Invalid names -> 0
+    let bad1: [u8; 11] = [0x31u8, 0x32u8, 0x33u8, 0x34u8, 0x35u8, 0x36u8, 0x37u8, 0x38u8, 0x39u8, 0x2Eu8, 0x31u8] // "123456789.1"
+    let bad2: [u8; 8] = [0x46u8, 0x4Fu8, 0x4Fu8, 0x2Eu8, 0x31u8, 0x32u8, 0x33u8, 0x34u8] // "FOO.1234"
+    let bad3: [u8; 8] = [0x46u8, 0x4Fu8, 0x4Fu8, 0x20u8, 0x2Eu8, 0x54u8, 0x58u8, 0x54u8] // "FOO .TXT"
+    let bad4: [u8; 8] = [0x46u8, 0x4Fu8, 0x4Fu8, 0x2Eu8, 0x54u8, 0x58u8, 0x54u8, 0x20u8] // "FOO.TXT "
+    let bad5: [u8; 4] = [0x2Eu8, 0x46u8, 0x4Fu8, 0x4Fu8] // ".FOO"
+    let bad6: [u8; 3] = [0x41u8, 0x3Au8, 0x42u8] // "A:B"
+    assert b65_is_fat_dbcs_legal_sbcs_slice(bad1, 11u32, false, false, false, mut sh) == 0u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(bad2, 8u32, false, false, false, mut sh) == 0u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(bad3, 8u32, false, false, false, mut sh) == 0u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(bad4, 8u32, false, false, false, mut sh) == 0u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(bad5, 4u32, false, false, false, mut sh) == 0u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(bad6, 3u32, false, false, false, mut sh) == 0u8
+
+    // Wildcards: "FOO*.TXT", "FOO\"TXT"
+    let w1: [u8; 8] = [0x46u8, 0x4Fu8, 0x4Fu8, 0x2Au8, 0x2Eu8, 0x54u8, 0x58u8, 0x54u8]
+    let w2: [u8; 7] = [0x46u8, 0x4Fu8, 0x4Fu8, 0x22u8, 0x54u8, 0x58u8, 0x54u8]
+    assert b65_is_fat_dbcs_legal_sbcs_slice(w1, 8u32, true, false, false, mut sh) == 1u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(w1, 8u32, false, false, false, mut sh) == 0u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(w2, 7u32, true, false, false, mut sh) == 1u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(w2, 7u32, false, false, false, mut sh) == 0u8
+
+    // "." and ".."
+    let dot1: [u8; 1] = [0x2Eu8]
+    let dot2: [u8; 2] = [0x2Eu8, 0x2Eu8]
+    assert b65_is_fat_dbcs_legal_sbcs_slice(dot1, 1u32, true, false, false, mut sh) == 1u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(dot1, 1u32, false, false, false, mut sh) == 0u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(dot2, 2u32, true, false, false, mut sh) == 1u8
+    assert b65_is_fat_dbcs_legal_sbcs_slice(dot2, 2u32, false, false, false, mut sh) == 0u8
+
+    // "\\DIR\\FILE.EXT" -> 1 and shift==1 (QUIRK-FAT-0001)
+    let path1: [u8; 13] = [
+        0x5Cu8, 0x44u8, 0x49u8, 0x52u8, 0x5Cu8,
+        0x46u8, 0x49u8, 0x4Cu8, 0x45u8, 0x2Eu8, 0x45u8, 0x58u8, 0x54u8,
+    ]
+    assert b65_is_fat_dbcs_legal_sbcs_slice(path1, 13u32, false, true, true, mut sh) == 1u8
+    assert sh[0u64] == 1u32
+
+    // "\\DIR\\\\FILE.EXT" -> 0
+    let path2: [u8; 14] = [
+        0x5Cu8, 0x44u8, 0x49u8, 0x52u8, 0x5Cu8, 0x5Cu8,
+        0x46u8, 0x49u8, 0x4Cu8, 0x45u8, 0x2Eu8, 0x45u8, 0x58u8, 0x54u8,
+    ]
+    assert b65_is_fat_dbcs_legal_sbcs_slice(path2, 14u32, false, true, true, mut sh) == 0u8
+}
+
+test "batch65 RtlInterlockedSetClearRun" {
+    let w1: [u32; 3] = [0u32, 0u32, 0u32]
+    assert b65_interlocked_set_clear_run_slice(mut w1, 28u32, 40u32) == 1u8
+    assert w1[0u64] == 0xF000_0000u32 && w1[1u64] == 0xFFFF_FFFFu32 && w1[2u64] == 0x0Fu32
+
+    // Rollback on contention in trailing word
+    let w2: [u32; 3] = [0u32, 0u32, 0x8u32]
+    assert b65_interlocked_set_clear_run_slice(mut w2, 28u32, 40u32) == 0u8
+    assert w2[0u64] == 0u32 && w2[1u64] == 0u32 && w2[2u64] == 0x8u32
+
+    let w3: [u32; 3] = [0x1u32, 0u32, 0u32]
+    assert b65_interlocked_set_clear_run_slice(mut w3, 4u32, 28u32) == 1u8
+    assert w3[0u64] == 0xFFFF_FFF1u32 && w3[1u64] == 0u32 && w3[2u64] == 0u32
+
+    let w4: [u32; 3] = [0x10u32, 0u32, 0u32]
+    assert b65_interlocked_set_clear_run_slice(mut w4, 0u32, 32u32) == 0u8
+    assert w4[0u64] == 0x10u32 && w4[1u64] == 0u32 && w4[2u64] == 0u32
+
+    // count == 0 returns 1 even when all bits are set
+    let w5: [u32; 1] = [0xFFFF_FFFFu32]
+    assert b65_interlocked_set_clear_run_slice(mut w5, 0u32, 0u32) == 1u8
+    assert w5[0u64] == 0xFFFF_FFFFu32
+}
+
+test "batch65 RtlSplay" {
+    // Index 0 = NULL; left chain 4 -> 3 -> 2 -> 1
+    let par: [u32; 5] = [0u32, 2u32, 3u32, 4u32, 4u32]
+    let left: [u32; 5] = [0u32, 0u32, 1u32, 2u32, 3u32]
+    let right: [u32; 5] = [0u32, 0u32, 0u32, 0u32, 0u32]
+    let root = b65_splay_arr(mut par, mut left, mut right, 1u32)
+    assert root == 1u32
+    assert par[1u64] == 1u32
+    // Sleator-Tarjan LL zig-zig (1,2,3) then zig (1,4):
+    // 1.R = 4, 4.L = 2, 2.R = 3 (in-order [1,2,3,4]).
+    assert left[1u64] == 0u32 && right[1u64] == 4u32
+    assert par[4u64] == 1u32 && left[4u64] == 2u32 && right[4u64] == 0u32
+    assert par[2u64] == 4u32 && left[2u64] == 0u32 && right[2u64] == 3u32
+    assert par[3u64] == 2u32 && left[3u64] == 0u32 && right[3u64] == 0u32
+}
+
+test "batch65 RtlAddAccessAllowedAce and RtlReplaceSidInSd" {
+    // rev-2 32-B ACL, ace_rev=2, mask=0x001200A9, S-1-1-0
+    let acl: [u8; 32] = [0u8; 32]
+    acl[0u64] = 2u8
+    acl[2u64] = 32u8
+    let world_sid: [u8; 12] = [1u8, 1u8, 0u8, 0u8, 0u8, 0u8, 0u8, 1u8, 0u8, 0u8, 0u8, 0u8]
+    assert b65_add_access_allowed_ace_slice(mut acl, 2u32, 0x0012_00A9u32, world_sid) == 0i32
+    let exp_acl: [u8; 32] = [
+        0x02u8, 0x00u8, 0x20u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x00u8, 0x00u8, 0x14u8, 0x00u8, 0xA9u8, 0x00u8, 0x12u8, 0x00u8,
+        0x01u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8,
+        0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let i: u64 = 0u64
+    while i < 32u64 {
+        assert acl[i] == exp_acl[i]
+        i = i + 1u64
+    }
+
+    // RtlReplaceSidInSd QUIRK-SD-0001 domain-prefix match (RID 500 preserved)
+    let old_sid: [u8; 20] = [
+        0x01u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x15u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x02u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let new_sid: [u8; 20] = [
+        0x01u8, 0x03u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x15u8, 0x00u8, 0x00u8, 0x00u8, 0x09u8, 0x00u8, 0x00u8, 0x00u8,
+        0x08u8, 0x00u8, 0x00u8, 0x00u8,
+    ]
+    let target: [u8; 24] = [
+        0x01u8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x15u8, 0x00u8, 0x00u8, 0x00u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x02u8, 0x00u8, 0x00u8, 0x00u8, 0xF4u8, 0x01u8, 0x00u8, 0x00u8,
+    ]
+    let exp_target: [u8; 24] = [
+        0x01u8, 0x04u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x00u8, 0x05u8,
+        0x15u8, 0x00u8, 0x00u8, 0x00u8, 0x09u8, 0x00u8, 0x00u8, 0x00u8,
+        0x08u8, 0x00u8, 0x00u8, 0x00u8, 0xF4u8, 0x01u8, 0x00u8, 0x00u8,
+    ]
+    assert b65_replace_sid_match_slice(mut target, old_sid, new_sid)
+    let j: u64 = 0u64
+    while j < 24u64 {
+        assert target[j] == exp_target[j]
+        j = j + 1u64
+    }
+
+    // RtlDuplicateUnicodeString sizing/flags checks
+    let out_al: [u16; 1] = [0u16]
+    assert b65_dup_unicode_check(0x04u32, true, 10u16, mut out_al) == STATUS_INVALID_PARAMETER_B65
+    assert b65_dup_unicode_check(0x01u32, false, 10u16, mut out_al) == STATUS_INVALID_PARAMETER_B65
+    assert b65_dup_unicode_check(0x02u32, true, 0u16, mut out_al) == STATUS_INVALID_PARAMETER_B65
+    assert b65_dup_unicode_check(0x01u32, true, 0xFFFEu16, mut out_al) == STATUS_NAME_TOO_LONG_B65
+    assert b65_dup_unicode_check(0x01u32, true, 0u16, mut out_al) == 0i32 && out_al[0u64] == 0u16
+    assert b65_dup_unicode_check(0x03u32, true, 0u16, mut out_al) == 0i32 && out_al[0u64] == 2u16
+    assert b65_dup_unicode_check(0x01u32, true, 8u16, mut out_al) == 0i32 && out_al[0u64] == 10u16
+    assert b65_dup_unicode_check(0x00u32, true, 8u16, mut out_al) == 0i32 && out_al[0u64] == 8u16
+}
+
