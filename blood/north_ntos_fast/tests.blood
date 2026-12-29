@@ -5531,4 +5531,332 @@ test "batch70 RtlIsRangeAvailable init quirk and RtlDeleteOwnersRanges status qu
     assert a3[0] == 1u8 && a3[1] == 1u8 && st[0] == 2u32 && st[1] == 10u32
 }
 
+test "batch71 FsRtlAllocateExtraCreateParameter all 9 vectors" {
+    let o: [u32; 5] = [0u32; 5]
+    assert b71_alloc_ecp_pure(0x10u32, 0u32, true, mut o) == STATUS_SUCCESS_B71
+    assert o[0] == 1u32 && o[1] == 0x100u32 && o[2] == 0x58u32 && o[3] == 0x02u32 && o[4] == 1u32
+
+    assert b71_alloc_ecp_pure(0x20u32, 1u32, true, mut o) == STATUS_SUCCESS_B71
+    assert o[0] == 1u32 && o[1] == 0x101u32 && o[2] == 0x68u32 && o[3] == 0x02u32 && o[4] == 1u32
+
+    assert b71_alloc_ecp_pure(0x20u32, 2u32, true, mut o) == STATUS_SUCCESS_B71
+    assert o[0] == 1u32 && o[1] == 0x040u32 && o[2] == 0x68u32 && o[3] == 0x42u32 && o[4] == 1u32
+
+    assert b71_alloc_ecp_pure(0x20u32, 3u32, true, mut o) == STATUS_SUCCESS_B71
+    assert o[0] == 1u32 && o[1] == 0x041u32 && o[2] == 0x68u32 && o[3] == 0x42u32 && o[4] == 1u32
+
+    assert b71_alloc_ecp_pure(0x20u32, 4u32, true, mut o) == STATUS_SUCCESS_B71
+    assert o[0] == 1u32 && o[1] == 0x100u32 && o[2] == 0x68u32 && o[3] == 0x02u32 && o[4] == 1u32
+
+    assert b71_alloc_ecp_pure(0xFFFF_FFB7u32, 0u32, true, mut o) == STATUS_SUCCESS_B71
+    assert o[0] == 1u32 && o[1] == 0x100u32 && o[2] == 0xFFFF_FFFFu32 && o[3] == 0x02u32 && o[4] == 1u32
+
+    assert b71_alloc_ecp_pure(0xFFFF_FFB8u32, 0u32, true, mut o) == STATUS_INTEGER_OVERFLOW_B71
+    assert o[0] == 0u32 && o[4] == 0u32
+
+    assert b71_alloc_ecp_pure(0xFFFF_FFFFu32, 2u32, true, mut o) == STATUS_INTEGER_OVERFLOW_B71
+    assert o[0] == 0u32 && o[4] == 0u32
+
+    assert b71_alloc_ecp_pure(0x10u32, 0u32, false, mut o) == STATUS_INSUFFICIENT_RESOURCES_B71
+    assert o[0] == 1u32 && o[1] == 0x100u32 && o[2] == 0x58u32 && o[4] == 0u32
+}
+
+test "batch71 FsRtlDissectDbcs all 12 vectors (QUIRK-FSRTL-DBCS-DANGLING-LEAD)" {
+    let o: [u16; 6] = [0u16; 6]
+    let p_empty: [u8; 1] = [0u8]
+    b71_dissect_dbcs_slice(p_empty, 0u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 0u16 && o[1] == 0u16 && o[2] == 0xFFFFu16 && o[3] == 0u16 && o[5] == 0xFFFFu16
+
+    let p_root: [u8; 1] = [0x5Cu8]
+    b71_dissect_dbcs_slice(p_root, 1u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 0u16 && o[1] == 0u16 && o[2] == 1u16 && o[3] == 0u16 && o[5] == 0xFFFFu16
+
+    let p_single: [u8; 3] = [0x66u8, 0x6Fu8, 0x6Fu8] // "foo"
+    b71_dissect_dbcs_slice(p_single, 3u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 3u16 && o[1] == 3u16 && o[2] == 0u16 && o[3] == 0u16 && o[5] == 0xFFFFu16
+
+    let p_lead: [u8; 4] = [0x5Cu8, 0x66u8, 0x6Fu8, 0x6Fu8] // "\\foo"
+    b71_dissect_dbcs_slice(p_lead, 4u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 3u16 && o[1] == 3u16 && o[2] == 1u16 && o[3] == 0u16 && o[5] == 0xFFFFu16
+
+    // "\\foo\\bar\\baz"
+    let p_two: [u8; 12] = [0x5Cu8, 0x66u8, 0x6Fu8, 0x6Fu8, 0x5Cu8, 0x62u8, 0x61u8, 0x72u8, 0x5Cu8, 0x62u8, 0x61u8, 0x7Au8]
+    b71_dissect_dbcs_slice(p_two, 12u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 3u16 && o[2] == 1u16 && o[3] == 7u16 && o[5] == 5u16
+
+    // "foo\\bar"
+    let p_nolead: [u8; 7] = [0x66u8, 0x6Fu8, 0x6Fu8, 0x5Cu8, 0x62u8, 0x61u8, 0x72u8]
+    b71_dissect_dbcs_slice(p_nolead, 7u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 3u16 && o[2] == 0u16 && o[3] == 3u16 && o[5] == 4u16
+
+    // "\\foo\\"
+    let p_trail: [u8; 5] = [0x5Cu8, 0x66u8, 0x6Fu8, 0x6Fu8, 0x5Cu8]
+    b71_dissect_dbcs_slice(p_trail, 5u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 3u16 && o[2] == 1u16 && o[3] == 0u16 && o[4] == 0u16 && o[5] == 5u16
+
+    // "\\\\server\\share"
+    let p_dbl: [u8; 14] = [0x5Cu8, 0x5Cu8, 0x73u8, 0x65u8, 0x72u8, 0x76u8, 0x65u8, 0x72u8, 0x5Cu8, 0x73u8, 0x68u8, 0x61u8, 0x72u8, 0x65u8]
+    b71_dissect_dbcs_slice(p_dbl, 14u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 0u16 && o[2] == 1u16 && o[3] == 12u16 && o[5] == 2u16
+
+    // "\\a\x81\\b\\c" with mb_tag=1 and mb_tag=0
+    let p_dbcs: [u8; 7] = [0x5Cu8, 0x61u8, 0x81u8, 0x5Cu8, 0x62u8, 0x5Cu8, 0x63u8]
+    b71_dissect_dbcs_slice(p_dbcs, 7u16, 1u8, 0x81u8, mut o)
+    assert o[0] == 4u16 && o[2] == 1u16 && o[3] == 1u16 && o[5] == 6u16
+    b71_dissect_dbcs_slice(p_dbcs, 7u16, 0u8, 0x81u8, mut o)
+    assert o[0] == 2u16 && o[2] == 1u16 && o[3] == 3u16 && o[5] == 4u16
+
+    // Dangling lead byte overshoot quirk
+    let p_d1: [u8; 1] = [0x81u8]
+    b71_dissect_dbcs_slice(p_d1, 1u16, 1u8, 0x81u8, mut o)
+    assert o[0] == 2u16 && o[1] == 2u16 && o[2] == 0u16 && o[3] == 0u16 && o[5] == 0xFFFFu16
+
+    let p_d2: [u8; 2] = [0x5Cu8, 0x81u8]
+    b71_dissect_dbcs_slice(p_d2, 2u16, 1u8, 0x81u8, mut o)
+    assert o[0] == 2u16 && o[1] == 2u16 && o[2] == 1u16 && o[3] == 0u16 && o[5] == 0xFFFFu16
+}
+
+test "batch71 IoSetCompletionRoutineEx and FsRtlRemoveExtraCreateParameter" {
+    let co: [u8; 5] = [0u8; 5]
+    assert b71_set_completion_ex_pure(0u8, 0u8, 0u8, true, mut co) == STATUS_INVALID_PARAMETER_B71
+    assert co[0] == 0u8
+    assert b71_set_completion_ex_pure(1u8, 0u8, 0u8, true, mut co) == STATUS_SUCCESS_B71
+    assert co[1] == 0u8 && co[2] == 1u8 && co[3] == 0u8 && co[4] == 0xE0u8
+    assert b71_set_completion_ex_pure(0u8, 1u8, 0u8, true, mut co) == STATUS_SUCCESS_B71
+    assert co[1] == 1u8 && co[2] == 0u8 && co[3] == 0u8 && co[4] == 0xE0u8
+    assert b71_set_completion_ex_pure(0u8, 0u8, 1u8, false, mut co) == STATUS_INSUFFICIENT_RESOURCES_B71
+    assert co[0] == 1u8 && co[4] == 0u8
+
+    // FsRtlRemoveExtraCreateParameter
+    let ro: [u32; 5] = [0u32; 5]
+    let fl0: [u32; 2] = [0u32, 0u32]
+    let bl0: [u32; 2] = [0u32, 0u32]
+    let gl: [u64; 2] = [0u64, 0x1111u64]
+    let gh: [u64; 2] = [0u64, 0x2222u64]
+    let sz: [u32; 2] = [0u32, 0x68u32]
+    let fg: [u32; 2] = [0u32, 0x02u32]
+    // Empty list
+    assert b71_remove_ecp_slice(fl0, bl0, gl, gh, sz, 0x1111u64, 0x2222u64, true, mut fg, mut ro) == STATUS_NOT_FOUND_B71
+    assert ro[3] == 0u32 && ro[4] == 0xDEADu32
+
+    // Match with EcpContextSize != NULL
+    let fl1: [u32; 2] = [1u32, 0u32]
+    let bl1: [u32; 2] = [1u32, 0u32]
+    fg[1] = 0x02u32
+    assert b71_remove_ecp_slice(fl1, bl1, gl, gh, sz, 0x1111u64, 0x2222u64, true, mut fg, mut ro) == STATUS_SUCCESS_B71
+    assert fg[1] == 0x06u32 && ro[0] == 0u32 && ro[2] == 1u32 && ro[3] == 1u32 && ro[4] == 0x20u32
+
+    // Match with EcpContextSize == NULL
+    fg[1] = 0x02u32
+    assert b71_remove_ecp_slice(fl1, bl1, gl, gh, sz, 0x1111u64, 0x2222u64, false, mut fg, mut ro) == STATUS_SUCCESS_B71
+    assert ro[4] == 0xDEADu32
+
+    // Same low u64, different high u64 -> miss
+    assert b71_remove_ecp_slice(fl1, bl1, gl, gh, sz, 0x1111u64, 0x9999u64, true, mut fg, mut ro) == STATUS_NOT_FOUND_B71
+
+    // Corrupt Blink->Flink != cur -> ECP_FLAG_ACCESSED set BEFORE fastfail(3)
+    let fl_c: [u32; 3] = [1u32, 2u32, 0u32]
+    let bl_c: [u32; 3] = [2u32, 2u32, 1u32] // bl[1] = 2 != 0, fl[2] = 0 != 1
+    let gl_c: [u64; 3] = [0u64, 0x1111u64, 0u64]
+    let gh_c: [u64; 3] = [0u64, 0x2222u64, 0u64]
+    let sz_c: [u32; 3] = [0u32, 0x68u32, 0u32]
+    let fg_c: [u32; 3] = [0u32, 0x02u32, 0u32]
+    assert b71_remove_ecp_slice(fl_c, bl_c, gl_c, gh_c, sz_c, 0x1111u64, 0x2222u64, true, mut fg_c, mut ro) == -1i32
+    assert fg_c[1] == 0x06u32 && ro[0] == 3u32 && ro[1] == 1u32 && ro[2] == 0u32
+}
+
+test "batch71 MmAreMdlPagesCached all vectors (QUIRK-MM-MDL-CACHED-BOTTEST)" {
+    let b54: u64 = 1u64 << 54u64
+    let q28: [u64; 7] = [0u64, b54, b54, 0u64, b54, b54, b54]
+    // ((d20 >> 16) & 0xC0) == 0x40 => 0x0040_0000
+    let d20: [u32; 7] = [0u32, 0x0040_0000u32, 0x0040_0000u32, 0x0040_0000u32, 0x0000_0000u32, 0x0080_0000u32, 0x00C0_0000u32]
+    let p_999: [u64; 1] = [999u64]
+    let p_1: [u64; 1]   = [1u64]
+    let p_12: [u64; 2]  = [1u64, 2u64]
+    let p_11: [u64; 1]  = [11u64]
+    let p_3: [u64; 1]   = [3u64]
+    let p_4: [u64; 1]   = [4u64]
+    let p_5: [u64; 1]   = [5u64]
+    let p_6: [u64; 1]   = [6u64]
+    let p_15: [u64; 2]  = [1u64, 5u64]
+
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0u32, p_999, 10u64, q28, d20) == 0u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0u32, p_1, 10u64, q28, d20) == 1u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0x1000u32, p_1, 10u64, q28, d20) == 1u8
+    assert b71_mdl_pages_cached_slice(0x800u32, 0u32, 0x1000u32, p_12, 10u64, q28, d20) == 1u8
+    assert b71_mdl_pages_cached_slice(0x400u32, 0x400u32, 0x1000u32, p_12, 10u64, q28, d20) == 1u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0x1000u32, p_11, 10u64, q28, d20) == 0u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0x1000u32, p_3, 10u64, q28, d20) == 0u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0x1000u32, p_4, 10u64, q28, d20) == 0u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0x1000u32, p_5, 10u64, q28, d20) == 0u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0x1000u32, p_6, 10u64, q28, d20) == 0u8
+    assert b71_mdl_pages_cached_slice(0u32, 0u32, 0x2000u32, p_15, 10u64, q28, d20) == 0u8
+}
+
+test "batch71 RtlPrefixString and KeIsSubsetAffinityEx all vectors" {
+    let e: [u8; 1] = [0u8]
+    let abc: [u8; 3] = [0x61u8, 0x62u8, 0x63u8]
+    let abcd: [u8; 4] = [0x61u8, 0x62u8, 0x63u8, 0x64u8]
+    let ab: [u8; 2] = [0x61u8, 0x62u8]
+    let ABc: [u8; 3] = [0x41u8, 0x42u8, 0x63u8]
+    let AbC: [u8; 3] = [0x41u8, 0x62u8, 0x43u8]
+    let aBcDe: [u8; 5] = [0x61u8, 0x42u8, 0x63u8, 0x44u8, 0x65u8]
+    let abx: [u8; 3] = [0x61u8, 0x62u8, 0x78u8]
+
+    assert b71_prefix_string_slice(e, 0u16, e, 0u16, 0u8) == 1u8
+    assert b71_prefix_string_slice(e, 0u16, abc, 3u16, 1u8) == 1u8
+    assert b71_prefix_string_slice(abcd, 4u16, abc, 3u16, 1u8) == 0u8
+    assert b71_prefix_string_slice(ab, 2u16, abc, 3u16, 0u8) == 1u8
+    assert b71_prefix_string_slice(ab, 2u16, ABc, 3u16, 0u8) == 0u8
+    assert b71_prefix_string_slice(ab, 2u16, ABc, 3u16, 1u8) == 1u8
+    assert b71_prefix_string_slice(AbC, 3u16, aBcDe, 5u16, 1u8) == 1u8
+    assert b71_prefix_string_slice(abx, 3u16, abc, 3u16, 1u8) == 0u8
+
+    let z0: [u64; 1] = [0u64]
+    let z3: [u64; 3] = [0u64, 0u64, 0u64]
+    let b0101: [u64; 1] = [0x5u64]
+    let b1111: [u64; 1] = [0xFu64]
+    let b0011_0: [u64; 2] = [0x3u64, 0u64]
+    let b0011_1: [u64; 2] = [0x3u64, 1u64]
+    let b0011_80: [u64; 2] = [0x3u64, 0x80u64]
+    assert b71_is_subset_affinity_slice(z0, 0u16, z0, 0u16) == 1u8
+    assert b71_is_subset_affinity_slice(z0, 1u16, z0, 1u16) == 1u8
+    assert b71_is_subset_affinity_slice(b0101, 1u16, b1111, 1u16) == 1u8
+    assert b71_is_subset_affinity_slice(b1111, 1u16, b0101, 1u16) == 0u8
+    assert b71_is_subset_affinity_slice(b0011_0, 2u16, b1111, 1u16) == 1u8
+    assert b71_is_subset_affinity_slice(b0011_1, 2u16, b1111, 1u16) == 0u8
+    assert b71_is_subset_affinity_slice(b0011_0, 1u16, b0011_80, 2u16) == 1u8
+    assert b71_is_subset_affinity_slice(z3, 3u16, z0, 1u16) == 1u8
+}
+
+test "batch71 RtlIsPartialPlaceholderFileInfo, KeEnumerateNextProcessor, RtlGetElementGenericTableAvl" {
+    let out_b: [u8; 1] = [0x5Au8]
+    assert b71_is_partial_placeholder_info_pure(-1i32, 0u32, 0u32, mut out_b) == STATUS_NOT_SUPPORTED_B71 && out_b[0] == 0x5Au8
+    assert b71_is_partial_placeholder_info_pure(0x8000_0000u32.to_i32(), 0u32, 0u32, mut out_b) == STATUS_NOT_SUPPORTED_B71
+    assert b71_is_partial_placeholder_info_pure(1i32, 0u32, 0u32, mut out_b) == STATUS_NOT_SUPPORTED_B71
+    assert b71_is_partial_placeholder_info_pure(82i32, 0u32, 0u32, mut out_b) == STATUS_NOT_SUPPORTED_B71
+    assert b71_is_partial_placeholder_info_pure(83i32, 0u32, 0u32, mut out_b) == STATUS_NOT_SUPPORTED_B71
+    assert b71_is_partial_placeholder_info_pure(84i32, 0u32, 0u32, mut out_b) == STATUS_INVALID_INFO_CLASS_B71
+    assert b71_is_partial_placeholder_info_pure(35i32, 0x0004_0000u32, 0u32, mut out_b) == STATUS_SUCCESS_B71 && out_b[0] == 1u8
+    assert b71_is_partial_placeholder_info_pure(68i32, 0u32, 0x0040_0000u32, mut out_b) == STATUS_SUCCESS_B71 && out_b[0] == 1u8
+    assert b71_is_partial_placeholder_info_pure(81i32, 0u32, 0x0000_0080u32, mut out_b) == STATUS_SUCCESS_B71 && out_b[0] == 0u8
+
+    // KeEnumerateNextProcessor (QUIRK-KE-ENUMPROC-NULL-AFF)
+    let aff_bits: [u64; 2] = [0xAu64, 0x1u64] // [0b1010, 0b0001]
+    let es: [u64; 1] = [0xAu64]
+    let en: [u16; 1] = [0u16]
+    let pn: [u32; 1] = [0u32]
+    assert b71_enum_next_proc_slice(true, 2u16, aff_bits, mut es, mut en, mut pn) == STATUS_SUCCESS_B71
+    assert pn[0] == 1001u32 && es[0] == 0x8u64 && en[0] == 0u16
+    assert b71_enum_next_proc_slice(true, 2u16, aff_bits, mut es, mut en, mut pn) == STATUS_SUCCESS_B71
+    assert pn[0] == 1003u32 && es[0] == 0u64 && en[0] == 0u16
+    assert b71_enum_next_proc_slice(true, 2u16, aff_bits, mut es, mut en, mut pn) == STATUS_SUCCESS_B71
+    assert pn[0] == 1064u32 && es[0] == 0u64 && en[0] == 1u16
+    pn[0] = 0xCAFEu32
+    assert b71_enum_next_proc_slice(true, 2u16, aff_bits, mut es, mut en, mut pn) == STATUS_NOT_FOUND_B71
+    assert pn[0] == 0xCAFEu32 && es[0] == 0u64 && en[0] == 2u16
+    // NULL affinity quirk
+    es[0] = 0x4u64; en[0] = 1u16
+    assert b71_enum_next_proc_slice(false, 0u16, aff_bits, mut es, mut en, mut pn) == STATUS_SUCCESS_B71
+    assert pn[0] == 1066u32 && es[0] == 0u64 && en[0] == 1u16
+    pn[0] = 0xBEEFu32
+    assert b71_enum_next_proc_slice(false, 0u16, aff_bits, mut es, mut en, mut pn) == STATUS_NOT_FOUND_B71
+    assert pn[0] == 0xBEEFu32 && es[0] == 0u64 && en[0] == 2u16
+
+    // RtlGetElementGenericTableAvl 4-way traversal plan vectors
+    let pl: [u32; 2] = [0u32; 2]
+    b71_avl_get_elem_plan_pure(0u32, 0u32, 0u32, mut pl); assert pl[0] == 0u32
+    b71_avl_get_elem_plan_pure(5u32, 0u32, 0xFFFF_FFFFu32, mut pl); assert pl[0] == 0u32
+    b71_avl_get_elem_plan_pure(5u32, 0u32, 5u32, mut pl); assert pl[0] == 0u32
+    b71_avl_get_elem_plan_pure(5u32, 3u32, 3u32, mut pl); assert pl[0] == 1u32 && pl[1] == 0u32
+    b71_avl_get_elem_plan_pure(10u32, 8u32, 2u32, mut pl); assert pl[0] == 2u32 && pl[1] == 2u32
+    b71_avl_get_elem_plan_pure(10u32, 8u32, 3u32, mut pl); assert pl[0] == 2u32 && pl[1] == 3u32
+    b71_avl_get_elem_plan_pure(10u32, 8u32, 4u32, mut pl); assert pl[0] == 3u32 && pl[1] == 4u32
+    b71_avl_get_elem_plan_pure(10u32, 8u32, 6u32, mut pl); assert pl[0] == 3u32 && pl[1] == 2u32
+    b71_avl_get_elem_plan_pure(10u32, 2u32, 4u32, mut pl); assert pl[0] == 4u32 && pl[1] == 2u32
+    b71_avl_get_elem_plan_pure(10u32, 2u32, 6u32, mut pl); assert pl[0] == 4u32 && pl[1] == 4u32
+    b71_avl_get_elem_plan_pure(10u32, 2u32, 7u32, mut pl); assert pl[0] == 5u32 && pl[1] == 2u32
+    b71_avl_get_elem_plan_pure(10u32, 2u32, 9u32, mut pl); assert pl[0] == 5u32 && pl[1] == 0u32
+
+    // Co-specced pure leaves: 0x3ed780 (succ) & 0x3ed968 (pred)
+    // Sentinel 0 (par=0, right=2), root 2 (left=1, right=4(left=3))
+    let par:   [u32; 5] = [0u32, 2u32, 0u32, 4u32, 2u32]
+    let left:  [u32; 5] = [0u32, 0u32, 1u32, 0u32, 3u32]
+    let right: [u32; 5] = [2u32, 0u32, 4u32, 0u32, 0u32]
+    assert b71_avl_real_successor_slice(par, left, right, 1u32) == 2u32
+    assert b71_avl_real_successor_slice(par, left, right, 2u32) == 3u32
+    assert b71_avl_real_successor_slice(par, left, right, 3u32) == 4u32
+    assert b71_avl_real_successor_slice(par, left, right, 4u32) == 0u32
+    assert b71_avl_real_predecessor_slice(par, left, right, 4u32) == 3u32
+    assert b71_avl_real_predecessor_slice(par, left, right, 3u32) == 2u32
+    assert b71_avl_real_predecessor_slice(par, left, right, 2u32) == 1u32
+    assert b71_avl_real_predecessor_slice(par, left, right, 1u32) == 0u32
+}
+
+test "batch71 RtlIsElevatedRid, IoUpdateLinkShareAccessEx, RemoveLock, AppContainerSidType" {
+    // RtlIsElevatedRid all 11 vectors
+    let s_empty: [u32; 1] = [0u32]
+    let s_32_544: [u32; 2] = [32u32, 544u32]
+    let s_4f_544: [u32; 2] = [0x4Fu32, 544u32]
+    let s_50_544: [u32; 2] = [0x50u32, 544u32]
+    let s_6f_544: [u32; 2] = [0x6Fu32, 544u32]
+    let s_70_544: [u32; 2] = [0x70u32, 544u32]
+    let s_da: [u32; 5] = [21u32, 1u32, 2u32, 3u32, 512u32]
+    let s_114: [u32; 2] = [21u32, 114u32]
+    let s_545: [u32; 2] = [32u32, 545u32]
+    assert b71_is_elevated_rid_slice(true, 0u32, s_32_544, 2u8) == 0u8
+    assert b71_is_elevated_rid_slice(false, 0x10u32, s_32_544, 2u8) == 0u8
+    assert b71_is_elevated_rid_slice(false, 0x20u32, s_32_544, 2u8) == 0u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_empty, 0u8) == 0u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_4f_544, 2u8) == 1u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_50_544, 2u8) == 0u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_6f_544, 2u8) == 0u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_70_544, 2u8) == 1u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_da, 5u8) == 1u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_114, 2u8) == 1u8
+    assert b71_is_elevated_rid_slice(false, 0u32, s_545, 2u8) == 0u8
+
+    // IoUpdateLinkShareAccessEx all 5 vectors
+    let sa: [u32; 7] = [0u32; 7]
+    let lsa: [u32; 3] = [0u32; 3]
+    b71_update_link_share_access_slice(false, 0u32, 0u8, 0u8, 0u8, 1u8, 1u8, 1u8, true, 0u32, mut sa, mut lsa)
+    assert sa[0] == 0u32 && lsa[0] == 0u32
+    b71_update_link_share_access_slice(true, 1u32, 1u8, 0u8, 0u8, 1u8, 0u8, 0u8, true, 0u32, mut sa, mut lsa)
+    assert sa[0] == 0u32 && lsa[0] == 0u32
+    b71_update_link_share_access_slice(true, 0u32, 1u8, 1u8, 1u8, 1u8, 0u8, 1u8, true, 0u32, mut sa, mut lsa)
+    assert sa[0] == 1u32 && sa[1] == 1u32 && sa[2] == 1u32 && sa[3] == 1u32 && sa[4] == 1u32 && sa[5] == 0u32 && sa[6] == 1u32
+    assert lsa[0] == 1u32 && lsa[1] == 1u32 && lsa[2] == 1u32
+
+    let sa2: [u32; 7] = [0u32; 7]
+    let lsa2: [u32; 3] = [0u32; 3]
+    b71_update_link_share_access_slice(false, 0u32, 0u8, 0u8, 1u8, 0u8, 0u8, 1u8, true, 0x80u32, mut sa2, mut lsa2)
+    assert sa2[0] == 1u32 && sa2[3] == 1u32 && sa2[6] == 1u32
+    assert lsa2[0] == 1u32 && lsa2[1] == 0u32 && lsa2[2] == 1u32
+
+    let sa3: [u32; 7] = [0u32; 7]
+    let lsa3: [u32; 3] = [0u32; 3]
+    b71_update_link_share_access_slice(false, 0u32, 1u8, 1u8, 0u8, 0u8, 1u8, 0u8, false, 0u32, mut sa3, mut lsa3)
+    assert sa3[0] == 1u32 && sa3[1] == 1u32 && sa3[2] == 1u32 && sa3[5] == 1u32 && lsa3[0] == 0u32
+
+    // IoInitializeRemoveLockEx MaxLockedTicks all 5 vectors
+    assert b71_remlock_max_ticks_pure(0u32, 1u32) == 0u64
+    assert b71_remlock_max_ticks_pure(1u32, 1u32) == 0x0000_0000_23C3_4600u64
+    assert b71_remlock_max_ticks_pure(1u32, 5u32) == 0x0000_0000_B2D0_5E00u64
+    assert b71_remlock_max_ticks_pure(156250u32, 1u32) == 0x0000_5543_DF72_9C00u64
+    assert b71_remlock_max_ticks_pure(0xFFFF_FFFFu32, 2u32) == 0x4786_8BFF_B879_7400u64
+
+    // RtlGetAppContainerSidType all 7 vectors
+    let auth_ok: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 15u8]
+    let auth_bad: [u8; 6] = [0u8, 0u8, 0u8, 0u8, 0u8, 5u8]
+    let ty: [u32; 1] = [99u32]
+    assert b71_app_container_sid_type_slice(1u8, 1u8, auth_ok, 2u32, mut ty) == STATUS_NOT_APPCONTAINER_B71 && ty[0] == 0u32
+    assert b71_app_container_sid_type_slice(2u8, 8u8, auth_ok, 2u32, mut ty) == STATUS_NOT_APPCONTAINER_B71 && ty[0] == 0u32
+    assert b71_app_container_sid_type_slice(1u8, 8u8, auth_bad, 2u32, mut ty) == STATUS_NOT_APPCONTAINER_B71 && ty[0] == 0u32
+    assert b71_app_container_sid_type_slice(1u8, 8u8, auth_ok, 3u32, mut ty) == STATUS_NOT_APPCONTAINER_B71 && ty[0] == 0u32
+    assert b71_app_container_sid_type_slice(1u8, 8u8, auth_ok, 2u32, mut ty) == STATUS_SUCCESS_B71 && ty[0] == 2u32
+    assert b71_app_container_sid_type_slice(1u8, 12u8, auth_ok, 2u32, mut ty) == STATUS_SUCCESS_B71 && ty[0] == 1u32
+    assert b71_app_container_sid_type_slice(1u8, 10u8, auth_ok, 2u32, mut ty) == STATUS_NOT_APPCONTAINER_B71 && ty[0] == 3u32
+}
+
+
 

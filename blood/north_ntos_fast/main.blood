@@ -744,5 +744,22 @@ pub fn main() {
     let _ = nb_fast_rtl_delete_owners_ranges(0u64, 0u64)
     let _ = nb_fast_rtl_get_element_generic_table(0u64, 0u32)
     }
+    if true {
+    let _ = nb_fast_fsrtl_allocate_extra_create_parameter(0u64, 0u32, 0u32, 0u64, 0u32, 0u64)
+    let _ = nb_fast_io_set_completion_routine_ex(0u64, 0u64, 0u64, 0u64, 0u8, 0u8, 0u8)
+    let _ = nb_fast_fsrtl_remove_extra_create_parameter(0u64, 0u64, 0u64, 0u64)
+    nb_fast_io_update_link_share_access_ex(0u64, 0u64, 0u64, 0u32)
+    nb_fast_io_initialize_remove_lock_ex(0u64, 0u32, 0u32, 0u32, 0u32)
+    let _ = nb_fast_mm_are_mdl_pages_cached(0u64)
+    let _ = nb_fast_rtl_prefix_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_is_partial_placeholder_file_info(0u64, 0i32, 0u64)
+    let _ = nb_fast_sub_1403ed780(0u64)
+    let _ = nb_fast_sub_1403ed968(0u64)
+    let _ = nb_fast_rtl_get_element_generic_table_avl(0u64, 0u32)
+    let _ = nb_fast_ke_is_subset_affinity_ex(0u64, 0u64)
+    let _ = nb_fast_ke_enumerate_next_processor(0u64, 0u64)
+    let _ = nb_fast_rtl_is_elevated_rid(0u64)
+    let _ = nb_fast_rtl_get_app_container_sid_type(0u64, 0u64)
+    }
     }
 }
