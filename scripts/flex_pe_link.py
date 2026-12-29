@@ -6936,6 +6936,7 @@ def _build_nb_fast_sysv_obj(
         return f"{nm} = internal {rest}"
 
     t2 = re.sub(r"^@\.(?:site_\.fn_|fn_)[A-Za-z0-9_.$]+ = [^\n]*\n", "", t2, flags=re.MULTILINE)
+    t2 = re.sub(r"\bptr @\.site_\.fn_[A-Za-z0-9_.$]+\b", "ptr null", t2)
     t2 = re.sub(r"^(@\"?[A-Za-z0-9_.$]+\"?)\s*=\s*([^\n]+)", _fix_glb, t2, flags=re.MULTILINE)
     if sysv_syms:
         def _fix_icall(m: re.Match[str]) -> str:
