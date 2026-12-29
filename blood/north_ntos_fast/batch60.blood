@@ -1,0 +1,1513 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-60 (per analysis/specs/NT-BATCH60-0001.md):
+//   7 functions across G1-G4:
+//
+//   G1 — Intrusive Red-Black Tree (RTL_RB_TREE, NT-BATCH60-0001..0002):
+//     0x34db40  RtlRbInsertNodeEx  (argc=4)
+//     0x34e1e0  RtlRbRemoveNode    (argc=2)
+//
+//   G2 — UTF-8 / UTF-16LE Conversion (NT-BATCH60-0003..0004, BOTH require _NB_FAST_ARGC_GT4):
+//     0x89a7b0  RtlUTF8ToUnicodeN  (argc=5, QUIRK-RTL-UTF8TOU-01/02)
+//     0x89a340  RtlUnicodeToUTF8N  (argc=5, QUIRK-RTL-UTOTF8-01/02)
+//
+//   G3 — ASCII IPv6 Address String Parsers (NT-BATCH60-0005..0006):
+//     0x4a9a00  RtlIpv6StringToAddressA    (argc=3, shares b59_parse_ipv6_mem)
+//     0x5eac20  RtlIpv6StringToAddressExA  (argc=4, shares b59_parse_ipv6_ex_mem)
+//
+//   G4 — Version Verification (NT-BATCH60-0007):
+//     0x4577b0  RtlVerifyVersionInfo  (argc=3, calls RtlGetVersion @ 0xa27900,
+//                                      QUIRK-RTL-VERIFYVER-01)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B60_RTL_GET_VERSION: u64 = 0x00A2_7900u64
+
+pub const STATUS_SUCCESS_B60: i32 = 0i32
+pub const STATUS_SOME_NOT_MAPPED_B60: i32 = 0x0000_0107i32
+pub const STATUS_INVALID_PARAMETER_B60: i32 = 0xC000_000Du32.to_i32()
+pub const STATUS_BUFFER_TOO_SMALL_B60: i32 = 0xC000_0023u32.to_i32()
+pub const STATUS_REVISION_MISMATCH_B60: i32 = 0xC000_0059u32.to_i32()
+pub const STATUS_INVALID_PARAMETER_4_B60: i32 = 0xC000_00F2u32.to_i32()
+pub const STATUS_INVALID_PARAMETER_5_B60: i32 = 0xC000_00F3u32.to_i32()
+
+pub const FAST_FAIL_CORRUPT_RB_B60: u32 = 0x1Du32
+
+// ============================================================================
+// G1 — Intrusive Red-Black Tree (RTL_RB_TREE, NT-BATCH60-0001..0002)
+// ============================================================================
+
+@overflow(wrap)
+priv fn b60_rb_xor_opt(base: u64, ptr_or_raw: u64, encoded: bool) -> u64 {
+    if !encoded || ptr_or_raw == 0u64 {
+        ptr_or_raw
+    } else {
+        ptr_or_raw ^ base
+    }
+}
+
+@overflow(wrap)
+priv fn b60_rb_dec_min(tree: u64, raw: u64, encoded: bool) -> u64 {
+    b60_rb_xor_opt(tree, raw & 0xFFFF_FFFF_FFFF_FFFEu64, encoded)
+}
+
+@overflow(wrap)
+priv fn b60_rb_enc_min(tree: u64, ptr: u64, encoded: bool) -> u64 {
+    let p = b60_rb_xor_opt(tree, ptr, encoded)
+    if encoded { p | 1u64 } else { p }
+}
+
+@overflow(wrap)
+priv fn b60_rb_dec_parent(node: u64, raw: u64, encoded: bool) -> u64 {
+    b60_rb_xor_opt(node, raw & 0xFFFF_FFFF_FFFF_FFFCu64, encoded)
+}
+
+@overflow(wrap)
+priv fn b60_rb_enc_parent(node: u64, parent: u64, is_red: bool, encoded: bool) -> u64 {
+    let p = b60_rb_xor_opt(node, parent, encoded)
+    if is_red { p | 1u64 } else { p }
+}
+
+@overflow(wrap)
+priv fn b60_rb_is_red(pv_raw: u64) -> bool {
+    (pv_raw & 1u64) != 0u64
+}
+
+@overflow(wrap)
+priv fn b60_rb_child_off(side: u64) -> u64 {
+    if side != 0u64 { 8u64 } else { 0u64 }
+}
+
+@overflow(wrap)
+priv fn b60_rb_get_child(node: u64, side: u64, encoded: bool) -> u64 needs { Hal } {
+    b60_rb_xor_opt(node, Hal.raw_load_u64(node + b60_rb_child_off(side)), encoded)
+}
+
+@overflow(wrap)
+priv fn b60_rb_set_child(node: u64, side: u64, child: u64, encoded: bool) needs { Hal } {
+    Hal.raw_store_u64(node + b60_rb_child_off(side), b60_rb_xor_opt(node, child, encoded))
+}
+
+@overflow(wrap)
+priv fn b60_rb_set_parent_keep_color(node: u64, parent: u64, encoded: bool) needs { Hal } {
+    let red = b60_rb_is_red(Hal.raw_load_u64(node + 16u64))
+    Hal.raw_store_u64(node + 16u64, b60_rb_enc_parent(node, parent, red, encoded))
+}
+
+@overflow(wrap)
+priv fn b60_rb_set_color(node: u64, is_red: bool) needs { Hal } {
+    let raw = Hal.raw_load_u64(node + 16u64) & 0xFFFF_FFFF_FFFF_FFFEu64
+    Hal.raw_store_u64(node + 16u64, if is_red { raw | 1u64 } else { raw })
+}
+
+// dir == 0: rotate left (pivot y = x.Right); dir == 1: rotate right (pivot y = x.Left).
+@overflow(wrap)
+priv fn b60_rb_rotate(tree: u64, x: u64, dir: u64, encoded: bool) needs { Hal } {
+    let opp = 1u64 - dir
+    let y = b60_rb_get_child(x, opp, encoded)
+    if y == 0u64 {
+        return
+    }
+    let beta = b60_rb_get_child(y, dir, encoded)
+    b60_rb_set_child(x, opp, beta, encoded)
+    if beta != 0u64 {
+        b60_rb_set_parent_keep_color(beta, x, encoded)
+    }
+    let xp = b60_rb_dec_parent(x, Hal.raw_load_u64(x + 16u64), encoded)
+    if xp == 0u64 {
+        Hal.raw_store_u64(tree, b60_rb_xor_opt(tree, y, encoded))
+    } else if b60_rb_get_child(xp, 0u64, encoded) == x {
+        b60_rb_set_child(xp, 0u64, y, encoded)
+    } else {
+        b60_rb_set_child(xp, 1u64, y, encoded)
+    }
+    b60_rb_set_parent_keep_color(y, xp, encoded)
+    b60_rb_set_child(y, dir, x, encoded)
+    b60_rb_set_parent_keep_color(x, y, encoded)
+}
+
+@export("nb_fast_RtlRbInsertNodeEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_rb_insert_node_ex(
+    tree: u64,
+    parent: u64,
+    right: u8,
+    node: u64,
+) needs { Hal } {
+    Hal.raw_store_u64(node, 0u64)
+    Hal.raw_store_u64(node + 8u64, 0u64)
+    let encoded = (Hal.raw_load_u64(tree + 8u64) & 1u64) != 0u64
+    if parent == 0u64 {
+        Hal.raw_store_u64(tree, b60_rb_xor_opt(tree, node, encoded))
+        Hal.raw_store_u64(tree + 8u64, b60_rb_enc_min(tree, node, encoded))
+        Hal.raw_store_u64(node + 16u64, 0u64)
+        return
+    }
+    // QUIRK-RTL-RB-01: normalize BOOLEAN to 0/1 rather than indexing [parent + r8b * 8].
+    let side: u64 = if right != 0u8 { 1u64 } else { 0u64 }
+    b60_rb_set_child(parent, side, node, encoded)
+    Hal.raw_store_u64(node + 16u64, b60_rb_enc_parent(node, parent, true, encoded))
+    if side == 0u64 && b60_rb_dec_min(tree, Hal.raw_load_u64(tree + 8u64), encoded) == parent {
+        Hal.raw_store_u64(tree + 8u64, b60_rb_enc_min(tree, node, encoded))
+    }
+
+    let z = node
+    while true {
+        let p = b60_rb_dec_parent(z, Hal.raw_load_u64(z + 16u64), encoded)
+        if p == 0u64 || !b60_rb_is_red(Hal.raw_load_u64(p + 16u64)) {
+            break
+        }
+        let g = b60_rb_dec_parent(p, Hal.raw_load_u64(p + 16u64), encoded)
+        if g == 0u64 {
+            b60_rb_set_color(p, false)
+            break
+        }
+        let p_side: u64 = if b60_rb_get_child(g, 0u64, encoded) == p { 0u64 } else { 1u64 }
+        let u = b60_rb_get_child(g, 1u64 - p_side, encoded)
+        if u != 0u64 && b60_rb_is_red(Hal.raw_load_u64(u + 16u64)) {
+            b60_rb_set_color(p, false)
+            b60_rb_set_color(u, false)
+            let gp = b60_rb_dec_parent(g, Hal.raw_load_u64(g + 16u64), encoded)
+            if gp != 0u64 {
+                b60_rb_set_color(g, true)
+                z = g
+            } else {
+                break
+            }
+        } else {
+            let z_side: u64 = if b60_rb_get_child(p, 0u64, encoded) == z { 0u64 } else { 1u64 }
+            if z_side != p_side {
+                b60_rb_rotate(tree, p, p_side, encoded)
+                z = p
+                p = b60_rb_dec_parent(z, Hal.raw_load_u64(z + 16u64), encoded)
+            }
+            b60_rb_set_color(p, false)
+            b60_rb_set_color(g, true)
+            b60_rb_rotate(tree, g, 1u64 - p_side, encoded)
+            break
+        }
+    }
+}
+
+@export("nb_fast_RtlRbRemoveNode")
+@overflow(wrap)
+pub fn nb_fast_rtl_rb_remove_node(tree: u64, node: u64) needs { Hal } {
+    let encoded = (Hal.raw_load_u64(tree + 8u64) & 1u64) != 0u64
+    let left = b60_rb_get_child(node, 0u64, encoded)
+    let right = b60_rb_get_child(node, 1u64, encoded)
+
+    let removed_is_red = false
+    let fix_node: u64 = 0u64
+    let fix_parent: u64 = 0u64
+    let fix_side: u64 = 0u64
+
+    if left == 0u64 || right == 0u64 {
+        let child: u64 = if left == 0u64 { right } else { left }
+        let np_raw = Hal.raw_load_u64(node + 16u64)
+        let parent = b60_rb_dec_parent(node, np_raw, encoded)
+        removed_is_red = b60_rb_is_red(np_raw)
+        fix_node = child
+        fix_parent = parent
+        if parent == 0u64 {
+            if b60_rb_xor_opt(tree, Hal.raw_load_u64(tree), encoded) != node {
+                Hal.fastfail(FAST_FAIL_CORRUPT_RB_B60)
+                return
+            }
+            Hal.raw_store_u64(tree, b60_rb_xor_opt(tree, child, encoded))
+            if child != 0u64 {
+                Hal.raw_store_u64(child + 16u64, 0u64)
+            }
+            if b60_rb_dec_min(tree, Hal.raw_load_u64(tree + 8u64), encoded) == node {
+                Hal.raw_store_u64(tree + 8u64, b60_rb_enc_min(tree, child, encoded))
+            }
+        } else {
+            if b60_rb_get_child(parent, 0u64, encoded) == node {
+                fix_side = 0u64
+                b60_rb_set_child(parent, 0u64, child, encoded)
+                if b60_rb_dec_min(tree, Hal.raw_load_u64(tree + 8u64), encoded) == node {
+                    let new_min: u64 = if child != 0u64 { child } else { parent }
+                    Hal.raw_store_u64(tree + 8u64, b60_rb_enc_min(tree, new_min, encoded))
+                }
+            } else if b60_rb_get_child(parent, 1u64, encoded) == node {
+                fix_side = 1u64
+                b60_rb_set_child(parent, 1u64, child, encoded)
+            } else {
+                Hal.fastfail(FAST_FAIL_CORRUPT_RB_B60)
+                return
+            }
+            if child != 0u64 {
+                b60_rb_set_parent_keep_color(child, parent, encoded)
+            }
+        }
+    } else {
+        // Two children: physically splice in-order successor y into node's slot.
+        let y = right
+        while true {
+            let yl = b60_rb_get_child(y, 0u64, encoded)
+            if yl == 0u64 {
+                break
+            }
+            y = yl
+        }
+        let np_raw = Hal.raw_load_u64(node + 16u64)
+        let node_parent = b60_rb_dec_parent(node, np_raw, encoded)
+        let node_is_red = b60_rb_is_red(np_raw)
+        let yp_raw = Hal.raw_load_u64(y + 16u64)
+        let y_old_parent = b60_rb_dec_parent(y, yp_raw, encoded)
+        removed_is_red = b60_rb_is_red(yp_raw)
+        let y_right = b60_rb_get_child(y, 1u64, encoded)
+        fix_node = y_right
+
+        if node_parent == 0u64 {
+            if b60_rb_xor_opt(tree, Hal.raw_load_u64(tree), encoded) != node {
+                Hal.fastfail(FAST_FAIL_CORRUPT_RB_B60)
+                return
+            }
+            Hal.raw_store_u64(tree, b60_rb_xor_opt(tree, y, encoded))
+        } else if b60_rb_get_child(node_parent, 0u64, encoded) == node {
+            b60_rb_set_child(node_parent, 0u64, y, encoded)
+        } else if b60_rb_get_child(node_parent, 1u64, encoded) == node {
+            b60_rb_set_child(node_parent, 1u64, y, encoded)
+        } else {
+            Hal.fastfail(FAST_FAIL_CORRUPT_RB_B60)
+            return
+        }
+
+        if y == right {
+            fix_parent = y
+            fix_side = 1u64
+        } else {
+            b60_rb_set_child(y_old_parent, 0u64, y_right, encoded)
+            if y_right != 0u64 {
+                b60_rb_set_parent_keep_color(y_right, y_old_parent, encoded)
+            }
+            b60_rb_set_child(y, 1u64, right, encoded)
+            b60_rb_set_parent_keep_color(right, y, encoded)
+            fix_parent = y_old_parent
+            fix_side = 0u64
+        }
+        b60_rb_set_child(y, 0u64, left, encoded)
+        b60_rb_set_parent_keep_color(left, y, encoded)
+        Hal.raw_store_u64(y + 16u64, b60_rb_enc_parent(y, node_parent, node_is_red, encoded))
+    }
+
+    if !removed_is_red {
+        while fix_parent != 0u64 {
+            if fix_node != 0u64 && b60_rb_is_red(Hal.raw_load_u64(fix_node + 16u64)) {
+                break
+            }
+            let s = b60_rb_get_child(fix_parent, 1u64 - fix_side, encoded)
+            if s == 0u64 {
+                break
+            }
+            if b60_rb_is_red(Hal.raw_load_u64(s + 16u64)) {
+                b60_rb_set_color(s, false)
+                b60_rb_set_color(fix_parent, true)
+                b60_rb_rotate(tree, fix_parent, fix_side, encoded)
+                s = b60_rb_get_child(fix_parent, 1u64 - fix_side, encoded)
+                if s == 0u64 {
+                    break
+                }
+            }
+            let near = b60_rb_get_child(s, fix_side, encoded)
+            let far = b60_rb_get_child(s, 1u64 - fix_side, encoded)
+            let near_red = near != 0u64 && b60_rb_is_red(Hal.raw_load_u64(near + 16u64))
+            let far_red = far != 0u64 && b60_rb_is_red(Hal.raw_load_u64(far + 16u64))
+            if !near_red && !far_red {
+                b60_rb_set_color(s, true)
+                fix_node = fix_parent
+                fix_parent = b60_rb_dec_parent(fix_node, Hal.raw_load_u64(fix_node + 16u64), encoded)
+                if fix_parent != 0u64 {
+                    fix_side = if b60_rb_get_child(fix_parent, 0u64, encoded) == fix_node { 0u64 } else { 1u64 }
+                }
+            } else {
+                if !far_red {
+                    b60_rb_set_color(near, false)
+                    b60_rb_set_color(s, true)
+                    b60_rb_rotate(tree, s, 1u64 - fix_side, encoded)
+                    s = b60_rb_get_child(fix_parent, 1u64 - fix_side, encoded)
+                    far = b60_rb_get_child(s, 1u64 - fix_side, encoded)
+                }
+                let fp_red = b60_rb_is_red(Hal.raw_load_u64(fix_parent + 16u64))
+                b60_rb_set_color(s, fp_red)
+                b60_rb_set_color(fix_parent, false)
+                if far != 0u64 {
+                    b60_rb_set_color(far, false)
+                }
+                b60_rb_rotate(tree, fix_parent, fix_side, encoded)
+                break
+            }
+        }
+        if fix_node != 0u64 {
+            b60_rb_set_color(fix_node, false)
+        }
+    }
+}
+
+// Pure-slice RB-tree helpers for unit testing (mirroring the exact encoding & rules).
+// Each node occupies 3 u64 slots in `nodes` (left, right, parent_value); node IDs are
+// simulated addresses `node_base + idx * 0x20`, with 0 representing NULL.
+@overflow(wrap)
+priv fn b60_srb_idx(addr: u64, node_base: u64) -> u64 {
+    (addr - node_base) >> 5u64
+}
+
+@overflow(wrap)
+priv fn b60_srb_get_child(nodes: [u64], node_base: u64, addr: u64, side: u64, encoded: bool) -> u64 {
+    let idx = b60_srb_idx(addr, node_base)
+    b60_rb_xor_opt(addr, nodes[idx * 3u64 + side], encoded)
+}
+
+@overflow(wrap)
+priv fn b60_srb_set_child(mut nodes: [u64], node_base: u64, addr: u64, side: u64, child: u64, encoded: bool) {
+    let idx = b60_srb_idx(addr, node_base)
+    nodes[idx * 3u64 + side] = b60_rb_xor_opt(addr, child, encoded)
+}
+
+@overflow(wrap)
+priv fn b60_srb_get_pv(nodes: [u64], node_base: u64, addr: u64) -> u64 {
+    nodes[b60_srb_idx(addr, node_base) * 3u64 + 2u64]
+}
+
+@overflow(wrap)
+priv fn b60_srb_set_pv(mut nodes: [u64], node_base: u64, addr: u64, pv: u64) {
+    nodes[b60_srb_idx(addr, node_base) * 3u64 + 2u64] = pv
+}
+
+@overflow(wrap)
+priv fn b60_srb_set_parent_keep_color(mut nodes: [u64], node_base: u64, addr: u64, parent: u64, encoded: bool) {
+    let red = b60_rb_is_red(b60_srb_get_pv(nodes, node_base, addr))
+    b60_srb_set_pv(mut nodes, node_base, addr, b60_rb_enc_parent(addr, parent, red, encoded))
+}
+
+@overflow(wrap)
+priv fn b60_srb_set_color(mut nodes: [u64], node_base: u64, addr: u64, is_red: bool) {
+    let raw = b60_srb_get_pv(nodes, node_base, addr) & 0xFFFF_FFFF_FFFF_FFFEu64
+    b60_srb_set_pv(mut nodes, node_base, addr, if is_red { raw | 1u64 } else { raw })
+}
+
+@overflow(wrap)
+priv fn b60_srb_rotate(
+    mut tree: [u64],
+    tree_addr: u64,
+    mut nodes: [u64],
+    node_base: u64,
+    x: u64,
+    dir: u64,
+    encoded: bool,
+) {
+    let opp = 1u64 - dir
+    let y = b60_srb_get_child(nodes, node_base, x, opp, encoded)
+    if y == 0u64 {
+        return
+    }
+    let beta = b60_srb_get_child(nodes, node_base, y, dir, encoded)
+    b60_srb_set_child(mut nodes, node_base, x, opp, beta, encoded)
+    if beta != 0u64 {
+        b60_srb_set_parent_keep_color(mut nodes, node_base, beta, x, encoded)
+    }
+    let xp = b60_rb_dec_parent(x, b60_srb_get_pv(nodes, node_base, x), encoded)
+    if xp == 0u64 {
+        tree[0u64] = b60_rb_xor_opt(tree_addr, y, encoded)
+    } else if b60_srb_get_child(nodes, node_base, xp, 0u64, encoded) == x {
+        b60_srb_set_child(mut nodes, node_base, xp, 0u64, y, encoded)
+    } else {
+        b60_srb_set_child(mut nodes, node_base, xp, 1u64, y, encoded)
+    }
+    b60_srb_set_parent_keep_color(mut nodes, node_base, y, xp, encoded)
+    b60_srb_set_child(mut nodes, node_base, y, dir, x, encoded)
+    b60_srb_set_parent_keep_color(mut nodes, node_base, x, y, encoded)
+}
+
+@overflow(wrap)
+pub fn b60_rb_insert_slice(
+    mut tree: [u64],
+    tree_addr: u64,
+    mut nodes: [u64],
+    node_base: u64,
+    parent: u64,
+    right: u8,
+    node: u64,
+) {
+    b60_srb_set_child(mut nodes, node_base, node, 0u64, 0u64, false)
+    b60_srb_set_child(mut nodes, node_base, node, 1u64, 0u64, false)
+    let encoded = (tree[1u64] & 1u64) != 0u64
+    if parent == 0u64 {
+        tree[0u64] = b60_rb_xor_opt(tree_addr, node, encoded)
+        tree[1u64] = b60_rb_enc_min(tree_addr, node, encoded)
+        b60_srb_set_pv(mut nodes, node_base, node, 0u64)
+        return
+    }
+    let side: u64 = if right != 0u8 { 1u64 } else { 0u64 }
+    b60_srb_set_child(mut nodes, node_base, parent, side, node, encoded)
+    b60_srb_set_pv(mut nodes, node_base, node, b60_rb_enc_parent(node, parent, true, encoded))
+    if side == 0u64 && b60_rb_dec_min(tree_addr, tree[1u64], encoded) == parent {
+        tree[1u64] = b60_rb_enc_min(tree_addr, node, encoded)
+    }
+
+    let z = node
+    while true {
+        let p = b60_rb_dec_parent(z, b60_srb_get_pv(nodes, node_base, z), encoded)
+        if p == 0u64 || !b60_rb_is_red(b60_srb_get_pv(nodes, node_base, p)) {
+            break
+        }
+        let g = b60_rb_dec_parent(p, b60_srb_get_pv(nodes, node_base, p), encoded)
+        if g == 0u64 {
+            b60_srb_set_color(mut nodes, node_base, p, false)
+            break
+        }
+        let p_side: u64 = if b60_srb_get_child(nodes, node_base, g, 0u64, encoded) == p { 0u64 } else { 1u64 }
+        let u = b60_srb_get_child(nodes, node_base, g, 1u64 - p_side, encoded)
+        if u != 0u64 && b60_rb_is_red(b60_srb_get_pv(nodes, node_base, u)) {
+            b60_srb_set_color(mut nodes, node_base, p, false)
+            b60_srb_set_color(mut nodes, node_base, u, false)
+            let gp = b60_rb_dec_parent(g, b60_srb_get_pv(nodes, node_base, g), encoded)
+            if gp != 0u64 {
+                b60_srb_set_color(mut nodes, node_base, g, true)
+                z = g
+            } else {
+                break
+            }
+        } else {
+            let z_side: u64 = if b60_srb_get_child(nodes, node_base, p, 0u64, encoded) == z { 0u64 } else { 1u64 }
+            if z_side != p_side {
+                b60_srb_rotate(mut tree, tree_addr, mut nodes, node_base, p, p_side, encoded)
+                z = p
+                p = b60_rb_dec_parent(z, b60_srb_get_pv(nodes, node_base, z), encoded)
+            }
+            b60_srb_set_color(mut nodes, node_base, p, false)
+            b60_srb_set_color(mut nodes, node_base, g, true)
+            b60_srb_rotate(mut tree, tree_addr, mut nodes, node_base, g, 1u64 - p_side, encoded)
+            break
+        }
+    }
+}
+
+@overflow(wrap)
+pub fn b60_rb_remove_slice(
+    mut tree: [u64],
+    tree_addr: u64,
+    mut nodes: [u64],
+    node_base: u64,
+    node: u64,
+) -> u32 {
+    let encoded = (tree[1u64] & 1u64) != 0u64
+    let left = b60_srb_get_child(nodes, node_base, node, 0u64, encoded)
+    let right = b60_srb_get_child(nodes, node_base, node, 1u64, encoded)
+
+    let removed_is_red = false
+    let fix_node: u64 = 0u64
+    let fix_parent: u64 = 0u64
+    let fix_side: u64 = 0u64
+
+    if left == 0u64 || right == 0u64 {
+        let child: u64 = if left == 0u64 { right } else { left }
+        let np_raw = b60_srb_get_pv(nodes, node_base, node)
+        let parent = b60_rb_dec_parent(node, np_raw, encoded)
+        removed_is_red = b60_rb_is_red(np_raw)
+        fix_node = child
+        fix_parent = parent
+        if parent == 0u64 {
+            if b60_rb_xor_opt(tree_addr, tree[0u64], encoded) != node {
+                return FAST_FAIL_CORRUPT_RB_B60
+            }
+            tree[0u64] = b60_rb_xor_opt(tree_addr, child, encoded)
+            if child != 0u64 {
+                b60_srb_set_pv(mut nodes, node_base, child, 0u64)
+            }
+            if b60_rb_dec_min(tree_addr, tree[1u64], encoded) == node {
+                tree[1u64] = b60_rb_enc_min(tree_addr, child, encoded)
+            }
+        } else {
+            if b60_srb_get_child(nodes, node_base, parent, 0u64, encoded) == node {
+                fix_side = 0u64
+                b60_srb_set_child(mut nodes, node_base, parent, 0u64, child, encoded)
+                if b60_rb_dec_min(tree_addr, tree[1u64], encoded) == node {
+                    let new_min: u64 = if child != 0u64 { child } else { parent }
+                    tree[1u64] = b60_rb_enc_min(tree_addr, new_min, encoded)
+                }
+            } else if b60_srb_get_child(nodes, node_base, parent, 1u64, encoded) == node {
+                fix_side = 1u64
+                b60_srb_set_child(mut nodes, node_base, parent, 1u64, child, encoded)
+            } else {
+                return FAST_FAIL_CORRUPT_RB_B60
+            }
+            if child != 0u64 {
+                b60_srb_set_parent_keep_color(mut nodes, node_base, child, parent, encoded)
+            }
+        }
+    } else {
+        let y = right
+        while true {
+            let yl = b60_srb_get_child(nodes, node_base, y, 0u64, encoded)
+            if yl == 0u64 {
+                break
+            }
+            y = yl
+        }
+        let np_raw = b60_srb_get_pv(nodes, node_base, node)
+        let node_parent = b60_rb_dec_parent(node, np_raw, encoded)
+        let node_is_red = b60_rb_is_red(np_raw)
+        let yp_raw = b60_srb_get_pv(nodes, node_base, y)
+        let y_old_parent = b60_rb_dec_parent(y, yp_raw, encoded)
+        removed_is_red = b60_rb_is_red(yp_raw)
+        let y_right = b60_srb_get_child(nodes, node_base, y, 1u64, encoded)
+        fix_node = y_right
+
+        if node_parent == 0u64 {
+            if b60_rb_xor_opt(tree_addr, tree[0u64], encoded) != node {
+                return FAST_FAIL_CORRUPT_RB_B60
+            }
+            tree[0u64] = b60_rb_xor_opt(tree_addr, y, encoded)
+        } else if b60_srb_get_child(nodes, node_base, node_parent, 0u64, encoded) == node {
+            b60_srb_set_child(mut nodes, node_base, node_parent, 0u64, y, encoded)
+        } else if b60_srb_get_child(nodes, node_base, node_parent, 1u64, encoded) == node {
+            b60_srb_set_child(mut nodes, node_base, node_parent, 1u64, y, encoded)
+        } else {
+            return FAST_FAIL_CORRUPT_RB_B60
+        }
+
+        if y == right {
+            fix_parent = y
+            fix_side = 1u64
+        } else {
+            b60_srb_set_child(mut nodes, node_base, y_old_parent, 0u64, y_right, encoded)
+            if y_right != 0u64 {
+                b60_srb_set_parent_keep_color(mut nodes, node_base, y_right, y_old_parent, encoded)
+            }
+            b60_srb_set_child(mut nodes, node_base, y, 1u64, right, encoded)
+            b60_srb_set_parent_keep_color(mut nodes, node_base, right, y, encoded)
+            fix_parent = y_old_parent
+            fix_side = 0u64
+        }
+        b60_srb_set_child(mut nodes, node_base, y, 0u64, left, encoded)
+        b60_srb_set_parent_keep_color(mut nodes, node_base, left, y, encoded)
+        b60_srb_set_pv(mut nodes, node_base, y, b60_rb_enc_parent(y, node_parent, node_is_red, encoded))
+    }
+
+    if !removed_is_red {
+        while fix_parent != 0u64 {
+            if fix_node != 0u64 && b60_rb_is_red(b60_srb_get_pv(nodes, node_base, fix_node)) {
+                break
+            }
+            let s = b60_srb_get_child(nodes, node_base, fix_parent, 1u64 - fix_side, encoded)
+            if s == 0u64 {
+                break
+            }
+            if b60_rb_is_red(b60_srb_get_pv(nodes, node_base, s)) {
+                b60_srb_set_color(mut nodes, node_base, s, false)
+                b60_srb_set_color(mut nodes, node_base, fix_parent, true)
+                b60_srb_rotate(mut tree, tree_addr, mut nodes, node_base, fix_parent, fix_side, encoded)
+                s = b60_srb_get_child(nodes, node_base, fix_parent, 1u64 - fix_side, encoded)
+                if s == 0u64 {
+                    break
+                }
+            }
+            let near = b60_srb_get_child(nodes, node_base, s, fix_side, encoded)
+            let far = b60_srb_get_child(nodes, node_base, s, 1u64 - fix_side, encoded)
+            let near_red = near != 0u64 && b60_rb_is_red(b60_srb_get_pv(nodes, node_base, near))
+            let far_red = far != 0u64 && b60_rb_is_red(b60_srb_get_pv(nodes, node_base, far))
+            if !near_red && !far_red {
+                b60_srb_set_color(mut nodes, node_base, s, true)
+                fix_node = fix_parent
+                fix_parent = b60_rb_dec_parent(fix_node, b60_srb_get_pv(nodes, node_base, fix_node), encoded)
+                if fix_parent != 0u64 {
+                    fix_side = if b60_srb_get_child(nodes, node_base, fix_parent, 0u64, encoded) == fix_node { 0u64 } else { 1u64 }
+                }
+            } else {
+                if !far_red {
+                    b60_srb_set_color(mut nodes, node_base, near, false)
+                    b60_srb_set_color(mut nodes, node_base, s, true)
+                    b60_srb_rotate(mut tree, tree_addr, mut nodes, node_base, s, 1u64 - fix_side, encoded)
+                    s = b60_srb_get_child(nodes, node_base, fix_parent, 1u64 - fix_side, encoded)
+                    far = b60_srb_get_child(nodes, node_base, s, 1u64 - fix_side, encoded)
+                }
+                let fp_red = b60_rb_is_red(b60_srb_get_pv(nodes, node_base, fix_parent))
+                b60_srb_set_color(mut nodes, node_base, s, fp_red)
+                b60_srb_set_color(mut nodes, node_base, fix_parent, false)
+                if far != 0u64 {
+                    b60_srb_set_color(mut nodes, node_base, far, false)
+                }
+                b60_srb_rotate(mut tree, tree_addr, mut nodes, node_base, fix_parent, fix_side, encoded)
+                break
+            }
+        }
+        if fix_node != 0u64 {
+            b60_srb_set_color(mut nodes, node_base, fix_node, false)
+        }
+    }
+    0u32
+}
+
+// ============================================================================
+// G2 — UTF-8 / UTF-16LE Conversion (NT-BATCH60-0003..0004, argc = 5)
+// ============================================================================
+
+@overflow(wrap)
+priv fn b60_emit_u16_mem(
+    dest: u64,
+    query_only: bool,
+    cap_u16: u64,
+    out_u16: u64,
+    code_unit: u16,
+) -> bool needs { Hal } {
+    if !query_only {
+        if out_u16 >= cap_u16 {
+            return false
+        }
+        Hal.raw_store_u16(dest + out_u16 * 2u64, code_unit)
+    }
+    true
+}
+
+@export("nb_fast_RtlUTF8ToUnicodeN")
+@overflow(wrap)
+pub fn nb_fast_rtl_utf8_to_unicode_n(
+    unicode_dest: u64,
+    unicode_max_bytes: u32,
+    unicode_actual_bytes: u64,
+    utf8_src: u64,
+    utf8_src_bytes: u32,
+) -> i32 needs { Hal } {
+    if utf8_src == 0u64 {
+        return STATUS_INVALID_PARAMETER_4_B60
+    }
+    let query_only = unicode_dest == 0u64
+    if query_only && unicode_actual_bytes == 0u64 {
+        return STATUS_INVALID_PARAMETER_B60
+    }
+    let cap_u16 = (unicode_max_bytes >> 1u32).to_u64()
+    let src_len = utf8_src_bytes.to_u64()
+    let status = STATUS_SUCCESS_B60
+    let out_u16: u64 = 0u64
+    let i: u64 = 0u64
+    let needed: u32 = 0u32
+    let seen: u32 = 0u32
+    let lead: u8 = 0u8
+    let cp: u32 = 0u32
+
+    while i < src_len {
+        let b = Hal.raw_load_u8(utf8_src + i)
+        if needed == 0u32 {
+            i = i + 1u64
+            if b < 0x80u8 {
+                if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, b.to_u16()) {
+                    if unicode_actual_bytes != 0u64 {
+                        Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+                    }
+                    return STATUS_BUFFER_TOO_SMALL_B60
+                }
+                out_u16 = out_u16 + 1u64
+            } else if b >= 0xC2u8 && b <= 0xDFu8 {
+                needed = 2u32
+                seen = 1u32
+                lead = b
+                cp = (b & 0x1Fu8).to_u32()
+            } else if b >= 0xE0u8 && b <= 0xEFu8 {
+                needed = 3u32
+                seen = 1u32
+                lead = b
+                cp = (b & 0x0Fu8).to_u32()
+            } else if b >= 0xF0u8 && b <= 0xF4u8 {
+                needed = 4u32
+                seen = 1u32
+                lead = b
+                cp = (b & 0x07u8).to_u32()
+            } else {
+                status = STATUS_SOME_NOT_MAPPED_B60
+                if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, 0xFFFDu16) {
+                    if unicode_actual_bytes != 0u64 {
+                        Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+                    }
+                    return STATUS_BUFFER_TOO_SMALL_B60
+                }
+                out_u16 = out_u16 + 1u64
+            }
+        } else if b < 0x80u8 || b > 0xBFu8 {
+            // Non-continuation byte: emit U+FFFD for prefix, reset, re-process `b`.
+            status = STATUS_SOME_NOT_MAPPED_B60
+            if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, 0xFFFDu16) {
+                if unicode_actual_bytes != 0u64 {
+                    Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+                }
+                return STATUS_BUFFER_TOO_SMALL_B60
+            }
+            out_u16 = out_u16 + 1u64
+            needed = 0u32
+            seen = 0u32
+        } else {
+            // QUIRK-RTL-UTF8TOU-02: consume (lead, cont1) together on overlong/surrogate/out-of-range.
+            let bad_pair = seen == 1u32 && (
+                (lead == 0xE0u8 && b < 0xA0u8)
+                || (lead == 0xEDu8 && b >= 0xA0u8)
+                || (lead == 0xF0u8 && b < 0x90u8)
+                || (lead == 0xF4u8 && b >= 0x90u8)
+            )
+            i = i + 1u64
+            if bad_pair {
+                status = STATUS_SOME_NOT_MAPPED_B60
+                if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, 0xFFFDu16) {
+                    if unicode_actual_bytes != 0u64 {
+                        Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+                    }
+                    return STATUS_BUFFER_TOO_SMALL_B60
+                }
+                out_u16 = out_u16 + 1u64
+                needed = 0u32
+                seen = 0u32
+            } else {
+                cp = (cp << 6u32) | (b & 0x3Fu8).to_u32()
+                seen = seen + 1u32
+                if seen == needed {
+                    if cp <= 0xFFFFu32 {
+                        if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, cp.to_u16()) {
+                            if unicode_actual_bytes != 0u64 {
+                                Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+                            }
+                            return STATUS_BUFFER_TOO_SMALL_B60
+                        }
+                        out_u16 = out_u16 + 1u64
+                    } else {
+                        // QUIRK-RTL-UTF8TOU-01: write high surrogate before checking low surrogate slot.
+                        let adj = cp - 0x10000u32
+                        let hi = (0xD800u32 + (adj >> 10u32)).to_u16()
+                        let lo = (0xDC00u32 + (adj & 0x3FFu32)).to_u16()
+                        if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, hi) {
+                            if unicode_actual_bytes != 0u64 {
+                                Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+                            }
+                            return STATUS_BUFFER_TOO_SMALL_B60
+                        }
+                        out_u16 = out_u16 + 1u64
+                        if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, lo) {
+                            if unicode_actual_bytes != 0u64 {
+                                Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+                            }
+                            return STATUS_BUFFER_TOO_SMALL_B60
+                        }
+                        out_u16 = out_u16 + 1u64
+                    }
+                    needed = 0u32
+                    seen = 0u32
+                }
+            }
+        }
+    }
+
+    if needed != 0u32 {
+        status = STATUS_SOME_NOT_MAPPED_B60
+        if !b60_emit_u16_mem(unicode_dest, query_only, cap_u16, out_u16, 0xFFFDu16) {
+            if unicode_actual_bytes != 0u64 {
+                Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+            }
+            return STATUS_BUFFER_TOO_SMALL_B60
+        }
+        out_u16 = out_u16 + 1u64
+    }
+
+    if unicode_actual_bytes != 0u64 {
+        Hal.raw_store_u32(unicode_actual_bytes, (out_u16 * 2u64).to_u32())
+    }
+    status
+}
+
+@export("nb_fast_RtlUnicodeToUTF8N")
+@overflow(wrap)
+pub fn nb_fast_rtl_unicode_to_utf8_n(
+    utf8_dest: u64,
+    utf8_max_bytes: u32,
+    utf8_actual_bytes: u64,
+    unicode_src: u64,
+    unicode_src_bytes: u32,
+) -> i32 needs { Hal } {
+    if unicode_src == 0u64 {
+        return STATUS_INVALID_PARAMETER_4_B60
+    }
+    let query_only = utf8_dest == 0u64
+    if query_only {
+        if utf8_actual_bytes == 0u64 {
+            return STATUS_INVALID_PARAMETER_B60
+        }
+        // QUIRK-RTL-UTOTF8-01: odd unicode_src_bytes is silently floored in size-query mode.
+    } else if (unicode_src_bytes & 1u32) != 0u32 {
+        return STATUS_INVALID_PARAMETER_5_B60
+    }
+
+    let n_units = (unicode_src_bytes >> 1u32).to_u64()
+    let max_b = utf8_max_bytes.to_u64()
+    let out_b: u64 = 0u64
+    let status = STATUS_SUCCESS_B60
+    let i: u64 = 0u64
+
+    while i < n_units {
+        let u = Hal.raw_load_u16(unicode_src + i * 2u64)
+        let cp: u32 = u.to_u32()
+        let enc_len: u64 = 1u64
+        if u < 0x80u16 {
+            enc_len = 1u64
+            i = i + 1u64
+        } else if u < 0x800u16 {
+            enc_len = 2u64
+            i = i + 1u64
+        } else if u >= 0xD800u16 && u <= 0xDBFFu16 {
+            let paired = false
+            if i + 1u64 < n_units {
+                let lo = Hal.raw_load_u16(unicode_src + (i + 1u64) * 2u64)
+                if lo >= 0xDC00u16 && lo <= 0xDFFFu16 {
+                    cp = 0x10000u32 + ((u.to_u32() - 0xD800u32) << 10u32) + (lo.to_u32() - 0xDC00u32)
+                    enc_len = 4u64
+                    i = i + 2u64
+                    paired = true
+                }
+            }
+            if !paired {
+                status = STATUS_SOME_NOT_MAPPED_B60
+                cp = 0xFFFDu32
+                enc_len = 3u64
+                i = i + 1u64
+            }
+        } else if u >= 0xDC00u16 && u <= 0xDFFFu16 {
+            status = STATUS_SOME_NOT_MAPPED_B60
+            cp = 0xFFFDu32
+            enc_len = 3u64
+            i = i + 1u64
+        } else {
+            enc_len = 3u64
+            i = i + 1u64
+        }
+
+        if !query_only {
+            if out_b + enc_len > max_b {
+                Hal.raw_store_u32(utf8_actual_bytes, out_b.to_u32())
+                return STATUS_BUFFER_TOO_SMALL_B60
+            }
+            if enc_len == 1u64 {
+                Hal.raw_store_u8(utf8_dest + out_b, cp.to_u8())
+            } else if enc_len == 2u64 {
+                Hal.raw_store_u8(utf8_dest + out_b, (0xC0u32 | (cp >> 6u32)).to_u8())
+                Hal.raw_store_u8(utf8_dest + out_b + 1u64, (0x80u32 | (cp & 0x3Fu32)).to_u8())
+            } else if enc_len == 3u64 {
+                Hal.raw_store_u8(utf8_dest + out_b, (0xE0u32 | (cp >> 12u32)).to_u8())
+                Hal.raw_store_u8(utf8_dest + out_b + 1u64, (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+                Hal.raw_store_u8(utf8_dest + out_b + 2u64, (0x80u32 | (cp & 0x3Fu32)).to_u8())
+            } else {
+                Hal.raw_store_u8(utf8_dest + out_b, (0xF0u32 | (cp >> 18u32)).to_u8())
+                Hal.raw_store_u8(utf8_dest + out_b + 1u64, (0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8())
+                Hal.raw_store_u8(utf8_dest + out_b + 2u64, (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8())
+                Hal.raw_store_u8(utf8_dest + out_b + 3u64, (0x80u32 | (cp & 0x3Fu32)).to_u8())
+            }
+        }
+        out_b = out_b + enc_len
+    }
+
+    // QUIRK-RTL-UTOTF8-02: written unconditionally when utf8_dest != NULL.
+    Hal.raw_store_u32(utf8_actual_bytes, out_b.to_u32())
+    status
+}
+
+// Pure-slice G2 equivalents for unit testing (zero Hal).
+@overflow(wrap)
+pub fn b60_utf8_to_utf16_slice(
+    src: [u8],
+    src_len: u64,
+    src_is_null: bool,
+    mut dest: [u16],
+    dest_max_bytes: u32,
+    dest_is_null: bool,
+    actual_is_null: bool,
+    mut actual_bytes: [u32],
+) -> i32 {
+    if src_is_null {
+        return STATUS_INVALID_PARAMETER_4_B60
+    }
+    if dest_is_null && actual_is_null {
+        return STATUS_INVALID_PARAMETER_B60
+    }
+    let cap_u16 = (dest_max_bytes >> 1u32).to_u64()
+    let status = STATUS_SUCCESS_B60
+    let out_u16: u64 = 0u64
+    let i: u64 = 0u64
+    let needed: u32 = 0u32
+    let seen: u32 = 0u32
+    let lead: u8 = 0u8
+    let cp: u32 = 0u32
+
+    while i < src_len {
+        let b = src[i]
+        if needed == 0u32 {
+            i = i + 1u64
+            if b < 0x80u8 {
+                if !dest_is_null {
+                    if out_u16 >= cap_u16 {
+                        if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                        return STATUS_BUFFER_TOO_SMALL_B60
+                    }
+                    dest[out_u16] = b.to_u16()
+                }
+                out_u16 = out_u16 + 1u64
+            } else if b >= 0xC2u8 && b <= 0xDFu8 {
+                needed = 2u32
+                seen = 1u32
+                lead = b
+                cp = (b & 0x1Fu8).to_u32()
+            } else if b >= 0xE0u8 && b <= 0xEFu8 {
+                needed = 3u32
+                seen = 1u32
+                lead = b
+                cp = (b & 0x0Fu8).to_u32()
+            } else if b >= 0xF0u8 && b <= 0xF4u8 {
+                needed = 4u32
+                seen = 1u32
+                lead = b
+                cp = (b & 0x07u8).to_u32()
+            } else {
+                status = STATUS_SOME_NOT_MAPPED_B60
+                if !dest_is_null {
+                    if out_u16 >= cap_u16 {
+                        if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                        return STATUS_BUFFER_TOO_SMALL_B60
+                    }
+                    dest[out_u16] = 0xFFFDu16
+                }
+                out_u16 = out_u16 + 1u64
+            }
+        } else if b < 0x80u8 || b > 0xBFu8 {
+            status = STATUS_SOME_NOT_MAPPED_B60
+            if !dest_is_null {
+                if out_u16 >= cap_u16 {
+                    if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                    return STATUS_BUFFER_TOO_SMALL_B60
+                }
+                dest[out_u16] = 0xFFFDu16
+            }
+            out_u16 = out_u16 + 1u64
+            needed = 0u32
+            seen = 0u32
+        } else {
+            let bad_pair = seen == 1u32 && (
+                (lead == 0xE0u8 && b < 0xA0u8)
+                || (lead == 0xEDu8 && b >= 0xA0u8)
+                || (lead == 0xF0u8 && b < 0x90u8)
+                || (lead == 0xF4u8 && b >= 0x90u8)
+            )
+            i = i + 1u64
+            if bad_pair {
+                status = STATUS_SOME_NOT_MAPPED_B60
+                if !dest_is_null {
+                    if out_u16 >= cap_u16 {
+                        if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                        return STATUS_BUFFER_TOO_SMALL_B60
+                    }
+                    dest[out_u16] = 0xFFFDu16
+                }
+                out_u16 = out_u16 + 1u64
+                needed = 0u32
+                seen = 0u32
+            } else {
+                cp = (cp << 6u32) | (b & 0x3Fu8).to_u32()
+                seen = seen + 1u32
+                if seen == needed {
+                    if cp <= 0xFFFFu32 {
+                        if !dest_is_null {
+                            if out_u16 >= cap_u16 {
+                                if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                                return STATUS_BUFFER_TOO_SMALL_B60
+                            }
+                            dest[out_u16] = cp.to_u16()
+                        }
+                        out_u16 = out_u16 + 1u64
+                    } else {
+                        let adj = cp - 0x10000u32
+                        let hi = (0xD800u32 + (adj >> 10u32)).to_u16()
+                        let lo = (0xDC00u32 + (adj & 0x3FFu32)).to_u16()
+                        if !dest_is_null {
+                            if out_u16 >= cap_u16 {
+                                if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                                return STATUS_BUFFER_TOO_SMALL_B60
+                            }
+                            dest[out_u16] = hi
+                        }
+                        out_u16 = out_u16 + 1u64
+                        if !dest_is_null {
+                            if out_u16 >= cap_u16 {
+                                if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                                return STATUS_BUFFER_TOO_SMALL_B60
+                            }
+                            dest[out_u16] = lo
+                        }
+                        out_u16 = out_u16 + 1u64
+                    }
+                    needed = 0u32
+                    seen = 0u32
+                }
+            }
+        }
+    }
+
+    if needed != 0u32 {
+        status = STATUS_SOME_NOT_MAPPED_B60
+        if !dest_is_null {
+            if out_u16 >= cap_u16 {
+                if !actual_is_null { actual_bytes[0u64] = (out_u16 * 2u64).to_u32() }
+                return STATUS_BUFFER_TOO_SMALL_B60
+            }
+            dest[out_u16] = 0xFFFDu16
+        }
+        out_u16 = out_u16 + 1u64
+    }
+
+    if !actual_is_null {
+        actual_bytes[0u64] = (out_u16 * 2u64).to_u32()
+    }
+    status
+}
+
+@overflow(wrap)
+pub fn b60_utf16_to_utf8_slice(
+    src: [u16],
+    src_bytes: u32,
+    src_is_null: bool,
+    mut dest: [u8],
+    dest_max_bytes: u32,
+    dest_is_null: bool,
+    actual_is_null: bool,
+    mut actual_bytes: [u32],
+) -> i32 {
+    if src_is_null {
+        return STATUS_INVALID_PARAMETER_4_B60
+    }
+    if dest_is_null {
+        if actual_is_null {
+            return STATUS_INVALID_PARAMETER_B60
+        }
+    } else if (src_bytes & 1u32) != 0u32 {
+        return STATUS_INVALID_PARAMETER_5_B60
+    }
+
+    let n_units = (src_bytes >> 1u32).to_u64()
+    let max_b = dest_max_bytes.to_u64()
+    let out_b: u64 = 0u64
+    let status = STATUS_SUCCESS_B60
+    let i: u64 = 0u64
+
+    while i < n_units {
+        let u = src[i]
+        let cp: u32 = u.to_u32()
+        let enc_len: u64 = 1u64
+        if u < 0x80u16 {
+            enc_len = 1u64
+            i = i + 1u64
+        } else if u < 0x800u16 {
+            enc_len = 2u64
+            i = i + 1u64
+        } else if u >= 0xD800u16 && u <= 0xDBFFu16 {
+            let paired = false
+            if i + 1u64 < n_units {
+                let lo = src[i + 1u64]
+                if lo >= 0xDC00u16 && lo <= 0xDFFFu16 {
+                    cp = 0x10000u32 + ((u.to_u32() - 0xD800u32) << 10u32) + (lo.to_u32() - 0xDC00u32)
+                    enc_len = 4u64
+                    i = i + 2u64
+                    paired = true
+                }
+            }
+            if !paired {
+                status = STATUS_SOME_NOT_MAPPED_B60
+                cp = 0xFFFDu32
+                enc_len = 3u64
+                i = i + 1u64
+            }
+        } else if u >= 0xDC00u16 && u <= 0xDFFFu16 {
+            status = STATUS_SOME_NOT_MAPPED_B60
+            cp = 0xFFFDu32
+            enc_len = 3u64
+            i = i + 1u64
+        } else {
+            enc_len = 3u64
+            i = i + 1u64
+        }
+
+        if !dest_is_null {
+            if out_b + enc_len > max_b {
+                actual_bytes[0u64] = out_b.to_u32()
+                return STATUS_BUFFER_TOO_SMALL_B60
+            }
+            if enc_len == 1u64 {
+                dest[out_b] = cp.to_u8()
+            } else if enc_len == 2u64 {
+                dest[out_b] = (0xC0u32 | (cp >> 6u32)).to_u8()
+                dest[out_b + 1u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+            } else if enc_len == 3u64 {
+                dest[out_b] = (0xE0u32 | (cp >> 12u32)).to_u8()
+                dest[out_b + 1u64] = (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8()
+                dest[out_b + 2u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+            } else {
+                dest[out_b] = (0xF0u32 | (cp >> 18u32)).to_u8()
+                dest[out_b + 1u64] = (0x80u32 | ((cp >> 12u32) & 0x3Fu32)).to_u8()
+                dest[out_b + 2u64] = (0x80u32 | ((cp >> 6u32) & 0x3Fu32)).to_u8()
+                dest[out_b + 3u64] = (0x80u32 | (cp & 0x3Fu32)).to_u8()
+            }
+        }
+        out_b = out_b + enc_len
+    }
+
+    actual_bytes[0u64] = out_b.to_u32()
+    status
+}
+
+// ============================================================================
+// G3 — ASCII IPv6 Address String Parsers (NT-BATCH60-0005..0006)
+// ============================================================================
+
+@export("nb_fast_RtlIpv6StringToAddressA")
+@overflow(wrap)
+pub fn nb_fast_rtl_ipv6_string_to_address_a(
+    s: u64,
+    terminator: u64,
+    addr: u64,
+) -> i32 needs { Hal } {
+    b59_parse_ipv6_mem(s, terminator, addr, 1u64)
+}
+
+@export("nb_fast_RtlIpv6StringToAddressExA")
+@overflow(wrap)
+pub fn nb_fast_rtl_ipv6_string_to_address_ex_a(
+    address_string: u64,
+    address: u64,
+    scope_id: u64,
+    port: u64,
+) -> i32 needs { Hal } {
+    b59_parse_ipv6_ex_mem(address_string, address, scope_id, port, 1u64)
+}
+
+// Pure-slice ASCII adapters for unit testing (reusing batch59 slice parser).
+@overflow(wrap)
+pub fn b60_parse_ipv6_a_slice(s: [u8], len: u64, mut out_addr: [u8], mut out_term: [u64]) -> i32 {
+    let w: [u16; 64] = [0u16; 64]
+    let i: u64 = 0u64
+    while i < len && i < 64u64 {
+        w[i] = s[i].to_u16()
+        i = i + 1u64
+    }
+    b59_parse_ipv6_slice(w, i, mut out_addr, mut out_term)
+}
+
+@overflow(wrap)
+pub fn b60_parse_ipv6_ex_a_slice(
+    s: [u8],
+    len: u64,
+    mut out_addr: [u8],
+    mut out_scope: [u32],
+    mut out_port_be: [u16],
+) -> i32 {
+    let w: [u16; 64] = [0u16; 64]
+    let i: u64 = 0u64
+    while i < len && i < 64u64 {
+        w[i] = s[i].to_u16()
+        i = i + 1u64
+    }
+    b59_parse_ipv6_ex_slice(w, i, mut out_addr, mut out_scope, mut out_port_be)
+}
+
+// ============================================================================
+// G4 — RtlVerifyVersionInfo (NT-BATCH60-0007, argc = 3)
+// ============================================================================
+
+@overflow(wrap)
+priv fn b60_eval_cond(cmp: i32, cond: u32) -> bool {
+    if cond == 1u32 {
+        cmp == 0i32
+    } else if cond == 2u32 {
+        cmp > 0i32
+    } else if cond == 3u32 {
+        cmp >= 0i32
+    } else if cond == 4u32 {
+        cmp < 0i32
+    } else if cond == 5u32 {
+        cmp <= 0i32
+    } else {
+        false
+    }
+}
+
+@overflow(wrap)
+priv fn b60_format_dec_i32(val: i32, mut out: [u8]) -> u64 {
+    let pos: u64 = 0u64
+    let mag: u32 = if val < 0i32 {
+        out[0u64] = 0x2Du8 // '-'
+        pos = 1u64
+        0u32 - val.to_u32()
+    } else {
+        val.to_u32()
+    }
+    let start = pos
+    if mag == 0u32 {
+        out[pos] = 0x30u8
+        return pos + 1u64
+    }
+    let n = mag
+    while n != 0u32 {
+        let q = n / 10u32
+        let r = n - q * 10u32
+        out[pos] = (0x30u32 + r).to_u8()
+        pos = pos + 1u64
+        n = q
+    }
+    let lo = start
+    let hi = pos - 1u64
+    while lo < hi {
+        let tmp = out[lo]
+        out[lo] = out[hi]
+        out[hi] = tmp
+        lo = lo + 1u64
+        hi = hi - 1u64
+    }
+    pos
+}
+
+@overflow(wrap)
+priv fn b60_strcmp_u8(a: [u8], alen: u64, b: [u8], blen: u64) -> i32 {
+    let n = if alen < blen { alen } else { blen }
+    let i: u64 = 0u64
+    while i < n {
+        if a[i] < b[i] {
+            return -1i32
+        }
+        if a[i] > b[i] {
+            return 1i32
+        }
+        i = i + 1u64
+    }
+    if alen < blen {
+        -1i32
+    } else if alen > blen {
+        1i32
+    } else {
+        0i32
+    }
+}
+
+// QUIRK-RTL-VERIFYVER-01: when string_cmp == true, formats values with "%d" and compares via strcmp.
+@overflow(wrap)
+pub fn b60_ver_field_cmp(os_val: u32, req_val: u32, string_cmp: bool) -> i32 {
+    if string_cmp {
+        let a_buf: [u8; 16] = [0u8; 16]
+        let b_buf: [u8; 16] = [0u8; 16]
+        let alen = b60_format_dec_i32(os_val.to_i32(), mut a_buf)
+        let blen = b60_format_dec_i32(req_val.to_i32(), mut b_buf)
+        return b60_strcmp_u8(a_buf, alen, b_buf, blen)
+    }
+    let a = os_val.to_i32()
+    let b = req_val.to_i32()
+    if a < b { -1i32 } else if a > b { 1i32 } else { 0i32 }
+}
+
+@overflow(wrap)
+pub fn b60_ver_compare(os_val: u32, req_val: u32, cond: u32, string_cmp: bool) -> bool {
+    b60_eval_cond(b60_ver_field_cmp(os_val, req_val, string_cmp), cond)
+}
+
+@overflow(wrap)
+pub fn b60_ver_get_condition(condition_mask: u64, type_bit: u32, legacy_major_cond: u32) -> u32 {
+    if (condition_mask & 0x8000_0000_0000_0000u64) != 0u64 {
+        let shift: u64 = if type_bit == 0x01u32 { 0u64 }
+            else if type_bit == 0x02u32 { 3u64 }
+            else if type_bit == 0x04u32 { 6u64 }
+            else if type_bit == 0x08u32 { 9u64 }
+            else if type_bit == 0x10u32 { 12u64 }
+            else if type_bit == 0x20u32 { 15u64 }
+            else if type_bit == 0x40u32 { 18u64 }
+            else if type_bit == 0x80u32 { 21u64 }
+            else { 0u64 }
+        return ((condition_mask >> shift) & 7u64).to_u32()
+    }
+    if type_bit == 0x02u32 {
+        ((condition_mask >> 4u64) & 0xFFu64).to_u32()
+    } else if type_bit == 0x01u32 {
+        if legacy_major_cond == 1u32 {
+            ((condition_mask >> 2u64) & 0xFFu64).to_u32()
+        } else {
+            0u32
+        }
+    } else if type_bit == 0x04u32 {
+        ((condition_mask >> 16u64) & 0xFFu64).to_u32()
+    } else {
+        0u32
+    }
+}
+
+@overflow(wrap)
+pub fn b60_verify_version_core(
+    os_major: u32,
+    os_minor: u32,
+    os_build: u32,
+    os_platform: u32,
+    os_sp_major: u16,
+    os_sp_minor: u16,
+    os_suite: u16,
+    os_product: u8,
+    req_major: u32,
+    req_minor: u32,
+    req_build: u32,
+    req_platform: u32,
+    req_sp_major: u16,
+    req_sp_minor: u16,
+    req_suite: u16,
+    req_product: u8,
+    type_mask: u32,
+    condition_mask: u64,
+) -> i32 {
+    if type_mask == 0u32 {
+        return STATUS_INVALID_PARAMETER_B60
+    }
+    let is_modern = (condition_mask & 0x8000_0000_0000_0000u64) != 0u64
+
+    // VER_SUITENAME (0x40)
+    if (type_mask & 0x40u32) != 0u32 && req_suite != 0u16 {
+        if !is_modern {
+            return STATUS_INVALID_PARAMETER_B60
+        }
+        let sc = b60_ver_get_condition(condition_mask, 0x40u32, 0u32)
+        if sc == 6u32 {
+            if (os_suite & req_suite) != req_suite {
+                return STATUS_REVISION_MISMATCH_B60
+            }
+        } else if sc == 7u32 {
+            if (os_suite & req_suite) == 0u16 {
+                return STATUS_REVISION_MISMATCH_B60
+            }
+        } else {
+            return STATUS_INVALID_PARAMETER_B60
+        }
+    }
+
+    // Hierarchical check: MAJOR -> MINOR (strcmp quirk) -> SPMAJOR -> SPMINOR (strcmp quirk)
+    let matched = true
+    let done_hier = false
+    let major_cond: u32 = 0u32
+
+    if (type_mask & 0x02u32) != 0u32 {
+        major_cond = b60_ver_get_condition(condition_mask, 0x02u32, 0u32)
+        let cmp = b60_ver_field_cmp(os_major, req_major, false)
+        if cmp != 0i32 {
+            if b60_eval_cond(cmp, major_cond) {
+                done_hier = true
+            } else {
+                return STATUS_REVISION_MISMATCH_B60
+            }
+        } else {
+            matched = b60_eval_cond(0i32, major_cond)
+        }
+    }
+
+    if !done_hier && (type_mask & 0x01u32) != 0u32 {
+        let minor_cond = b60_ver_get_condition(condition_mask, 0x01u32, major_cond)
+        let cmp = b60_ver_field_cmp(os_minor, req_minor, true)
+        if cmp != 0i32 {
+            if b60_eval_cond(cmp, minor_cond) {
+                matched = true
+                done_hier = true
+            } else {
+                return STATUS_REVISION_MISMATCH_B60
+            }
+        } else {
+            matched = b60_eval_cond(0i32, minor_cond)
+        }
+    }
+
+    if !done_hier && (type_mask & 0x20u32) != 0u32 {
+        let spmaj_cond = b60_ver_get_condition(condition_mask, 0x20u32, major_cond)
+        let cmp = b60_ver_field_cmp(os_sp_major.to_u32(), req_sp_major.to_u32(), false)
+        if cmp != 0i32 {
+            if b60_eval_cond(cmp, spmaj_cond) {
+                matched = true
+                done_hier = true
+            } else {
+                return STATUS_REVISION_MISMATCH_B60
+            }
+        } else {
+            matched = b60_eval_cond(0i32, spmaj_cond)
+        }
+    }
+
+    if !done_hier && (type_mask & 0x10u32) != 0u32 {
+        let spmin_cond = b60_ver_get_condition(condition_mask, 0x10u32, major_cond)
+        let cmp = b60_ver_field_cmp(os_sp_minor.to_u32(), req_sp_minor.to_u32(), true)
+        if cmp != 0i32 {
+            if b60_eval_cond(cmp, spmin_cond) {
+                matched = true
+            } else {
+                return STATUS_REVISION_MISMATCH_B60
+            }
+        } else {
+            matched = b60_eval_cond(0i32, spmin_cond)
+        }
+    }
+
+    if !matched {
+        return STATUS_REVISION_MISMATCH_B60
+    }
+
+    // Independent checks: BUILDNUMBER, PLATFORMID, PRODUCT_TYPE
+    if (type_mask & 0x04u32) != 0u32 {
+        let bc = b60_ver_get_condition(condition_mask, 0x04u32, major_cond)
+        if !b60_ver_compare(os_build, req_build, bc, false) {
+            return STATUS_REVISION_MISMATCH_B60
+        }
+    }
+    if (type_mask & 0x08u32) != 0u32 {
+        let pc = b60_ver_get_condition(condition_mask, 0x08u32, major_cond)
+        if !b60_ver_compare(os_platform, req_platform, pc, false) {
+            return STATUS_REVISION_MISMATCH_B60
+        }
+    }
+    if (type_mask & 0x80u32) != 0u32 {
+        let ptc = b60_ver_get_condition(condition_mask, 0x80u32, major_cond)
+        let pcmp: i32 = if os_product < req_product { -1i32 }
+            else if os_product > req_product { 1i32 }
+            else { 0i32 }
+        if !b60_eval_cond(pcmp, ptc) {
+            return STATUS_REVISION_MISMATCH_B60
+        }
+    }
+
+    STATUS_SUCCESS_B60
+}
+
+@export("nb_fast_RtlVerifyVersionInfo")
+@overflow(wrap)
+pub fn nb_fast_rtl_verify_version_info(
+    version_info: u64,
+    type_mask: u32,
+    condition_mask: u64,
+) -> i32 needs { Hal } {
+    if type_mask == 0u32 {
+        return STATUS_INVALID_PARAMETER_B60
+    }
+    let os_buf: [u64; 36] = [0u64; 36]
+    let os_ptr = Hal.buf_ptr(mut os_buf)
+    Hal.raw_store_u32(os_ptr, 0x11Cu32)
+    let st = Hal.call_va1(Hal.image_base() + NT_RVA_B60_RTL_GET_VERSION, os_ptr).to_i32()
+    if st != 0i32 {
+        return st
+    }
+    b60_verify_version_core(
+        Hal.raw_load_u32(os_ptr + 0x04u64),
+        Hal.raw_load_u32(os_ptr + 0x08u64),
+        Hal.raw_load_u32(os_ptr + 0x0Cu64),
+        Hal.raw_load_u32(os_ptr + 0x10u64),
+        Hal.raw_load_u16(os_ptr + 0x114u64),
+        Hal.raw_load_u16(os_ptr + 0x116u64),
+        Hal.raw_load_u16(os_ptr + 0x118u64),
+        Hal.raw_load_u8(os_ptr + 0x11Au64),
+        Hal.raw_load_u32(version_info + 0x04u64),
+        Hal.raw_load_u32(version_info + 0x08u64),
+        Hal.raw_load_u32(version_info + 0x0Cu64),
+        Hal.raw_load_u32(version_info + 0x10u64),
+        Hal.raw_load_u16(version_info + 0x114u64),
+        Hal.raw_load_u16(version_info + 0x116u64),
+        Hal.raw_load_u16(version_info + 0x118u64),
+        Hal.raw_load_u8(version_info + 0x11Au64),
+        type_mask,
+        condition_mask,
+    )
+}

@@ -2125,3 +2125,443 @@ test "batch59 G4 shifted RTL_BITMAP copy vectors and overlap safety" {
     assert bd[0u64] == 0xD5B7_DDE0u32
     assert bd[1u64] == 0xDEAD_BFFBu32
 }
+
+// --- Batch-60 test helpers & unit tests (NT-BATCH60-0001..0007) ---
+
+@overflow(wrap)
+fn b60_t_rb_dec_ptr(base: u64, raw: u64, encoded: bool) -> u64 {
+    if !encoded || raw == 0u64 { raw } else { raw ^ base }
+}
+
+@overflow(wrap)
+fn b60_t_rb_check_node(
+    nodes: [u64],
+    node_base: u64,
+    keys: [u32],
+    addr: u64,
+    expected_parent: u64,
+    encoded: bool,
+    parent_was_red: bool,
+    min_key_ok: bool,
+    min_key: u32,
+    max_key_ok: bool,
+    max_key: u32,
+) -> i32 {
+    if addr == 0u64 {
+        return 1i32
+    }
+    let idx = (addr - node_base) >> 5u64
+    let k = keys[idx]
+    if min_key_ok && k <= min_key { return -1i32 }
+    if max_key_ok && k >= max_key { return -1i32 }
+    let pv = nodes[idx * 3u64 + 2u64]
+    let p_raw = pv & 0xFFFF_FFFF_FFFF_FFFCu64
+    let p = b60_t_rb_dec_ptr(addr, p_raw, encoded)
+    if p != expected_parent { return -1i32 }
+    let is_red = (pv & 1u64) != 0u64
+    if expected_parent == 0u64 && is_red { return -1i32 }
+    if parent_was_red && is_red { return -1i32 }
+    let l = b60_t_rb_dec_ptr(addr, nodes[idx * 3u64], encoded)
+    let r = b60_t_rb_dec_ptr(addr, nodes[idx * 3u64 + 1u64], encoded)
+    let bh_l = b60_t_rb_check_node(nodes, node_base, keys, l, addr, encoded, is_red, min_key_ok, min_key, true, k)
+    let bh_r = b60_t_rb_check_node(nodes, node_base, keys, r, addr, encoded, is_red, true, k, max_key_ok, max_key)
+    if bh_l < 0i32 || bh_r < 0i32 || bh_l != bh_r {
+        return -1i32
+    }
+    bh_l + (if is_red { 0i32 } else { 1i32 })
+}
+
+@overflow(wrap)
+fn b60_t_rb_verify(tree: [u64], tree_addr: u64, nodes: [u64], node_base: u64, keys: [u32], encoded: bool) -> i32 {
+    let enc_bit = (tree[1u64] & 1u64) != 0u64
+    if enc_bit != encoded { return -1i32 }
+    let root = b60_t_rb_dec_ptr(tree_addr, tree[0u64], encoded)
+    let min_p = b60_t_rb_dec_ptr(tree_addr, tree[1u64] & 0xFFFF_FFFF_FFFF_FFFEu64, encoded)
+    if root == 0u64 {
+        return if min_p == 0u64 { 0i32 } else { -1i32 }
+    }
+    let cur = root
+    while true {
+        let idx = (cur - node_base) >> 5u64
+        let l = b60_t_rb_dec_ptr(cur, nodes[idx * 3u64], encoded)
+        if l == 0u64 { break }
+        cur = l
+    }
+    if cur != min_p { return -1i32 }
+    b60_t_rb_check_node(nodes, node_base, keys, root, 0u64, encoded, false, false, 0u32, false, 0u32)
+}
+
+@overflow(wrap)
+fn b60_t_rb_bst_insert(
+    mut tree: [u64],
+    tree_addr: u64,
+    mut nodes: [u64],
+    node_base: u64,
+    keys: [u32],
+    node_idx: u64,
+) {
+    let encoded = (tree[1u64] & 1u64) != 0u64
+    let node_addr = node_base + node_idx * 0x20u64
+    let key = keys[node_idx]
+    let cur = b60_t_rb_dec_ptr(tree_addr, tree[0u64], encoded)
+    if cur == 0u64 {
+        b60_rb_insert_slice(mut tree, tree_addr, mut nodes, node_base, 0u64, 0u8, node_addr)
+        return
+    }
+    while true {
+        let ci = (cur - node_base) >> 5u64
+        let right: u8 = if key > keys[ci] { 1u8 } else { 0u8 }
+        let nxt = b60_t_rb_dec_ptr(cur, nodes[ci * 3u64 + right.to_u64()], encoded)
+        if nxt == 0u64 {
+            b60_rb_insert_slice(mut tree, tree_addr, mut nodes, node_base, cur, right, node_addr)
+            return
+        }
+        cur = nxt
+    }
+}
+
+@overflow(wrap)
+fn b60_t_rb_run_vectors(encoded: bool) {
+    let tree_addr: u64 = 0xFFFF_8000_0000_0000u64
+    let node_base: u64 = 0xFFFF_8000_0001_0000u64
+    let tree: [u64; 2] = [0u64, if encoded { 1u64 } else { 0u64 }]
+    let nodes: [u64; 36] = [0u64; 36]
+    let keys: [u32; 12] = [50u32, 20u32, 70u32, 10u32, 30u32, 60u32, 80u32, 5u32, 15u32, 25u32, 35u32, 1u32]
+
+    let i: u64 = 0u64
+    while i < 12u64 {
+        b60_t_rb_bst_insert(mut tree, tree_addr, mut nodes, node_base, keys, i)
+        assert b60_t_rb_verify(tree, tree_addr, nodes, node_base, keys, encoded) >= 1i32
+        i = i + 1u64
+    }
+
+    // Verified Python vectors from NT-BATCH60-0001 §2
+    let bh = b60_t_rb_verify(tree, tree_addr, nodes, node_base, keys, encoded)
+    assert bh == 3i32
+    let dec_root = b60_t_rb_dec_ptr(tree_addr, tree[0u64], encoded)
+    let dec_min = b60_t_rb_dec_ptr(tree_addr, tree[1u64] & 0xFFFF_FFFF_FFFF_FFFEu64, encoded)
+    assert dec_root == 0xFFFF_8000_0001_0020u64
+    assert dec_min == 0xFFFF_8000_0001_0160u64
+    if encoded {
+        assert tree[0u64] == 0x0000_0000_0001_0020u64
+        assert tree[1u64] == 0x0000_0000_0001_0161u64
+    } else {
+        assert tree[0u64] == 0xFFFF_8000_0001_0020u64
+        assert tree[1u64] == 0xFFFF_8000_0001_0160u64
+    }
+
+    // Remove all 12 keys in order [1,5,50,20,70,10,15,25,30,35,60,80]
+    let rem_idx: [u64; 12] = [11u64, 7u64, 0u64, 1u64, 2u64, 3u64, 8u64, 9u64, 4u64, 10u64, 5u64, 6u64]
+    let j: u64 = 0u64
+    while j < 12u64 {
+        let addr = node_base + rem_idx[j] * 0x20u64
+        assert b60_rb_remove_slice(mut tree, tree_addr, mut nodes, node_base, addr) == 0u32
+        assert b60_t_rb_verify(tree, tree_addr, nodes, node_base, keys, encoded) >= 0i32
+        j = j + 1u64
+    }
+    assert tree[0u64] == 0u64
+    assert tree[1u64] == (if encoded { 1u64 } else { 0u64 })
+}
+
+test "batch60 G1 RTL_RB_TREE plain and XOR-encoded vectors" {
+    b60_t_rb_run_vectors(false)
+    b60_t_rb_run_vectors(true)
+
+    // Non-normalized BOOLEAN right=2 treated as right child (QUIRK-RTL-RB-01)
+    let tree_addr: u64 = 0xFFFF_8000_0000_0000u64
+    let node_base: u64 = 0xFFFF_8000_0001_0000u64
+    let tree: [u64; 2] = [0u64, 0u64]
+    let nodes: [u64; 6] = [0u64; 6]
+    let keys: [u32; 2] = [10u32, 20u32]
+    b60_rb_insert_slice(mut tree, tree_addr, mut nodes, node_base, 0u64, 0u8, node_base)
+    b60_rb_insert_slice(mut tree, tree_addr, mut nodes, node_base, node_base, 2u8, node_base + 0x20u64)
+    assert nodes[1u64] == node_base + 0x20u64
+    assert b60_t_rb_verify(tree, tree_addr, nodes, node_base, keys, false) == 2i32
+
+    // Corruption check returns FAST_FAIL code 0x1d
+    tree[0u64] = node_base + 0x20u64
+    assert b60_rb_remove_slice(mut tree, tree_addr, mut nodes, node_base, node_base) == 0x1Du32
+}
+
+@overflow(wrap)
+fn b60_t_u16_eq(a: [u16], b: [u16], n: u64) -> bool {
+    let i: u64 = 0u64
+    while i < n {
+        if a[i] != b[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+@overflow(wrap)
+fn b60_t_u8_eq(a: [u8], b: [u8], n: u64) -> bool {
+    let i: u64 = 0u64
+    while i < n {
+        if a[i] != b[i] { return false }
+        i = i + 1u64
+    }
+    true
+}
+
+test "batch60 G2 UTF-8 and UTF-16LE conversion vectors and quirks" {
+    let u8_out: [u8; 32] = [0u8; 32]
+    let u16_out: [u16; 32] = [0u16; 32]
+    let act: [u32; 1] = [0u32]
+
+    // RtlUnicodeToUTF8N validation & QUIRK-RTL-UTOTF8-01
+    let u_empty: [u16; 1] = [0u16]
+    assert b60_utf16_to_utf8_slice(u_empty, 0u32, true, mut u8_out, 16u32, false, false, mut act) == STATUS_INVALID_PARAMETER_4_B60
+    assert b60_utf16_to_utf8_slice(u_empty, 0u32, false, mut u8_out, 0u32, true, true, mut act) == STATUS_INVALID_PARAMETER_B60
+    assert b60_utf16_to_utf8_slice(u_empty, 3u32, false, mut u8_out, 16u32, false, false, mut act) == STATUS_INVALID_PARAMETER_5_B60
+    let u_odd: [u16; 1] = [0x00E9u16]
+    assert b60_utf16_to_utf8_slice(u_odd, 3u32, false, mut u8_out, 0u32, true, false, mut act) == 0i32 && act[0u64] == 2u32
+
+    // Valid UTF-16 -> UTF-8
+    assert b60_utf16_to_utf8_slice(u_empty, 0u32, false, mut u8_out, 16u32, false, false, mut act) == 0i32 && act[0u64] == 0u32
+    let u_hello: [u16; 5] = [0x48u16, 0x65u16, 0x6Cu16, 0x6Cu16, 0x6Fu16]
+    let e_hello: [u8; 5] = [0x48u8, 0x65u8, 0x6Cu8, 0x6Cu8, 0x6Fu8]
+    assert b60_utf16_to_utf8_slice(u_hello, 10u32, false, mut u8_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 5u32 && b60_t_u8_eq(u8_out, e_hello, 5u64)
+    let e_e9: [u8; 2] = [0xC3u8, 0xA9u8]
+    assert b60_utf16_to_utf8_slice(u_odd, 2u32, false, mut u8_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 2u32 && b60_t_u8_eq(u8_out, e_e9, 2u64)
+    let u_euro: [u16; 1] = [0x20ACu16]
+    let e_euro: [u8; 3] = [0xE2u8, 0x82u8, 0xACu8]
+    assert b60_utf16_to_utf8_slice(u_euro, 2u32, false, mut u8_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 3u32 && b60_t_u8_eq(u8_out, e_euro, 3u64)
+    let u_emoji: [u16; 2] = [0xD83Du16, 0xDE00u16]
+    let e_emoji: [u8; 4] = [0xF0u8, 0x9Fu8, 0x98u8, 0x80u8]
+    assert b60_utf16_to_utf8_slice(u_emoji, 4u32, false, mut u8_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 4u32 && b60_t_u8_eq(u8_out, e_emoji, 4u64)
+
+    // Unpaired surrogates & buffer-too-small
+    let e_fffd: [u8; 3] = [0xEFu8, 0xBFu8, 0xBDu8]
+    let u_s1: [u16; 1] = [0xD800u16]
+    assert b60_utf16_to_utf8_slice(u_s1, 2u32, false, mut u8_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 3u32 && b60_t_u8_eq(u8_out, e_fffd, 3u64)
+    let u_s2: [u16; 2] = [0xD800u16, 0x0041u16]
+    let e_s2: [u8; 4] = [0xEFu8, 0xBFu8, 0xBDu8, 0x41u8]
+    assert b60_utf16_to_utf8_slice(u_s2, 4u32, false, mut u8_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 4u32 && b60_t_u8_eq(u8_out, e_s2, 4u64)
+    let u_s3: [u16; 1] = [0xDC00u16]
+    assert b60_utf16_to_utf8_slice(u_s3, 2u32, false, mut u8_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 3u32 && b60_t_u8_eq(u8_out, e_fffd, 3u64)
+    let u_s4: [u16; 3] = [0xD800u16, 0xD83Du16, 0xDE00u16]
+    let e_s4: [u8; 7] = [0xEFu8, 0xBFu8, 0xBDu8, 0xF0u8, 0x9Fu8, 0x98u8, 0x80u8]
+    assert b60_utf16_to_utf8_slice(u_s4, 6u32, false, mut u8_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 7u32 && b60_t_u8_eq(u8_out, e_s4, 7u64)
+    assert b60_utf16_to_utf8_slice(u_emoji, 4u32, false, mut u8_out, 3u32, false, false, mut act) == STATUS_BUFFER_TOO_SMALL_B60
+    assert act[0u64] == 0u32
+    assert b60_utf16_to_utf8_slice(u_s1, 2u32, false, mut u8_out, 2u32, false, false, mut act) == STATUS_BUFFER_TOO_SMALL_B60
+    assert act[0u64] == 0u32
+
+    // RtlUTF8ToUnicodeN validation
+    let b_empty: [u8; 1] = [0u8]
+    assert b60_utf8_to_utf16_slice(b_empty, 0u64, true, mut u16_out, 16u32, false, false, mut act) == STATUS_INVALID_PARAMETER_4_B60
+    assert b60_utf8_to_utf16_slice(b_empty, 0u64, false, mut u16_out, 0u32, true, true, mut act) == STATUS_INVALID_PARAMETER_B60
+    assert b60_utf8_to_utf16_slice(b_empty, 0u64, false, mut u16_out, 16u32, false, false, mut act) == 0i32 && act[0u64] == 0u32
+
+    // Valid UTF-8 -> UTF-16LE
+    assert b60_utf8_to_utf16_slice(e_hello, 5u64, false, mut u16_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 10u32 && b60_t_u16_eq(u16_out, u_hello, 5u64)
+    assert b60_utf8_to_utf16_slice(e_e9, 2u64, false, mut u16_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 2u32 && u16_out[0u64] == 0x00E9u16
+    assert b60_utf8_to_utf16_slice(e_euro, 3u64, false, mut u16_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 2u32 && u16_out[0u64] == 0x20ACu16
+    assert b60_utf8_to_utf16_slice(e_emoji, 4u64, false, mut u16_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, u_emoji, 2u64)
+    let b_max: [u8; 4] = [0xF4u8, 0x8Fu8, 0xBFu8, 0xBFu8]
+    let e_max: [u16; 2] = [0xDBFFu16, 0xDFFFu16]
+    assert b60_utf8_to_utf16_slice(b_max, 4u64, false, mut u16_out, 16u32, false, false, mut act) == 0i32
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, e_max, 2u64)
+
+    // Invalid sequences & QUIRK-RTL-UTF8TOU-02
+    let r1: [u16; 1] = [0xFFFDu16]
+    let r2: [u16; 2] = [0xFFFDu16, 0xFFFDu16]
+    let r3: [u16; 3] = [0xFFFDu16, 0xFFFDu16, 0xFFFDu16]
+    let i1: [u8; 1] = [0x80u8]
+    assert b60_utf8_to_utf16_slice(i1, 1u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 2u32 && b60_t_u16_eq(u16_out, r1, 1u64)
+    let i2: [u8; 2] = [0xC0u8, 0xAFu8]
+    assert b60_utf8_to_utf16_slice(i2, 2u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, r2, 2u64)
+    let i3: [u8; 2] = [0xC1u8, 0xBFu8]
+    assert b60_utf8_to_utf16_slice(i3, 2u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, r2, 2u64)
+    let i4: [u8; 3] = [0xE0u8, 0x80u8, 0x80u8]
+    assert b60_utf8_to_utf16_slice(i4, 3u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, r2, 2u64)
+    let i5: [u8; 3] = [0xEDu8, 0xA0u8, 0x80u8]
+    assert b60_utf8_to_utf16_slice(i5, 3u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, r2, 2u64)
+    let i6: [u8; 4] = [0xF0u8, 0x80u8, 0x80u8, 0x80u8]
+    assert b60_utf8_to_utf16_slice(i6, 4u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 6u32 && b60_t_u16_eq(u16_out, r3, 3u64)
+    let i7: [u8; 4] = [0xF4u8, 0x90u8, 0x80u8, 0x80u8]
+    assert b60_utf8_to_utf16_slice(i7, 4u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 6u32 && b60_t_u16_eq(u16_out, r3, 3u64)
+    let i8: [u8; 2] = [0xF5u8, 0x80u8]
+    assert b60_utf8_to_utf16_slice(i8, 2u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, r2, 2u64)
+    let i9: [u8; 2] = [0xE2u8, 0x82u8]
+    assert b60_utf8_to_utf16_slice(i9, 2u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 2u32 && b60_t_u16_eq(u16_out, r1, 1u64)
+    let i10: [u8; 3] = [0xE2u8, 0x82u8, 0x41u8]
+    let r_a: [u16; 2] = [0xFFFDu16, 0x0041u16]
+    assert b60_utf8_to_utf16_slice(i10, 3u64, false, mut u16_out, 16u32, false, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 4u32 && b60_t_u16_eq(u16_out, r_a, 2u64)
+
+    // Size-query mode returns exact byte count and STATUS_SOME_NOT_MAPPED
+    assert b60_utf8_to_utf16_slice(i6, 4u64, false, mut u16_out, 0u32, true, false, mut act) == STATUS_SOME_NOT_MAPPED_B60
+    assert act[0u64] == 6u32
+
+    // QUIRK-RTL-UTF8TOU-01: partial high surrogate write on buffer-too-small
+    assert b60_utf8_to_utf16_slice(e_emoji, 4u64, false, mut u16_out, 2u32, false, false, mut act) == STATUS_BUFFER_TOO_SMALL_B60
+    assert act[0u64] == 2u32 && u16_out[0u64] == 0xD83Du16
+    // Odd max_bytes floored to even; NULL actual_bytes allowed when dest != NULL
+    let ab: [u8; 2] = [0x41u8, 0x42u8]
+    assert b60_utf8_to_utf16_slice(ab, 2u64, false, mut u16_out, 3u32, false, false, mut act) == STATUS_BUFFER_TOO_SMALL_B60
+    assert act[0u64] == 2u32 && u16_out[0u64] == 0x0041u16
+    assert b60_utf8_to_utf16_slice(ab, 2u64, false, mut u16_out, 4u32, false, true, mut act) == 0i32
+}
+
+test "batch60 G3 ASCII IPv6 string parser vectors" {
+    let addr: [u8; 16] = [0u8; 16]
+    let term: [u64; 1] = [0u64]
+    let scope: [u32; 1] = [0u32]
+    let port_be: [u16; 1] = [0u16]
+
+    // "::"
+    let s1: [u8; 2] = [58u8, 58u8]
+    let e1: [u8; 16] = [0u8; 16]
+    assert b60_parse_ipv6_a_slice(s1, 2u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 2u64 && b59_t_str16_eq(addr, e1)
+
+    // "::1"
+    let s2: [u8; 3] = [58u8, 58u8, 49u8]
+    let e2: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    assert b60_parse_ipv6_a_slice(s2, 3u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 3u64 && b59_t_str16_eq(addr, e2)
+
+    // "fe80::1"
+    let s3: [u8; 7] = [102u8, 101u8, 56u8, 48u8, 58u8, 58u8, 49u8]
+    let e3: [u8; 16] = [0xFEu8,0x80u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    assert b60_parse_ipv6_a_slice(s3, 7u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 7u64 && b59_t_str16_eq(addr, e3)
+
+    // "2001:db8::1"
+    let s4: [u8; 11] = [50u8,48u8,48u8,49u8,58u8,100u8,98u8,56u8,58u8,58u8,49u8]
+    let e4: [u8; 16] = [0x20u8,0x01u8,0x0Du8,0xB8u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,1u8]
+    assert b60_parse_ipv6_a_slice(s4, 11u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 11u64 && b59_t_str16_eq(addr, e4)
+
+    // "::ffff:192.0.2.128"
+    let s5: [u8; 18] = [58u8,58u8,102u8,102u8,102u8,102u8,58u8,49u8,57u8,50u8,46u8,48u8,46u8,50u8,46u8,49u8,50u8,56u8]
+    let e5: [u8; 16] = [0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0u8,0xFFu8,0xFFu8,192u8,0u8,2u8,128u8]
+    assert b60_parse_ipv6_a_slice(s5, 18u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 18u64 && b59_t_str16_eq(addr, e5)
+
+    // "1:2:3:4:5:6:7:8:9" -> stops at 15
+    let s6: [u8; 17] = [49u8,58u8,50u8,58u8,51u8,58u8,52u8,58u8,53u8,58u8,54u8,58u8,55u8,58u8,56u8,58u8,57u8]
+    let e6: [u8; 16] = [0u8,1u8,0u8,2u8,0u8,3u8,0u8,4u8,0u8,5u8,0u8,6u8,0u8,7u8,0u8,8u8]
+    assert b60_parse_ipv6_a_slice(s6, 17u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 15u64 && b59_t_str16_eq(addr, e6)
+
+    // "fe80::1%12" -> stops at 7
+    let s7: [u8; 10] = [102u8,101u8,56u8,48u8,58u8,58u8,49u8,37u8,49u8,50u8]
+    assert b60_parse_ipv6_a_slice(s7, 10u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 7u64 && b59_t_str16_eq(addr, e3)
+
+    // "::1\x80" -> high byte stops parser at 3
+    let s8: [u8; 4] = [58u8, 58u8, 49u8, 0x80u8]
+    assert b60_parse_ipv6_a_slice(s8, 4u64, mut addr, mut term) == 0i32
+    assert term[0u64] == 3u64 && b59_t_str16_eq(addr, e2)
+
+    // ExA vectors
+    let ex1: [u8; 17] = [91u8,50u8,48u8,48u8,49u8,58u8,100u8,98u8,56u8,58u8,58u8,49u8,93u8,58u8,52u8,52u8,51u8]
+    assert b60_parse_ipv6_ex_a_slice(ex1, 17u64, mut addr, mut scope, mut port_be) == 0i32
+    assert b59_t_str16_eq(addr, e4) && scope[0u64] == 0u32 && port_be[0u64] == 0xBB01u16
+
+    let ex2: [u8; 11] = [91u8,58u8,58u8,49u8,93u8,58u8,48u8,120u8,49u8,98u8,98u8] // "[::1]:0x1bb"
+    assert b60_parse_ipv6_ex_a_slice(ex2, 11u64, mut addr, mut scope, mut port_be) == 0i32
+    assert port_be[0u64] == 0xBB01u16
+
+    let ex3: [u8; 9] = [91u8,58u8,58u8,49u8,93u8,58u8,48u8,49u8,48u8] // "[::1]:010"
+    assert b60_parse_ipv6_ex_a_slice(ex3, 9u64, mut addr, mut scope, mut port_be) == 0i32
+    assert port_be[0u64] == 0x0800u16
+
+    let ex4: [u8; 6] = [91u8,58u8,58u8,49u8,93u8,58u8] // "[::1]:"
+    assert b60_parse_ipv6_ex_a_slice(ex4, 6u64, mut addr, mut scope, mut port_be) == 0i32
+    assert port_be[0u64] == 0u16
+
+    let ex5: [u8; 8] = [91u8,58u8,58u8,49u8,93u8,58u8,48u8,120u8] // "[::1]:0x"
+    assert b60_parse_ipv6_ex_a_slice(ex5, 8u64, mut addr, mut scope, mut port_be) == 0i32
+    assert port_be[0u64] == 0u16
+
+    let ex6: [u8; 17] = [91u8,102u8,101u8,56u8,48u8,58u8,58u8,49u8,37u8,52u8,50u8,93u8,58u8,56u8,48u8,56u8,48u8]
+    assert b60_parse_ipv6_ex_a_slice(ex6, 17u64, mut addr, mut scope, mut port_be) == 0i32
+    assert b59_t_str16_eq(addr, e3) && scope[0u64] == 42u32 && port_be[0u64] == 0x901Fu16
+
+    let ee1: [u8; 8] = [91u8,58u8,58u8,49u8,93u8,58u8,48u8,56u8] // "[::1]:08"
+    assert b60_parse_ipv6_ex_a_slice(ee1, 8u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B60
+    let ee2: [u8; 11] = [91u8,58u8,58u8,49u8,93u8,58u8,54u8,53u8,53u8,51u8,54u8] // "[::1]:65536"
+    assert b60_parse_ipv6_ex_a_slice(ee2, 11u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B60
+    let ee3: [u8; 4] = [58u8,58u8,49u8,93u8] // "::1]"
+    assert b60_parse_ipv6_ex_a_slice(ee3, 4u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B60
+    let ee4: [u8; 4] = [91u8,58u8,58u8,49u8] // "[::1"
+    assert b60_parse_ipv6_ex_a_slice(ee4, 4u64, mut addr, mut scope, mut port_be) == STATUS_INVALID_PARAMETER_B60
+}
+
+test "batch60 G4 RtlVerifyVersionInfo comparison, quirks, and legacy fallback" {
+    // Verified Python vectors for QUIRK-RTL-VERIFYVER-01 (strcmp on "%d")
+    assert b60_ver_compare(2u32, 10u32, 2u32, true)   // "2" > "10"
+    assert b60_ver_compare(2u32, 10u32, 3u32, true)   // "2" >= "10"
+    assert !b60_ver_compare(2u32, 10u32, 4u32, true)  // "2" < "10"
+    assert !b60_ver_compare(10u32, 2u32, 2u32, true)  // "10" > "2"
+    assert b60_ver_compare(0u32, 0u32, 1u32, true)    // "0" == "0"
+    // Numeric compare for major/build/platform/sp_major
+    assert !b60_ver_compare(2u32, 10u32, 2u32, false)
+    assert b60_ver_compare(10u32, 2u32, 2u32, false)
+
+    // Modern condition mask helper: bit 63 set, 3 bits per field
+    let m_ge_all: u64 = 0x8000_0000_0000_0000u64
+        | (3u64 << 0u64) | (3u64 << 3u64) | (3u64 << 6u64) | (3u64 << 9u64)
+        | (3u64 << 12u64) | (3u64 << 15u64) | (3u64 << 21u64)
+
+    // type_mask == 0 -> STATUS_INVALID_PARAMETER
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 0u32, m_ge_all) == STATUS_INVALID_PARAMETER_B60
+
+    // Major short-circuit: OS 10.0 >= req 6.3 passes even though minor 0 < 3
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 6u32,3u32,0u32,2u32,0u16,0u16,0u16,1u8, 0x03u32, m_ge_all) == 0i32
+
+    // Minor string-compare quirk through full core: OS 10.2 > req 10.10 passes!
+    let m_gt_min: u64 = 0x8000_0000_0000_0000u64 | (2u64 << 0u64) | (2u64 << 3u64)
+    assert b60_verify_version_core(10u32,2u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,10u32,0u32,2u32,0u16,0u16,0u16,1u8, 0x03u32, m_gt_min) == 0i32
+    assert b60_verify_version_core(10u32,10u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,2u32,0u32,2u32,0u16,0u16,0u16,1u8, 0x03u32, m_gt_min) == STATUS_REVISION_MISMATCH_B60
+
+    // VER_SERVICEPACKMINOR string-compare quirk: OS sp 0.2 > req sp 0.10 passes!
+    let m_gt_sp: u64 = 0x8000_0000_0000_0000u64 | (2u64 << 12u64) | (2u64 << 15u64)
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,2u16,0u16,1u8, 10u32,0u32,0u32,2u32,0u16,10u16,0u16,1u8, 0x30u32, m_gt_sp) == 0i32
+
+    // VER_SUITENAME AND (6) / OR (7) / invalid (1)
+    let m_and: u64 = 0x8000_0000_0000_0000u64 | (6u64 << 18u64)
+    let m_or: u64 = 0x8000_0000_0000_0000u64 | (7u64 << 18u64)
+    let m_bad: u64 = 0x8000_0000_0000_0000u64 | (1u64 << 18u64)
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0x110u16,1u8, 0u32,0u32,0u32,0u32,0u16,0u16,0x100u16,0u8, 0x40u32, m_and) == 0i32
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0x100u16,1u8, 0u32,0u32,0u32,0u32,0u16,0u16,0x110u16,0u8, 0x40u32, m_and) == STATUS_REVISION_MISMATCH_B60
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0x100u16,1u8, 0u32,0u32,0u32,0u32,0u16,0u16,0x110u16,0u8, 0x40u32, m_or) == 0i32
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0x000u16,1u8, 0u32,0u32,0u32,0u32,0u16,0u16,0x110u16,0u8, 0x40u32, m_or) == STATUS_REVISION_MISMATCH_B60
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0x100u16,1u8, 0u32,0u32,0u32,0u32,0u16,0u16,0x100u16,0u8, 0x40u32, m_bad) == STATUS_INVALID_PARAMETER_B60
+
+    // Independent checks: build, platform, product_type
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 0x8Cu32, m_ge_all) == 0i32
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,0u32,26200u32,2u32,0u16,0u16,0u16,1u8, 0x04u32, m_ge_all) == STATUS_REVISION_MISMATCH_B60
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,0u32,0u32,2u32,0u16,0u16,0u16,3u8, 0x80u32, m_ge_all) == STATUS_REVISION_MISMATCH_B60
+
+    // Legacy fallback (bit 63 == 0)
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 0u32,0u32,0u32,0u32,0u16,0u16,1u16,0u8, 0x40u32, 0u64) == STATUS_INVALID_PARAMETER_B60
+    let leg_eq: u64 = (1u64 << 4u64) | (1u64 << 2u64)
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,0u32,0u32,0u32,0u16,0u16,0u16,0u8, 0x03u32, leg_eq) == 0i32
+    let leg_ge: u64 = (3u64 << 4u64) | (3u64 << 2u64)
+    assert b60_verify_version_core(10u32,0u32,26100u32,2u32,0u16,0u16,0u16,1u8, 10u32,0u32,0u32,0u32,0u16,0u16,0u16,0u8, 0x03u32, leg_ge) == STATUS_REVISION_MISMATCH_B60
+}

@@ -707,12 +707,21 @@ pub fn b59_parse_ipv6_ex_slice(
     STATUS_SUCCESS_B59
 }
 
-@export("nb_fast_RtlIpv6StringToAddressW")
 @overflow(wrap)
-pub fn nb_fast_rtl_ipv6_string_to_address_w(
+pub fn b59_load_unit(p: u64, step: u64) -> u16 needs { Hal } {
+    if step == 2u64 {
+        Hal.raw_load_u16(p)
+    } else {
+        Hal.raw_load_u8(p).to_u16()
+    }
+}
+
+@overflow(wrap)
+pub fn b59_parse_ipv6_mem(
     s: u64,
     terminator: u64,
     addr: u64,
+    step: u64,
 ) -> i32 needs { Hal } {
     let words: [u16; 8] = [0u16; 8]
     let n: u64 = 0u64
@@ -720,13 +729,13 @@ pub fn nb_fast_rtl_ipv6_string_to_address_w(
     let p: u64 = s
     let after_dc = false
 
-    if Hal.raw_load_u16(p) == 0x3Au16 {
-        if Hal.raw_load_u16(p + 2u64) != 0x3Au16 {
+    if b59_load_unit(p, step) == 0x3Au16 {
+        if b59_load_unit(p + step, step) != 0x3Au16 {
             Hal.raw_store_u64(terminator, p)
             return STATUS_INVALID_PARAMETER_B59
         }
         dc_pos = 0i32
-        p = p + 4u64
+        p = p + step * 2u64
         after_dc = true
     }
 
@@ -735,11 +744,11 @@ pub fn nb_fast_rtl_ipv6_string_to_address_w(
         let val: u32 = 0u32
         let digits: u32 = 0u32
         while true {
-            let hd = b59_hex_digit(Hal.raw_load_u16(p))
+            let hd = b59_hex_digit(b59_load_unit(p, step))
             if hd < 0i32 { break }
             val = (val << 4u32) | hd.to_u32()
             digits = digits + 1u32
-            p = p + 2u64
+            p = p + step
         }
         if digits == 0u32 {
             if after_dc {
@@ -748,7 +757,7 @@ pub fn nb_fast_rtl_ipv6_string_to_address_w(
             Hal.raw_store_u64(terminator, p)
             return STATUS_INVALID_PARAMETER_B59
         }
-        let ch_after = Hal.raw_load_u16(p)
+        let ch_after = b59_load_unit(p, step)
         if ch_after == 0x2Eu16 {
             if n > 6u64 {
                 Hal.raw_store_u64(terminator, p)
@@ -759,20 +768,20 @@ pub fn nb_fast_rtl_ipv6_string_to_address_w(
             let k: u64 = 0u64
             while k < 4u64 {
                 if k > 0u64 {
-                    if Hal.raw_load_u16(p4) != 0x2Eu16 {
+                    if b59_load_unit(p4, step) != 0x2Eu16 {
                         Hal.raw_store_u64(terminator, p4)
                         return STATUS_INVALID_PARAMETER_B59
                     }
-                    p4 = p4 + 2u64
+                    p4 = p4 + step
                 }
                 let ov: u32 = 0u32
                 let od: u32 = 0u32
                 while true {
-                    let dd = b59_dec_digit(Hal.raw_load_u16(p4))
+                    let dd = b59_dec_digit(b59_load_unit(p4, step))
                     if dd < 0i32 { break }
                     ov = ov * 10u32 + dd.to_u32()
                     od = od + 1u32
-                    p4 = p4 + 2u64
+                    p4 = p4 + step
                     if od > 3u32 {
                         Hal.raw_store_u64(terminator, p4)
                         return STATUS_INVALID_PARAMETER_B59
@@ -804,18 +813,18 @@ pub fn nb_fast_rtl_ipv6_string_to_address_w(
         if ch_after != 0x3Au16 {
             break
         }
-        if Hal.raw_load_u16(p + 2u64) == 0x3Au16 {
+        if b59_load_unit(p + step, step) == 0x3Au16 {
             if dc_pos >= 0i32 {
                 break
             }
             dc_pos = n.to_i32()
-            p = p + 4u64
+            p = p + step * 2u64
             after_dc = true
-            if b59_hex_digit(Hal.raw_load_u16(p)) < 0i32 {
+            if b59_hex_digit(b59_load_unit(p, step)) < 0i32 {
                 break
             }
         } else {
-            p = p + 2u64
+            p = p + step
         }
     }
 
@@ -832,40 +841,40 @@ pub fn nb_fast_rtl_ipv6_string_to_address_w(
     STATUS_SUCCESS_B59
 }
 
-@export("nb_fast_RtlIpv6StringToAddressExW")
 @overflow(wrap)
-pub fn nb_fast_rtl_ipv6_string_to_address_ex_w(
+pub fn b59_parse_ipv6_ex_mem(
     address_string: u64,
     address: u64,
     scope_id: u64,
     port: u64,
+    step: u64,
 ) -> i32 needs { Hal } {
     if address_string == 0u64 || address == 0u64 || scope_id == 0u64 || port == 0u64 {
         return STATUS_INVALID_PARAMETER_B59
     }
     let bracketed = false
     let cur = address_string
-    if Hal.raw_load_u16(cur) == 0x5Bu16 {
+    if b59_load_unit(cur, step) == 0x5Bu16 {
         bracketed = true
-        cur = cur + 2u64
+        cur = cur + step
     }
     let term_buf: [u64; 1] = [0u64]
     let term_ptr = Hal.buf_ptr(mut term_buf)
-    let st = nb_fast_rtl_ipv6_string_to_address_w(cur, term_ptr, address)
+    let st = b59_parse_ipv6_mem(cur, term_ptr, address, step)
     if st < 0i32 {
         return STATUS_INVALID_PARAMETER_B59
     }
     let tp = Hal.raw_load_u64(term_ptr)
 
     let scope: u32 = 0u32
-    if Hal.raw_load_u16(tp) == 0x25u16 {
-        tp = tp + 2u64
-        if b59_dec_digit(Hal.raw_load_u16(tp)) < 0i32 {
+    if b59_load_unit(tp, step) == 0x25u16 {
+        tp = tp + step
+        if b59_dec_digit(b59_load_unit(tp, step)) < 0i32 {
             return STATUS_INVALID_PARAMETER_B59
         }
         let acc: u64 = 0u64
         while true {
-            let c = Hal.raw_load_u16(tp)
+            let c = b59_load_unit(tp, step)
             if c == 0u16 || c == 0x5Du16 {
                 break
             }
@@ -877,34 +886,34 @@ pub fn nb_fast_rtl_ipv6_string_to_address_ex_w(
             if acc > 0xFFFF_FFFFu64 {
                 return STATUS_INVALID_PARAMETER_B59
             }
-            tp = tp + 2u64
+            tp = tp + step
         }
         scope = acc.to_u32()
     }
 
     let port_host: u16 = 0u16
-    if Hal.raw_load_u16(tp) == 0x5Du16 {
+    if b59_load_unit(tp, step) == 0x5Du16 {
         if !bracketed {
             return STATUS_INVALID_PARAMETER_B59
         }
         bracketed = false
-        tp = tp + 2u64
-        if Hal.raw_load_u16(tp) == 0x3Au16 {
-            tp = tp + 2u64
+        tp = tp + step
+        if b59_load_unit(tp, step) == 0x3Au16 {
+            tp = tp + step
             let base: u32 = 10u32
-            if Hal.raw_load_u16(tp) == 0x30u16 {
-                tp = tp + 2u64
-                let nx = Hal.raw_load_u16(tp)
+            if b59_load_unit(tp, step) == 0x30u16 {
+                tp = tp + step
+                let nx = b59_load_unit(tp, step)
                 if nx == 0x78u16 || nx == 0x58u16 {
                     base = 16u32
-                    tp = tp + 2u64
+                    tp = tp + step
                 } else {
                     base = 8u32
                 }
             }
             let pv: u32 = 0u32
             while true {
-                let c = Hal.raw_load_u16(tp)
+                let c = b59_load_unit(tp, step)
                 if c == 0u16 {
                     break
                 }
@@ -916,18 +925,39 @@ pub fn nb_fast_rtl_ipv6_string_to_address_ex_w(
                 if pv > 0xFFFFu32 {
                     return STATUS_INVALID_PARAMETER_B59
                 }
-                tp = tp + 2u64
+                tp = tp + step
             }
             port_host = pv.to_u16()
         }
     }
 
-    if Hal.raw_load_u16(tp) != 0u16 || bracketed {
+    if b59_load_unit(tp, step) != 0u16 || bracketed {
         return STATUS_INVALID_PARAMETER_B59
     }
     Hal.raw_store_u32(scope_id, scope)
     Hal.raw_store_u16(port, ((port_host & 0x00FFu16) << 8u16) | (port_host >> 8u16))
     STATUS_SUCCESS_B59
+}
+
+@export("nb_fast_RtlIpv6StringToAddressW")
+@overflow(wrap)
+pub fn nb_fast_rtl_ipv6_string_to_address_w(
+    s: u64,
+    terminator: u64,
+    addr: u64,
+) -> i32 needs { Hal } {
+    b59_parse_ipv6_mem(s, terminator, addr, 2u64)
+}
+
+@export("nb_fast_RtlIpv6StringToAddressExW")
+@overflow(wrap)
+pub fn nb_fast_rtl_ipv6_string_to_address_ex_w(
+    address_string: u64,
+    address: u64,
+    scope_id: u64,
+    port: u64,
+) -> i32 needs { Hal } {
+    b59_parse_ipv6_ex_mem(address_string, address, scope_id, port, 2u64)
 }
 
 // ============================================================================
