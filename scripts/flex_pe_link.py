@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v98_seh_try_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v99_seh_try_reusesc_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v43_seh_try_cpx_ec"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -179,6 +179,14 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_IoSetCompletionRoutineEx",
     "nb_fast_IoInitializeRemoveLockEx",
     "nb_fast_KeInitializeApc",
+    "nb_fast__wsplitpath_s",
+    "nb_fast__splitpath_s",
+    "nb_fast__wmakepath_s",
+    "nb_fast__makepath_s",
+    "nb_fast_SeQuerySecureBootPolicyValue",
+    "nb_fast_sub_14078c534",
+    "nb_fast_sub_1405edce0",
+    "nb_fast_sub_1406a2cc4",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -10299,30 +10307,38 @@ def _lower_seh_except1_ir(
     )
 
     def _outline_sese_e1_mem_spans(body_text: str) -> tuple[str, int]:
-        """Rewrite simple plain `__except(1)` SESE spans wrapping a single volatile load,
-        single volatile store, or dead-tmp `(load, store)` pair into calls to shared
-        `@flex_seh_try_{ld,st,ldst}{8,16,32,64}_ec` Win64 SEH helpers.
+        """Rewrite simple plain `__except(1)` SESE spans wrapping a single volatile/fear load,
+        single volatile/fear store, dead-tmp `(load, store)` pair, `RtlCopyMemory`,
+        `ProbeForWrite`, or `ExRaiseDatatypeMisalignment` into calls to shared
+        `@flex_seh_try_*_ec` Win64 SEH helpers.
+        Supports reused raw scope IDs when `fear_seh_hit$` immediately follows `fear_seh_leave$`.
         Functions whose spans are all rewritten shed `personality @__C_specific_handler`
         and `eh-asynch` completely, restoring full LLVM regalloc/LICM/GVN.
         """
         nonlocal used_try_ec
         blines = body_text.splitlines()
-        # Count raw scope IDs across all enter* calls so we only rewrite unique IDs.
         sc_counts: dict[str, int] = {}
+        sc_has_code: set[str] = set()
         for ln in blines:
             if _has_seh_enter(ln):
                 sm = _se_sc_enter_re.search(ln)
                 if sm is not None:
                     sc_counts[sm.group(1)] = sc_counts.get(sm.group(1), 0) + 1
-        repls: list[tuple[int, int, str, list[str], str, str]] = []
+            elif "fear_seh_code$" in ln:
+                cm_c0 = _se_sc_code_re.match(ln)
+                if cm_c0 is not None:
+                    sc_has_code.add(cm_c0.group(3))
+        repls: list[tuple[int, int, str, str, list[str], str, str, bool]] = []
         i = 0
         nb = len(blines)
         while i < nb:
             ln = blines[i]
             if "fear_seh_enter$" in ln:
                 sm = _se_sc_enter_re.search(ln)
-                if sm is not None and sc_counts.get(sm.group(1), 0) == 1:
-                    sc = sm.group(1)
+                if sm is not None:
+                    raw_sc = sm.group(1)
+                    is_unique = sc_counts.get(raw_sc, 0) == 1
+                    uid = f"u{i}"
                     j = i + 1
                     ok = True
                     mem_idxs: list[tuple[int, str, re.Match[str]]] = []
@@ -10363,8 +10379,14 @@ def _lower_seh_except1_ir(
                                 ok = False
                                 break
                         j += 1
-                    if ok and j < nb and "fear_seh_leave$" in blines[j] and len(mem_idxs) in (1, 2):
+                    hit_after = (
+                        j + 1 < nb
+                        and (hm_a := _se_sc_hit_re.match(blines[j + 1])) is not None
+                        and hm_a.group(3) == raw_sc
+                    )
+                    if ok and j < nb and "fear_seh_leave$" in blines[j] and len(mem_idxs) in (1, 2) and (is_unique or hit_after):
                         ind = ln[: len(ln) - len(ln.lstrip())]
+                        sc = uid
                         fl_var = f"%__st_f_{sc}"
                         hit_var = f"%__st_h_{sc}"
                         ec_var = f"%__st_c_{sc}"
@@ -10505,35 +10527,70 @@ def _lower_seh_except1_ir(
                                         )
                         if new_mid is not None:
                             new_mid.append(f"{ind}{hit_var} = and i64 {fl_var}, 1")
-                            new_mid.append(f"{ind}{ec_var} = lshr i64 {fl_var}, 32")
-                            repls.append((i, j, sc, new_mid, hit_var, ec_var))
+                            if is_unique or raw_sc in sc_has_code:
+                                new_mid.append(f"{ind}{ec_var} = lshr i64 {fl_var}, 32")
+                            repls.append((i, j, raw_sc, uid, new_mid, hit_var, ec_var, is_unique))
                             i = j + 1
                             continue
             i += 1
         if not repls:
             return body_text, 0
+        # For reused scope IDs that read `fear_seh_code$`, only rewrite them if ALL
+        # enter* spans sharing that raw scope ID are rewritten in this pass.
+        rw_by_sc: dict[str, int] = {}
+        for r in repls:
+            rw_by_sc[r[2]] = rw_by_sc.get(r[2], 0) + 1
+        kept_repls = [
+            r for r in repls
+            if r[7] or r[2] not in sc_has_code or rw_by_sc[r[2]] == sc_counts.get(r[2], 0)
+        ]
+        if not kept_repls:
+            return body_text, 0
+        need_ec_slot_scs = sorted({r[2] for r in kept_repls if not r[7] and r[2] in sc_has_code})
         out_b: list[str] = []
         hit_map: dict[str, str] = {}
         ec_map: dict[str, str] = {}
+        ec_slot_scs = set(need_ec_slot_scs)
         ridx = 0
         pos = 0
         while pos < nb:
-            if ridx < len(repls) and pos == repls[ridx][0]:
-                bi, li, sc, new_mid, hv, ev = repls[ridx]
+            if ridx < len(kept_repls) and pos == kept_repls[ridx][0]:
+                bi, li, raw_sc, uid, new_mid, hv, ev, is_unique = kept_repls[ridx]
                 cm_e = _SEH_ANY_CALL_RE.match(blines[bi])
                 if cm_e and cm_e.group(2):
                     out_b.append(f"{cm_e.group(1)}{cm_e.group(2)} = add i8 0, 0")
                 out_b.extend(new_mid)
+                if raw_sc in ec_slot_scs:
+                    ind_s = blines[bi][: len(blines[bi]) - len(blines[bi].lstrip())]
+                    out_b.append(f"{ind_s}store i64 {ev}, ptr %__st_ecs_{raw_sc}, align 8")
                 cm_l = _SEH_ANY_CALL_RE.match(blines[li])
                 if cm_l and cm_l.group(2):
                     out_b.append(f"{cm_l.group(1)}{cm_l.group(2)} = add i8 0, 0")
-                hit_map[sc] = hv
-                ec_map[sc] = ev
+                if is_unique:
+                    hit_map[raw_sc] = hv
+                    ec_map[raw_sc] = ev
+                elif li + 1 < nb:
+                    hm_next = _se_sc_hit_re.match(blines[li + 1])
+                    if hm_next is not None and hm_next.group(3) == raw_sc:
+                        out_b.append(f"{hm_next.group(1)}{hm_next.group(2)} = add i64 {hv}, 0")
+                        pos = li + 2
+                        ridx += 1
+                        continue
                 pos = li + 1
                 ridx += 1
                 continue
             out_b.append(blines[pos])
             pos += 1
+        if need_ec_slot_scs:
+            # Insert `%__st_ecs_<sc>` alloca + zero-init right after entry label.
+            ins_at = 0
+            for k, sl in enumerate(out_b):
+                if sl.strip().endswith(":"):
+                    ins_at = k + 1
+                    break
+            add_a = [f"  %__st_ecs_{s} = alloca i64, align 8" for s in need_ec_slot_scs]
+            add_i = [f"  store i64 0, ptr %__st_ecs_{s}, align 8" for s in need_ec_slot_scs]
+            out_b[ins_at:ins_at] = add_a + add_i
         for k, sl in enumerate(out_b):
             if "fear_seh_hit$" in sl:
                 hm = _se_sc_hit_re.match(sl)
@@ -10541,9 +10598,13 @@ def _lower_seh_except1_ir(
                     out_b[k] = f"{hm.group(1)}{hm.group(2)} = add i64 {hit_map[hm.group(3)]}, 0"
             elif "fear_seh_code$" in sl:
                 cm_c = _se_sc_code_re.match(sl)
-                if cm_c is not None and cm_c.group(3) in ec_map:
-                    out_b[k] = f"{cm_c.group(1)}{cm_c.group(2)} = add i64 {ec_map[cm_c.group(3)]}, 0"
-        return "\n".join(out_b) + "\n", len(repls)
+                if cm_c is not None:
+                    sc_c = cm_c.group(3)
+                    if sc_c in ec_map:
+                        out_b[k] = f"{cm_c.group(1)}{cm_c.group(2)} = add i64 {ec_map[sc_c]}, 0"
+                    elif sc_c in ec_slot_scs:
+                        out_b[k] = f"{cm_c.group(1)}{cm_c.group(2)} = load i64, ptr %__st_ecs_{sc_c}, align 8"
+        return "\n".join(out_b) + "\n", len(kept_repls)
 
     def _is_faulting_call(sym_raw: str) -> bool:
         sn = sym_raw.strip('"')

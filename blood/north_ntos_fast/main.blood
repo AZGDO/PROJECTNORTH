@@ -814,5 +814,30 @@ pub fn main() {
     let _ = nb_fast_ke_get_processor_index_from_number(0u64)
     let _ = nb_fast_rtl_extend_correlation_vector(0u64)
     }
+    if true {
+    let _ = nb_fast_sub_1407a0538(0u64, 0u64)
+    let _ = nb_fast_sub_1407a0854(0u64, 0u64)
+    let _ = nb_fast_sub_140834a20(0u64, 0u64, 0u64)
+    let _ = nb_fast__wsplitpath_s(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast__splitpath_s(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast__wmakepath_s(0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast__makepath_s(0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_whea_get_error_source_info(0u32, 0u64, 0u64, 0u32)
+    let _ = nb_fast_se_query_secure_boot_policy_value(0u64, 0u64, 0u32, 0u64, 0u32, 0u64)
+    let _ = nb_fast_sub_1407a0afc(0u64, 0u64, 0u32)
+    nb_fast_sub_1405e72b8(0u8, 0u64, 0u32, 0u64)
+    nb_fast_sub_140200444(0u64)
+    let _ = nb_fast_sub_14068e970(0u64, 0u64, 0u64)
+    nb_fast_sub_14053ac08(0u64, 0u32, 0u64)
+    nb_fast_sub_140600148(0u64, 0u64)
+    let _ = nb_fast_sub_14064a8f4(0u64, 0u64, 0u64, 0u32)
+    let _ = nb_fast_sub_140712ee0(0u64, 0u32, 0u32)
+    let _ = nb_fast_sub_14053e2a0(0u64, 0u32, 0u32)
+    let _ = nb_fast_sub_14078c534(0u64, 0u32, 0u32, 0u32, 0u64, 0u64, 0u64, 0u8)
+    let _ = nb_fast_sub_140789d50(0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_1405edce0(0u64, 0u64, 0u64, 0u32, 0u64)
+    let _ = nb_fast_sub_1408369c0(0u64, 0i16, 0u8)
+    let _ = nb_fast_sub_1406a2cc4(0u32, 0u64, 0u32, 0u64, 0u64, 0u64)
+    }
     }
 }

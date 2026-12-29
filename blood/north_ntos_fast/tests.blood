@@ -6659,6 +6659,354 @@ test "batch74 range list first/last, hash table next entry, and correlation vect
     assert cv7[65] == 0x78u8
 }
 
+test "batch75 crt splitpath_s and makepath_s all spec vectors" {
+    // §3.1 _splitpath_s / _wsplitpath_s (T1..T9, QUIRK-CRT-0075-01)
+    let d: [u8; 4] = [0x58u8; 4]
+    let r: [u8; 16] = [0x58u8; 16]
+    let f: [u8; 16] = [0x58u8; 16]
+    let e: [u8; 8] = [0x58u8; 8]
+    let empty: [u8; 1] = [0u8]
+
+    // T1: NULL path -> EINVAL, all non-null non-zero buffers cleared
+    assert b75_splitpath_slice(false, empty, true, mut d, 4u64, true, mut r, 8u64, true, mut f, 8u64, true, mut e, 8u64) == CRT_EINVAL_B75
+    assert d[0] == 0u8 && r[0] == 0u8 && f[0] == 0u8 && e[0] == 0u8
+
+    // T2: "C:\a", drive != NULL with drive_count == 0 -> EINVAL, unchanged
+    let p_ca: [u8; 5] = [0x43u8, 0x3Au8, 0x5Cu8, 0x61u8, 0u8]
+    d[0] = 0x5Au8; r[0] = 0x5Au8; f[0] = 0x5Au8; e[0] = 0x5Au8
+    assert b75_splitpath_slice(true, p_ca, true, mut d, 0u64, false, mut r, 0u64, false, mut f, 0u64, false, mut e, 0u64) == CRT_EINVAL_B75
+    assert d[0] == 0x5Au8 && r[0] == 0x5Au8 && f[0] == 0x5Au8 && e[0] == 0x5Au8
+
+    // T3: "C:\dir\sub\file.ext"
+    let p_t3: [u8; 20] = [
+        0x43u8, 0x3Au8, 0x5Cu8, 0x64u8, 0x69u8, 0x72u8, 0x5Cu8, 0x73u8, 0x75u8, 0x62u8,
+        0x5Cu8, 0x66u8, 0x69u8, 0x6Cu8, 0x65u8, 0x2Eu8, 0x65u8, 0x78u8, 0x74u8, 0u8,
+    ]
+    assert b75_splitpath_slice(true, p_t3, true, mut d, 3u64, true, mut r, 16u64, true, mut f, 16u64, true, mut e, 8u64) == 0i32
+    assert d[0] == 0x43u8 && d[1] == 0x3Au8 && d[2] == 0u8
+    assert r[0] == 0x5Cu8 && r[1] == 0x64u8 && r[2] == 0x69u8 && r[3] == 0x72u8 && r[4] == 0x5Cu8 && r[5] == 0x73u8 && r[6] == 0x75u8 && r[7] == 0x62u8 && r[8] == 0x5Cu8 && r[9] == 0u8
+    assert f[0] == 0x66u8 && f[1] == 0x69u8 && f[2] == 0x6Cu8 && f[3] == 0x65u8 && f[4] == 0u8
+    assert e[0] == 0x2Eu8 && e[1] == 0x65u8 && e[2] == 0x78u8 && e[3] == 0x74u8 && e[4] == 0u8
+
+    // T4: "d:/a.b/c" (dot in dir ignored)
+    let p_t4: [u8; 9] = [0x64u8, 0x3Au8, 0x2Fu8, 0x61u8, 0x2Eu8, 0x62u8, 0x2Fu8, 0x63u8, 0u8]
+    assert b75_splitpath_slice(true, p_t4, true, mut d, 3u64, true, mut r, 8u64, true, mut f, 8u64, true, mut e, 8u64) == 0i32
+    assert d[0] == 0x64u8 && d[1] == 0x3Au8 && d[2] == 0u8
+    assert r[0] == 0x2Fu8 && r[1] == 0x61u8 && r[2] == 0x2Eu8 && r[3] == 0x62u8 && r[4] == 0x2Fu8 && r[5] == 0u8
+    assert f[0] == 0x63u8 && f[1] == 0u8
+    assert e[0] == 0u8
+
+    // T5: "foo.bar.baz" (None, None, "foo.bar", ".baz")
+    let p_t5: [u8; 12] = [0x66u8, 0x6Fu8, 0x6Fu8, 0x2Eu8, 0x62u8, 0x61u8, 0x72u8, 0x2Eu8, 0x62u8, 0x61u8, 0x7Au8, 0u8]
+    assert b75_splitpath_slice(true, p_t5, false, mut d, 0u64, false, mut r, 0u64, true, mut f, 12u64, true, mut e, 8u64) == 0i32
+    assert f[0] == 0x66u8 && f[3] == 0x2Eu8 && f[4] == 0x62u8 && f[6] == 0x72u8 && f[7] == 0u8
+    assert e[0] == 0x2Eu8 && e[1] == 0x62u8 && e[2] == 0x61u8 && e[3] == 0x7Au8 && e[4] == 0u8
+
+    // T6: "C:\x.y", drive_count=2 -> ERANGE, all cleared
+    let p_t6: [u8; 7] = [0x43u8, 0x3Au8, 0x5Cu8, 0x78u8, 0x2Eu8, 0x79u8, 0u8]
+    d[0] = 0x5Au8; r[0] = 0x5Au8; f[0] = 0x5Au8; e[0] = 0x5Au8
+    assert b75_splitpath_slice(true, p_t6, true, mut d, 2u64, true, mut r, 8u64, true, mut f, 8u64, true, mut e, 8u64) == CRT_ERANGE_B75
+    assert d[0] == 0u8 && r[0] == 0u8 && f[0] == 0u8 && e[0] == 0u8
+
+    // T7: "a.txt", (0,0,8,4) -> ERANGE, fname & ext cleared
+    let p_t7: [u8; 6] = [0x61u8, 0x2Eu8, 0x74u8, 0x78u8, 0x74u8, 0u8]
+    f[0] = 0x5Au8; e[0] = 0x5Au8
+    assert b75_splitpath_slice(true, p_t7, false, mut d, 0u64, false, mut r, 0u64, true, mut f, 8u64, true, mut e, 4u64) == CRT_ERANGE_B75
+    assert f[0] == 0u8 && e[0] == 0u8
+
+    // T8: "" -> all empty
+    assert b75_splitpath_slice(true, empty, true, mut d, 3u64, true, mut r, 3u64, true, mut f, 3u64, true, mut e, 3u64) == 0i32
+    assert d[0] == 0u8 && r[0] == 0u8 && f[0] == 0u8 && e[0] == 0u8
+
+    // T9: ":a.b" -> ("", "", ":a", ".b")
+    let p_t9: [u8; 5] = [0x3Au8, 0x61u8, 0x2Eu8, 0x62u8, 0u8]
+    assert b75_splitpath_slice(true, p_t9, true, mut d, 3u64, true, mut r, 3u64, true, mut f, 3u64, true, mut e, 3u64) == 0i32
+    assert d[0] == 0u8 && r[0] == 0u8 && f[0] == 0x3Au8 && f[1] == 0x61u8 && f[2] == 0u8 && e[0] == 0x2Eu8 && e[1] == 0x62u8 && e[2] == 0u8
+
+    // §3.2 _makepath_s / _wmakepath_s (T1..T10, QUIRK-CRT-0075-03)
+    let out: [u8; 32] = [0x58u8; 32]
+    let d_c: [u8; 2] = [0x43u8, 0u8]
+    let d_dc: [u8; 3] = [0x44u8, 0x3Au8, 0u8]
+    let d_efg: [u8; 4] = [0x45u8, 0x46u8, 0x47u8, 0u8]
+    let r_fb: [u8; 8] = [0x66u8, 0x6Fu8, 0x6Fu8, 0x5Cu8, 0x62u8, 0x61u8, 0x72u8, 0u8]
+    let r_ab: [u8; 5] = [0x61u8, 0x2Fu8, 0x62u8, 0x2Fu8, 0u8]
+    let r_d: [u8; 2] = [0x64u8, 0u8]
+    let r_a: [u8; 2] = [0x61u8, 0u8]
+    let f_baz: [u8; 4] = [0x62u8, 0x61u8, 0x7Au8, 0u8]
+    let f_c: [u8; 2] = [0x63u8, 0u8]
+    let f_file: [u8; 5] = [0x66u8, 0x69u8, 0x6Cu8, 0x65u8, 0u8]
+    let f_f: [u8; 2] = [0x66u8, 0u8]
+    let f_bc: [u8; 3] = [0x62u8, 0x63u8, 0u8]
+    let e_txt: [u8; 4] = [0x74u8, 0x78u8, 0x74u8, 0u8]
+    let e_bin: [u8; 5] = [0x2Eu8, 0x62u8, 0x69u8, 0x6Eu8, 0u8]
+    let e_dot: [u8; 2] = [0x2Eu8, 0u8]
+    let e_d: [u8; 2] = [0x64u8, 0u8]
+
+    // T1: size=0 -> EINVAL, untouched
+    out[0] = 0x5Au8
+    assert b75_makepath_slice(true, mut out, 0u64, true, d_c, true, r_fb, true, f_baz, true, e_txt) == CRT_EINVAL_B75
+    assert out[0] == 0x5Au8
+
+    // T2: ("C", "foo\bar", "baz", "txt") -> "C:foo\bar\baz.txt"
+    assert b75_makepath_slice(true, mut out, 32u64, true, d_c, true, r_fb, true, f_baz, true, e_txt) == 0i32
+    assert out[0] == 0x43u8 && out[1] == 0x3Au8 && out[2] == 0x66u8 && out[9] == 0x5Cu8 && out[10] == 0x62u8 && out[13] == 0x2Eu8 && out[16] == 0x74u8 && out[17] == 0u8
+
+    // T3: ("D:", "a/b/", "c", ".bin") -> "D:a/b/c.bin"
+    assert b75_makepath_slice(true, mut out, 32u64, true, d_dc, true, r_ab, true, f_c, true, e_bin) == 0i32
+    assert out[0] == 0x44u8 && out[1] == 0x3Au8 && out[2] == 0x61u8 && out[5] == 0x2Fu8 && out[6] == 0x63u8 && out[7] == 0x2Eu8 && out[10] == 0x6Eu8 && out[11] == 0u8
+
+    // T4: ("EFG", NULL, "file", NULL) -> "E:file"
+    assert b75_makepath_slice(true, mut out, 32u64, true, d_efg, false, empty, true, f_file, false, empty) == 0i32
+    assert out[0] == 0x45u8 && out[1] == 0x3Au8 && out[2] == 0x66u8 && out[5] == 0x65u8 && out[6] == 0u8
+
+    // T5: size=2, ("C", NULL, NULL, NULL) -> ERANGE, ""
+    assert b75_makepath_slice(true, mut out, 2u64, true, d_c, false, empty, false, empty, false, empty) == CRT_ERANGE_B75
+    assert out[0] == 0u8
+
+    // T6: size=3, ("C", NULL, NULL, NULL) -> 0, "C:"
+    assert b75_makepath_slice(true, mut out, 3u64, true, d_c, false, empty, false, empty, false, empty) == 0i32
+    assert out[0] == 0x43u8 && out[1] == 0x3Au8 && out[2] == 0u8
+
+    // T7: (NULL, "d", "f", "") -> "d\f"
+    assert b75_makepath_slice(true, mut out, 16u64, false, empty, true, r_d, true, f_f, true, empty) == 0i32
+    assert out[0] == 0x64u8 && out[1] == 0x5Cu8 && out[2] == 0x66u8 && out[3] == 0u8
+
+    // T8: (NULL, NULL, "f", ".") -> "f."
+    assert b75_makepath_slice(true, mut out, 16u64, false, empty, false, empty, true, f_f, true, e_dot) == 0i32
+    assert out[0] == 0x66u8 && out[1] == 0x2Eu8 && out[2] == 0u8
+
+    // T9: size=8, ("C", "a", "bc", "d") -> ERANGE, ""
+    assert b75_makepath_slice(true, mut out, 8u64, true, d_c, true, r_a, true, f_bc, true, e_d) == CRT_ERANGE_B75
+    assert out[0] == 0u8
+
+    // T10: size=9, ("C", "a", "bc", "d") -> 0, "C:a\bc.d"
+    assert b75_makepath_slice(true, mut out, 9u64, true, d_c, true, r_a, true, f_bc, true, e_d) == 0i32
+    assert out[0] == 0x43u8 && out[1] == 0x3Au8 && out[2] == 0x61u8 && out[3] == 0x5Cu8 && out[4] == 0x62u8 && out[5] == 0x63u8 && out[6] == 0x2Eu8 && out[7] == 0x64u8 && out[8] == 0u8
+}
+
+test "batch75 secure boot ascii ci and rule matcher" {
+    // §3.4 H2 EqualUnicodeStringAsciiCI (6 vectors)
+    let u_abc: [u16; 3] = [0x61u16, 0x62u16, 0x63u16]
+    let u_ABC: [u16; 3] = [0x41u16, 0x42u16, 0x43u16]
+    let u_digits: [u16; 8] = [0x31u16, 0x32u16, 0x33u16, 0x34u16, 0x35u16, 0x36u16, 0x37u16, 0x38u16]
+    let u_mix1: [u16; 9] = [0x61u16, 0x62u16, 0x63u16, 0x64u16, 0x45u16, 0x46u16, 0x47u16, 0x48u16, 0x78u16]
+    let u_mix2: [u16; 9] = [0x41u16, 0x42u16, 0x43u16, 0x44u16, 0x45u16, 0x46u16, 0x47u16, 0x48u16, 0x58u16]
+    let u_ab: [u16; 2] = [0x61u16, 0x62u16]
+    let u_e1: [u16; 1] = [0x00E9u16] // 'é'
+    let u_e2: [u16; 1] = [0x00C9u16] // 'É'
+    let u_emp: [u16; 1] = [0u16]
+    assert b75_equal_ustr_ascii_ci_slice(u_abc, 6u16, u_ABC, 6u16) == 1u8
+    assert b75_equal_ustr_ascii_ci_slice(u_digits, 16u16, u_digits, 16u16) == 1u8
+    assert b75_equal_ustr_ascii_ci_slice(u_mix1, 18u16, u_mix2, 18u16) == 1u8
+    assert b75_equal_ustr_ascii_ci_slice(u_ab, 4u16, u_abc, 6u16) == 0u8
+    assert b75_equal_ustr_ascii_ci_slice(u_e1, 2u16, u_e2, 2u16) == 0u8
+    assert b75_equal_ustr_ascii_ci_slice(u_emp, 0u16, u_emp, 0u16) == 1u8
+
+    // §3.5 MatchSecureBootRule (T1..T12, QUIRK-SE-0075-17)
+    let no_list: [u64; 1] = [0u64]
+    let list_7_13: [u64; 2] = [7u64, 13u64]
+    let no_bytes: [u8; 1] = [0u8]
+    let b_2_0: [u8; 2] = [2u8, 0u8]
+    let b_1_0_0: [u8; 3] = [1u8, 0u8, 0u8]
+    let v15: [u8; 8] = [15u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let v99: [u8; 8] = [99u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let v21: [u8; 8] = [21u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let v13: [u8; 8] = [13u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let u16_ok: [u8; 4] = [0x6Fu8, 0u8, 0x6Bu8, 0u8]
+    let u16_ok_nul: [u8; 8] = [0x6Fu8, 0u8, 0x6Bu8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let u16_odd: [u8; 3] = [0x61u8, 0u8, 0u8]
+
+    assert b75_match_sb_rule_pure(5u8, 8u16, 1u16, 0u64, 0u64, 0u64, no_list, 0u64, no_bytes, 0u32, no_bytes, 0u32) == STATUS_SUCCESS_B75
+    assert b75_match_sb_rule_pure(5u8, 8u16, 0u16, 0u64, 0u64, 0u64, no_list, 0u64, no_bytes, 0u32, no_bytes, 0u32) == STATUS_SECUREBOOT_POLICY_VIOLATION_B75
+    assert b75_match_sb_rule_pure(6u8, 1u16, 5u16, 0u64, 0u64, 0u64, no_list, 0u64, b_2_0, 2u32, no_bytes, 0u32) == STATUS_SUCCESS_B75
+    assert b75_match_sb_rule_pure(6u8, 1u16, 1u16, 0u64, 0u64, 0u64, no_list, 0u64, b_1_0_0, 3u32, no_bytes, 0u32) == STATUS_SECUREBOOT_POLICY_VIOLATION_B75
+    assert b75_match_sb_rule_pure(5u8, 6u16, 0u16, 99u64, 10u64, 20u64, no_list, 0u64, v15, 8u32, no_bytes, 0u32) == STATUS_SUCCESS_B75
+    assert b75_match_sb_rule_pure(5u8, 6u16, 0u16, 99u64, 10u64, 20u64, no_list, 0u64, v99, 8u32, no_bytes, 0u32) == STATUS_SUCCESS_B75
+    assert b75_match_sb_rule_pure(5u8, 6u16, 0u16, 99u64, 10u64, 20u64, no_list, 0u64, v21, 8u32, no_bytes, 0u32) == STATUS_SECUREBOOT_POLICY_VIOLATION_B75
+    assert b75_match_sb_rule_pure(5u8, 7u16, 0u16, 0u64, 0u64, 0u64, list_7_13, 2u64, v13, 8u32, no_bytes, 0u32) == STATUS_SUCCESS_B75
+    assert b75_match_sb_rule_pure(5u8, 9u16, 0u16, 0u64, 0u64, 0u64, no_list, 0u64, v15, 8u32, no_bytes, 0u32) == STATUS_SECUREBOOT_INVALID_POLICY_B75
+    assert b75_match_sb_rule_pure(2u8, 0u16, 0u16, 0u64, 0u64, 0u64, no_list, 0u64, u16_ok_nul, 8u32, u16_ok, 4u32) == STATUS_SUCCESS_B75
+    assert b75_match_sb_rule_pure(2u8, 0u16, 0u16, 0u64, 0u64, 0u64, no_list, 0u64, u16_odd, 3u32, u16_ok, 2u32) == STATUS_SECUREBOOT_POLICY_VIOLATION_B75
+    assert b75_match_sb_rule_pure(3u8, 0u16, 0u16, 0u64, 0u64, 0u64, no_list, 0u64, no_bytes, 0u32, no_bytes, 0u32) == STATUS_SUCCESS_B75
+}
+
+test "batch75 context copy, stats, ct select, gen_bitlen, and refcount scan" {
+    // §4.1 CopyContextCore (7 rows)
+    let (f0, r0) = b75_context_flags_and_mask_pure(0u8, 0xAAAA_AAAAu32, 0xFFFF_FFFFu32)
+    assert f0 == 0x67FF_FFFFu32 && r0 == 0u32
+    let (f1, r1) = b75_context_flags_and_mask_pure(1u8, 0x8000_0000u32, 0x4040_0001u32)
+    assert f1 == 0xC040_0001u32 && r1 == 0x01u32
+    let (f2, r2) = b75_context_flags_and_mask_pure(1u8, 0x9800_0000u32, 0x4040_0004u32)
+    assert f2 == 0xD840_0004u32 && r2 == 0x18u32
+    let (f3, r3) = b75_context_flags_and_mask_pure(1u8, 0u32, 0x0040_0002u32)
+    assert f3 == 0x0040_0002u32 && r3 == 0x02u32
+    let (f4, r4) = b75_context_flags_and_mask_pure(1u8, 0u32, 0x0040_0010u32)
+    assert f4 == 0x0040_0010u32 && r4 == 0x04u32
+    let (f5, r5) = b75_context_flags_and_mask_pure(1u8, 0u32, 0x0040_0008u32)
+    assert f5 == 0x0040_0008u32 && r5 == 0x20u32
+    let (f6, r6) = b75_context_flags_and_mask_pure(1u8, 0u32, 0x0000_0001u32)
+    assert f6 == 0x0000_0001u32 && r6 == 0u32
+
+    // §4.2 AccumulateStats weighted average
+    assert b75_weighted_avg_pure(3u64, 100u64, 5u64, 200u64) == 162u64
+    assert b75_weighted_avg_pure(0u64, 10u64, 0u64, 25u64) == 25u64
+
+    // §4.4 ConstantTimeSelect (QUIRK-SYM-0075-10)
+    let tbl: [u32; 32] = [
+        1u32, 2u32, 3u32, 4u32, 5u32, 6u32, 7u32, 8u32,
+        9u32, 10u32, 11u32, 12u32, 13u32, 14u32, 15u32, 16u32,
+        17u32, 18u32, 19u32, 20u32, 21u32, 22u32, 23u32, 24u32,
+        25u32, 26u32, 27u32, 28u32, 29u32, 30u32, 31u32, 32u32,
+    ]
+    let (a0, a1, a2, a3) = b75_ct_select_1blk_slice(tbl, 8u32, 0u32)
+    assert a0 == 1u32 && a1 == 2u32 && a2 == 3u32 && a3 == 4u32
+    let (b0, b1, b2, b3) = b75_ct_select_1blk_slice(tbl, 8u32, 3u32)
+    assert b0 == 13u32 && b1 == 14u32 && b2 == 15u32 && b3 == 16u32
+    let (c0, c1, c2, c3) = b75_ct_select_1blk_slice(tbl, 8u32, 4u32)
+    assert c0 == 17u32 && c1 == 18u32 && c2 == 19u32 && c3 == 20u32
+    let (d0, d1, d2, d3) = b75_ct_select_1blk_slice(tbl, 8u32, 7u32)
+    assert d0 == 29u32 && d1 == 30u32 && d2 == 31u32 && d3 == 32u32
+    let (e0, e1, e2, e3) = b75_ct_select_1blk_slice(tbl, 8u32, 8u32)
+    assert e0 == 0u32 && e1 == 0u32 && e2 == 0u32 && e3 == 0u32
+    let (z0, z1, z2, z3) = b75_ct_select_1blk_slice(tbl, 7u32, 5u32)
+    assert z0 == 0u32 && z1 == 0u32 && z2 == 0u32 && z3 == 0u32
+
+    // §4.5 GenBitLen (T1..T3)
+    let blc: [u16; 16] = [0u16; 16]
+    let fr1: [u16; 5] = [5u16, 2u16, 1u16, 3u16, 8u16]
+    let da1: [u16; 5] = [4u16, 3u16, 3u16, 4u16, 0u16]
+    let ln1: [u16; 5] = [0u16; 5]
+    let hp1: [i32; 5] = [4i32, 3i32, 0i32, 1i32, 2i32]
+    assert b75_gen_bitlen_slice(fr1, da1, mut ln1, hp1, 0i32, 4i32, 2i32, 15i32, mut blc) == 11u32
+    assert ln1[0] == 1u16 && ln1[1] == 2u16 && ln1[2] == 2u16
+    assert blc[0] == 0u16 && blc[1] == 1u16 && blc[2] == 2u16 && blc[3] == 0u16
+
+    assert b75_gen_bitlen_slice(fr1, da1, mut ln1, hp1, 0i32, 4i32, 2i32, 2i32, mut blc) == 11u32
+    assert ln1[0] == 1u16 && ln1[1] == 2u16 && ln1[2] == 2u16
+    assert blc[0] == 0u16 && blc[1] == 1u16 && blc[2] == 2u16 && blc[3] == 0u16
+
+    let fr3: [u16; 7] = [8u16, 4u16, 2u16, 1u16, 3u16, 7u16, 15u16]
+    let da3: [u16; 7] = [6u16, 5u16, 4u16, 4u16, 5u16, 6u16, 0u16]
+    let ln3: [u16; 7] = [0u16; 7]
+    let hp3: [i32; 7] = [6i32, 5i32, 0i32, 4i32, 1i32, 2i32, 3i32]
+    assert b75_gen_bitlen_slice(fr3, da3, mut ln3, hp3, 0i32, 6i32, 3i32, 2i32, mut blc) == 30u32
+    assert ln3[0] == 2u16 && ln3[1] == 2u16 && ln3[2] == 2u16 && ln3[3] == 2u16
+    assert blc[0] == 0u16 && blc[1] == 0u16 && blc[2] == 4u16 && blc[3] == 0u16
+
+    // §4.6 ScanRefcountRange (T1..T7)
+    let rc0: [u8; 4] = [1u8, 2u8, 1u8, 0u8]
+    let rc1: [u8; 3] = [0u8, 0xFFu8, 1u8]
+    assert b75_scan_refcount_2node_slice(10u64, 13u64, rc0, 16u64, 18u64, rc1, 5u64, 20u64, 0u32) == 5u64
+    assert b75_scan_refcount_2node_slice(10u64, 13u64, rc0, 16u64, 18u64, rc1, 10u64, 20u64, 0u32) == 13u64
+    assert b75_scan_refcount_2node_slice(10u64, 13u64, rc0, 16u64, 18u64, rc1, 10u64, 20u64, 1u32) == 10u64
+    assert b75_scan_refcount_2node_slice(10u64, 13u64, rc0, 16u64, 18u64, rc1, 11u64, 20u64, 2u32) == 12u64
+    assert b75_scan_refcount_2node_slice(10u64, 13u64, rc0, 16u64, 18u64, rc1, 10u64, 20u64, 3u32) == 11u64
+    assert b75_scan_refcount_2node_slice(10u64, 13u64, rc0, 16u64, 18u64, rc1, 10u64, 20u64, 4u32) == 17u64
+    assert b75_scan_refcount_2node_slice(10u64, 13u64, rc0, 16u64, 18u64, rc1, 10u64, 16u64, 4u32) == B75_MISS_U64
+}
+
+test "batch75 compare op, object ace, cutover, pdata range, tz bias, and code lookup" {
+    // §4.7 EvalCompareOp (all 15 vectors)
+    let o_eq:   [u8; 4] = [0x3Du8, 0u8, 0u8, 0u8]
+    let o_eqeq: [u8; 4] = [0x3Du8, 0x3Du8, 0u8, 0u8]
+    let o_ne:   [u8; 4] = [0x21u8, 0x3Du8, 0u8, 0u8]
+    let o_lg:   [u8; 4] = [0x3Cu8, 0x3Eu8, 0u8, 0u8]
+    let o_en:   [u8; 4] = [0x3Du8, 0x21u8, 0u8, 0u8]
+    let o_lt:   [u8; 4] = [0x3Cu8, 0u8, 0u8, 0u8]
+    let o_le:   [u8; 4] = [0x3Cu8, 0x3Du8, 0u8, 0u8]
+    let o_el:   [u8; 4] = [0x3Du8, 0x3Cu8, 0u8, 0u8]
+    let o_gt:   [u8; 4] = [0x3Eu8, 0u8, 0u8, 0u8]
+    let o_ge:   [u8; 4] = [0x3Eu8, 0x3Du8, 0u8, 0u8]
+    let o_eg:   [u8; 4] = [0x3Du8, 0x3Eu8, 0u8, 0u8]
+    let o_star: [u8; 4] = [0x2Au8, 0u8, 0u8, 0u8]
+    let o_eee:  [u8; 4] = [0x3Du8, 0x3Du8, 0x3Du8, 0u8]
+    let o_emp:  [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    let o_ss:   [u8; 4] = [0x2Au8, 0x2Au8, 0u8, 0u8]
+    assert b75_eval_compare_op_slice(o_eq, 5u32, 5u32) == 1u8
+    assert b75_eval_compare_op_slice(o_eqeq, 5u32, 6u32) == 0u8
+    assert b75_eval_compare_op_slice(o_ne, 1u32, 2u32) == 1u8
+    assert b75_eval_compare_op_slice(o_lg, 3u32, 3u32) == 0u8
+    assert b75_eval_compare_op_slice(o_en, 3u32, 4u32) == 1u8
+    assert b75_eval_compare_op_slice(o_lt, 0u32, 0xFFFF_FFFFu32) == 1u8
+    assert b75_eval_compare_op_slice(o_le, 5u32, 5u32) == 1u8
+    assert b75_eval_compare_op_slice(o_el, 6u32, 5u32) == 0u8
+    assert b75_eval_compare_op_slice(o_gt, 0xFFFF_FFFFu32, 0u32) == 1u8
+    assert b75_eval_compare_op_slice(o_ge, 5u32, 5u32) == 1u8
+    assert b75_eval_compare_op_slice(o_eg, 4u32, 5u32) == 0u8
+    assert b75_eval_compare_op_slice(o_star, 99u32, 100u32) == 1u8
+    assert b75_eval_compare_op_slice(o_eee, 5u32, 5u32) == 0u8
+    assert b75_eval_compare_op_slice(o_emp, 5u32, 5u32) == 0u8
+    assert b75_eval_compare_op_slice(o_ss, 1u32, 1u32) == 0u8
+
+    // §4.8 AddObjectAce (T1..T7)
+    let ao: [u32; 4] = [0u32; 4]
+    assert b75_add_object_ace_pure(2u8, 128u16, 0u16, 4u32, 0x01u32, false, false, 2u8, 5u8, 8u64, mut ao) == STATUS_SUCCESS_B75
+    assert ao[0] == 4u32 && ao[1] == 1u32 && ao[2] == 28u32 && ao[3] == 0u32
+    assert b75_add_object_ace_pure(2u8, 128u16, 1u16, 4u32, 0x00u32, true, true, 1u8, 5u8, 40u64, mut ao) == STATUS_SUCCESS_B75
+    assert ao[0] == 4u32 && ao[1] == 2u32 && ao[2] == 56u32 && ao[3] == 3u32
+    assert b75_add_object_ace_pure(2u8, 128u16, 0u16, 4u32, 0xC0u32, false, false, 1u8, 7u8, 8u64, mut ao) == STATUS_SUCCESS_B75
+    assert ao[0] == 4u32 && ao[1] == 1u32 && ao[2] == 24u32 && ao[3] == 0u32
+    assert b75_add_object_ace_pure(2u8, 128u16, 0u16, 4u32, 0x40u32, false, false, 1u8, 5u8, 8u64, mut ao) == STATUS_INVALID_PARAMETER_B75
+    assert b75_add_object_ace_pure(2u8, 128u16, 0u16, 2u32, 0x00u32, false, false, 1u8, 5u8, 8u64, mut ao) == STATUS_REVISION_MISMATCH_B75
+    assert b75_add_object_ace_pure(5u8, 128u16, 0u16, 4u32, 0x00u32, false, false, 1u8, 5u8, 8u64, mut ao) == STATUS_REVISION_MISMATCH_B75
+    assert b75_add_object_ace_pure(2u8, 32u16, 0u16, 4u32, 0x00u32, false, false, 2u8, 5u8, 8u64, mut ao) == STATUS_ALLOTTED_SPACE_EXCEEDED_B75
+
+    // §4.9 CutoverTimeToSystemTime (6 vectors, cur_year=2026)
+    assert b75_cutover_day_pure(2026i64, 3i64, 2i64, 0i64) == 8i64
+    assert b75_cutover_day_pure(2026i64, 11i64, 1i64, 0i64) == 1i64
+    assert b75_cutover_day_pure(2026i64, 11i64, 5i64, 0i64) == 29i64
+    assert b75_cutover_day_pure(2026i64, 2i64, 5i64, 0i64) == 22i64
+    assert b75_cutover_day_pure(2026i64, 3i64, 0i64, 0i64) == 0i64
+    assert b75_cutover_day_pure(2026i64, 3i64, 6i64, 0i64) == 0i64
+
+    // §4.10 LookupExceptionRange (5 vectors, QUIRK-RTL-0075-18)
+    let pb: [u32; 4] = [0x100u32, 0x150u32, 0x200u32, 0x300u32]
+    let pe: [u32; 4] = [0x150u32, 0x200u32, 0x280u32, 0x350u32]
+    let (ok0, i0, n0) = b75_lookup_pdata_range_slice(pb, pe, 4i64, 0x100u32, 0x50u32)
+    assert ok0 && i0 == 0i64 && n0 == 2u32
+    let (ok1, i1, n1) = b75_lookup_pdata_range_slice(pb, pe, 4i64, 0x100u32, 0x100u32)
+    assert ok1 && i1 == 0i64 && n1 == 3u32
+    let (ok2, _, _) = b75_lookup_pdata_range_slice(pb, pe, 4i64, 0x120u32, 0x20u32)
+    assert !ok2
+    let (ok3, _, _) = b75_lookup_pdata_range_slice(pb, pe, 4i64, 0x280u32, 0x80u32)
+    assert !ok3
+    let (ok4, i4, n4) = b75_lookup_pdata_range_slice(pb, pe, 4i64, 0x150u32, 0x130u32)
+    assert ok4 && i4 == 1i64 && n4 == 2u32
+
+    // §4.11 ApplyTimezoneBiasMinutes (5 vectors + i16::MIN QUIRK-RTL-0075-19)
+    let ft: i64 = 1_000_000_000_000i64
+    let (ts0, tv0) = b75_apply_tz_bias_pure(ft, 0i16, 0u8)
+    assert ts0 == 1u8 && tv0 == 1_000_000_000_000i64
+    let (ts1, tv1) = b75_apply_tz_bias_pure(ft, 300i16, 1u8)
+    assert ts1 == 1u8 && tv1 == 1_000_000_000_000i64
+    let (ts2, tv2) = b75_apply_tz_bias_pure(ft, 300i16, 0u8)
+    assert ts2 == 1u8 && tv2 == 1_180_000_000_000i64
+    let (ts3, tv3) = b75_apply_tz_bias_pure(ft, -480i16, 0u8)
+    assert ts3 == 1u8 && tv3 == 712_000_000_000i64
+    let (ts4, tv4) = b75_apply_tz_bias_pure(ft, 1500i16, 0u8)
+    assert ts4 == 1u8 && tv4 == 1_900_000_000_000i64
+    let (ts5, tv5) = b75_apply_tz_bias_pure(ft, -32768i16, 0u8)
+    assert ts5 == 0u8 && tv5 == ft
+
+    // §4.12 LookupCodeEntry table ID mapping & unpacking
+    assert b75_code_table_count_off(0x8003u32) == 0x50u64
+    assert b75_code_table_count_off(0x8004u32) == 0x60u64
+    assert b75_code_table_count_off(0x800Bu32) == 0u64
+    assert b75_code_table_count_off(0x800Cu32) == 0x70u64
+    assert b75_code_table_count_off(0x800Du32) == 0x80u64
+    assert b75_code_table_count_off(0x800Eu32) == 0x90u64
+    assert b75_code_table_count_off(0x800Fu32) == 0u64
+
+    let (uf0, ul0) = b75_unpack_code_entry_pure(0x0000_0005u32)
+    assert uf0 == 0u8 && ul0 == 0x0000_005u32
+    let (uf1, ul1) = b75_unpack_code_entry_pure(0x8000_0012u32)
+    assert uf1 == 1u8 && ul1 == 0x0000_012u32
+    let (uf2, ul2) = b75_unpack_code_entry_pure(0x8FFF_FFFFu32)
+    assert uf2 == 1u8 && ul2 == 0x0FFF_FFFFu32
+    let (uf3, ul3) = b75_unpack_code_entry_pure(0xF000_0001u32)
+    assert uf3 == 1u8 && ul3 == 0x0000_001u32
+}
+
 
 
 
