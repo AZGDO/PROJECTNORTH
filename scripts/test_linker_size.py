@@ -4969,6 +4969,56 @@ entry_alloca:
             )
             self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_seh_v78_filters_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            'declare void @"fear_seh_enter_ptr_byte_eq1$a"(i64, i64, i64)\n'
+            'declare void @"fear_seh_enter_bc135$a"(i64, i64)\n'
+            'declare void @"fear_seh_enter_status_norm$a"(i64, i64)\n'
+            'declare void @"fear_seh_enter_43e3e0$a"(i64, i64)\n'
+            'declare void @"fear_seh_enter_byte_eq1$a"(i64, i64)\n'
+            'declare void @"fear_seh_enter_eq_80_46$a"(i64)\n'
+            'declare void @"fear_seh_leave$a"(i64)\n'
+            'declare void @ext_call()\n'
+            'define dso_local x86_64_sysvcc void @f_v78(i64 %a, i64 %b) {\n'
+            'entry:\n'
+            '  call void @"fear_seh_enter_ptr_byte_eq1$a"(i64 0, i64 %a, i64 388)\n'
+            '  call void @ext_call()\n'
+            '  call void @"fear_seh_leave$a"(i64 0)\n'
+            '  call void @"fear_seh_enter_bc135$a"(i64 1, i64 %a)\n'
+            '  call void @ext_call()\n'
+            '  call void @"fear_seh_leave$a"(i64 1)\n'
+            '  call void @"fear_seh_enter_status_norm$a"(i64 2, i64 %a)\n'
+            '  call void @ext_call()\n'
+            '  call void @"fear_seh_leave$a"(i64 2)\n'
+            '  call void @"fear_seh_enter_43e3e0$a"(i64 3, i64 %a)\n'
+            '  call void @ext_call()\n'
+            '  call void @"fear_seh_leave$a"(i64 3)\n'
+            '  call void @"fear_seh_enter_byte_eq1$a"(i64 4, i64 %a)\n'
+            '  call void @ext_call()\n'
+            '  call void @"fear_seh_leave$a"(i64 4)\n'
+            '  call void @"fear_seh_enter_eq_80_46$a"(i64 5)\n'
+            '  call void @ext_call()\n'
+            '  call void @"fear_seh_leave$a"(i64 5)\n'
+            '  ret void\n'
+            '}\n'
+        )
+        out_ir, n_sc = fpl._lower_seh_except1_ir(ir)
+        self.assertEqual(n_sc, 6)
+        self.assertEqual(out_ir.count("@__nt_rva_0 = external dso_local global i8"), 1)
+        for nm in ("pbeq1_f_v78", "bc135_f_v78", "stnorm_f_v78", "43e3e0_f_v78", "beq1_f_v78", "eq8046"):
+            self.assertIn(f"[ptr @__pn_seh_flt_{nm}]", out_ir)
+        self.assertNotIn("[ptr null]", out_ir)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "t.ll"
+            obj_p = pathlib.Path(td) / "t.obj"
+            ll_p.write_text(out_ir)
+            r = subprocess.run(
+                ["clang", "-c", "-O2", "-target", "x86_64-pc-windows-msvc", str(ll_p), "-o", str(obj_p)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_nb_fast_sysv_rewrite(self) -> None:
         ir = (
             "declare win64cc i64 @nb_fast_foo(i64)\n"

@@ -9691,6 +9691,12 @@ def _has_seh_enter(text: str) -> bool:
         or "fear_seh_enter_bc5b$" in text
         or "fear_seh_enter_675$" in text
         or "fear_seh_enter_byte_nz$" in text
+        or "fear_seh_enter_ptr_byte_eq1$" in text
+        or "fear_seh_enter_bc135$" in text
+        or "fear_seh_enter_status_norm$" in text
+        or "fear_seh_enter_43e3e0$" in text
+        or "fear_seh_enter_byte_eq1$" in text
+        or "fear_seh_enter_eq_80_46$" in text
     )
 
 
@@ -10062,7 +10068,31 @@ def _lower_seh_except1_ir(
                                 else (
                                     "675"
                                     if "fear_seh_enter_675$" in ln
-                                    else ("bnz" if "fear_seh_enter_byte_nz$" in ln else "")
+                                    else (
+                                        "bnz"
+                                        if "fear_seh_enter_byte_nz$" in ln
+                                        else (
+                                            "pbeq1"
+                                            if "fear_seh_enter_ptr_byte_eq1$" in ln
+                                            else (
+                                                "bc135"
+                                                if "fear_seh_enter_bc135$" in ln
+                                                else (
+                                                    "stnorm"
+                                                    if "fear_seh_enter_status_norm$" in ln
+                                                    else (
+                                                        "43e3e0"
+                                                        if "fear_seh_enter_43e3e0$" in ln
+                                                        else (
+                                                            "beq1"
+                                                            if "fear_seh_enter_byte_eq1$" in ln
+                                                            else ("eq8046" if "fear_seh_enter_eq_80_46$" in ln else "")
+                                                        )
+                                                    )
+                                                )
+                                            )
+                                        )
+                                    )
                                 )
                             )
                         )
@@ -10117,6 +10147,11 @@ def _lower_seh_except1_ir(
         fn_st_kinds: set[str] = set()
         fn_has_675 = False
         fn_has_bnz = False
+        fn_has_pbeq1 = False
+        fn_has_bc135 = False
+        fn_has_stnorm = False
+        fn_has_43e3e0 = False
+        fn_has_beq1 = False
         spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
         spill_loads: dict[int, tuple[str, str, str]] = {}  # lidx -> (lhs, ty, alloca_name)
         extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
@@ -10161,6 +10196,16 @@ def _lower_seh_except1_ir(
                         fn_has_675 = True
                     elif ext_flt == "bnz":
                         fn_has_bnz = True
+                    elif ext_flt == "pbeq1":
+                        fn_has_pbeq1 = True
+                    elif ext_flt == "bc135":
+                        fn_has_bc135 = True
+                    elif ext_flt == "stnorm":
+                        fn_has_stnorm = True
+                    elif ext_flt == "43e3e0":
+                        fn_has_43e3e0 = True
+                    elif ext_flt == "beq1":
+                        fn_has_beq1 = True
                     else:
                         used_ext_flts.add(ext_flt)
                 if st_kind:
@@ -10211,7 +10256,7 @@ def _lower_seh_except1_ir(
             extra_allocas.append("  %__seh_est_s = alloca i64, align 8")
             extra_inits.append("  store i64 0, ptr %__seh_fva_s, align 8")
             extra_inits.append("  store i64 0, ptr %__seh_est_s, align 8")
-        if fn_st_kinds or fn_has_675 or fn_has_bnz:
+        if fn_st_kinds or fn_has_675 or fn_has_bnz or fn_has_pbeq1 or fn_has_bc135 or fn_has_stnorm or fn_has_43e3e0 or fn_has_beq1:
             fn_m = _SEH_FN_NAME_RE.search(hdr)
             fn_sym_st = fn_m.group(1) if fn_m is not None else ""
             if fn_sym_st:
@@ -10238,6 +10283,40 @@ def _lower_seh_except1_ir(
                     extra_inits.append("  store ptr null, ptr %__seh_bnz_p, align 8")
                     esc_list.append("ptr %__seh_bnz_p")
                     used_ptr_flts.append((fn_sym_st, "bnz", idx_b, -1))
+                if fn_has_pbeq1:
+                    idx_p = len(esc_list)
+                    extra_allocas.append("  %__seh_pbeq1_p = alloca ptr, align 8")
+                    extra_inits.append("  store ptr null, ptr %__seh_pbeq1_p, align 8")
+                    esc_list.append("ptr %__seh_pbeq1_p")
+                    idx_o = len(esc_list)
+                    extra_allocas.append("  %__seh_pbeq1_o = alloca i64, align 8")
+                    extra_inits.append("  store i64 0, ptr %__seh_pbeq1_o, align 8")
+                    esc_list.append("ptr %__seh_pbeq1_o")
+                    used_ptr_flts.append((fn_sym_st, "pbeq1", idx_p, idx_o))
+                if fn_has_bc135:
+                    idx_c = len(esc_list)
+                    extra_allocas.append("  %__seh_bc135_p = alloca ptr, align 8")
+                    extra_inits.append("  store ptr null, ptr %__seh_bc135_p, align 8")
+                    esc_list.append("ptr %__seh_bc135_p")
+                    used_ptr_flts.append((fn_sym_st, "bc135", idx_c, -1))
+                if fn_has_stnorm:
+                    idx_s = len(esc_list)
+                    extra_allocas.append("  %__seh_stnorm_p = alloca ptr, align 8")
+                    extra_inits.append("  store ptr null, ptr %__seh_stnorm_p, align 8")
+                    esc_list.append("ptr %__seh_stnorm_p")
+                    used_ptr_flts.append((fn_sym_st, "stnorm", idx_s, -1))
+                if fn_has_43e3e0:
+                    idx_4 = len(esc_list)
+                    extra_allocas.append("  %__seh_43e3e0_p = alloca ptr, align 8")
+                    extra_inits.append("  store ptr null, ptr %__seh_43e3e0_p, align 8")
+                    esc_list.append("ptr %__seh_43e3e0_p")
+                    used_ptr_flts.append((fn_sym_st, "43e3e0", idx_4, -1))
+                if fn_has_beq1:
+                    idx_e = len(esc_list)
+                    extra_allocas.append("  %__seh_beq1_p = alloca ptr, align 8")
+                    extra_inits.append("  store ptr null, ptr %__seh_beq1_p, align 8")
+                    esc_list.append("ptr %__seh_beq1_p")
+                    used_ptr_flts.append((fn_sym_st, "beq1", idx_e, -1))
                 extra_inits.append(f"  call void (...) @llvm.localescape({', '.join(esc_list)})")
 
         # Second pass: emit rewritten body tracking `bb_tail[orig_bb]`.
@@ -10309,7 +10388,7 @@ def _lower_seh_except1_ir(
                             return a
                         out_l.append(f"{ind}store i64 {_strip_i64_ty(fin_args[1])}, ptr %__seh_fva_s, align 8")
                         out_l.append(f"{ind}store i64 {_strip_i64_ty(fin_args[2])}, ptr %__seh_est_s, align 8")
-                if scope_ext_flt.get(sid) in ("675", "bnz") and scope_has_calls[sid] and cm is not None:
+                if scope_ext_flt.get(sid) in ("675", "bnz", "pbeq1", "bc135", "stnorm", "43e3e0", "beq1") and scope_has_calls[sid] and cm is not None:
                     raw_args = cm.group(7)
                     p_args: list[str] = []
                     _d, _s = 0, 0
@@ -10333,6 +10412,22 @@ def _lower_seh_except1_ir(
                     elif scope_ext_flt[sid] == "bnz" and len(p_args) >= 2:
                         out_l.append(f"{ind}%__bnz_p_{sid} = inttoptr i64 {_strip_i64_p(p_args[1])} to ptr")
                         out_l.append(f"{ind}store ptr %__bnz_p_{sid}, ptr %__seh_bnz_p, align 8")
+                    elif scope_ext_flt[sid] == "pbeq1" and len(p_args) >= 3:
+                        out_l.append(f"{ind}%__pbeq1_p_{sid} = inttoptr i64 {_strip_i64_p(p_args[1])} to ptr")
+                        out_l.append(f"{ind}store ptr %__pbeq1_p_{sid}, ptr %__seh_pbeq1_p, align 8")
+                        out_l.append(f"{ind}store i64 {_strip_i64_p(p_args[2])}, ptr %__seh_pbeq1_o, align 8")
+                    elif scope_ext_flt[sid] == "bc135" and len(p_args) >= 2:
+                        out_l.append(f"{ind}%__bc135_p_{sid} = inttoptr i64 {_strip_i64_p(p_args[1])} to ptr")
+                        out_l.append(f"{ind}store ptr %__bc135_p_{sid}, ptr %__seh_bc135_p, align 8")
+                    elif scope_ext_flt[sid] == "stnorm" and len(p_args) >= 2:
+                        out_l.append(f"{ind}%__stnorm_p_{sid} = inttoptr i64 {_strip_i64_p(p_args[1])} to ptr")
+                        out_l.append(f"{ind}store ptr %__stnorm_p_{sid}, ptr %__seh_stnorm_p, align 8")
+                    elif scope_ext_flt[sid] == "43e3e0" and len(p_args) >= 2:
+                        out_l.append(f"{ind}%__43e3e0_p_{sid} = inttoptr i64 {_strip_i64_p(p_args[1])} to ptr")
+                        out_l.append(f"{ind}store ptr %__43e3e0_p_{sid}, ptr %__seh_43e3e0_p, align 8")
+                    elif scope_ext_flt[sid] == "beq1" and len(p_args) >= 2:
+                        out_l.append(f"{ind}%__beq1_p_{sid} = inttoptr i64 {_strip_i64_p(p_args[1])} to ptr")
+                        out_l.append(f"{ind}store ptr %__beq1_p_{sid}, ptr %__seh_beq1_p, align 8")
                 out_l.append(f"{ind}store i64 0, ptr %__seh_hit, align 8")
                 if coalesce_seh and scope_has_calls[sid]:
                     out_l.append(f"{ind}store volatile i32 {sid}, ptr %__seh_site, align 4")
@@ -10401,7 +10496,7 @@ def _lower_seh_except1_ir(
                                                 if sid in scope_bc5b_imm
                                                 else (
                                                     f"@__pn_seh_flt_{scope_ext_flt[sid]}_{re.sub(r'[^A-Za-z0-9_]', '_', _SEH_FN_NAME_RE.search(hdr).group(1))}"
-                                                    if scope_ext_flt.get(sid) in ("675", "bnz") and _SEH_FN_NAME_RE.search(hdr) is not None
+                                                    if scope_ext_flt.get(sid) in ("675", "bnz", "pbeq1", "bc135", "stnorm", "43e3e0", "beq1") and _SEH_FN_NAME_RE.search(hdr) is not None
                                                     else (
                                                         f"@__pn_seh_flt_{scope_ext_flt[sid]}"
                                                         if sid in scope_ext_flt
@@ -10458,7 +10553,7 @@ def _lower_seh_except1_ir(
                                                 if sid in scope_bc5b_imm
                                                 else (
                                                     f"@__pn_seh_flt_{scope_ext_flt[sid]}_{re.sub(r'[^A-Za-z0-9_]', '_', _SEH_FN_NAME_RE.search(hdr).group(1))}"
-                                                    if scope_ext_flt.get(sid) in ("675", "bnz") and _SEH_FN_NAME_RE.search(hdr) is not None
+                                                    if scope_ext_flt.get(sid) in ("675", "bnz", "pbeq1", "bc135", "stnorm", "43e3e0", "beq1") and _SEH_FN_NAME_RE.search(hdr) is not None
                                                     else (
                                                         f"@__pn_seh_flt_{scope_ext_flt[sid]}"
                                                         if sid in scope_ext_flt
@@ -10665,7 +10760,7 @@ def _lower_seh_except1_ir(
                 f"  ret i32 %r\n"
                 f"}}"
             )
-    if (used_ext_flts or used_bc5b_imms) and "@__nt_rva_0 =" not in out:
+    if (used_ext_flts or used_bc5b_imms or any(sk in ("bc135", "43e3e0") for _, sk, _, _ in used_ptr_flts)) and "@__nt_rva_0 =" not in out:
         decls.append("@__nt_rva_0 = external dso_local global i8")
     if used_ext_flts:
         if "rpc" in used_ext_flts and "i32 @__pn_seh_flt_rpc(" not in out:
@@ -10713,6 +10808,20 @@ def _lower_seh_except1_ir(
                 "  %fn = getelementptr i8, ptr @__nt_rva_0, i64 5747536\n"
                 "  call win64cc void %fn(ptr %ep) noreturn\n"
                 "  unreachable\n"
+                "}"
+            )
+        if "eq8046" in used_ext_flts and "i32 @__pn_seh_flt_eq8046(" not in out:
+            decls.append(
+                "$__pn_seh_flt_eq8046 = comdat any\n"
+                "define linkonce_odr hidden win64cc i32 @__pn_seh_flt_eq8046(ptr %ep, ptr %frame) nounwind comdat {\n"
+                "entry:\n"
+                "  %er = load ptr, ptr %ep, align 8\n"
+                "  %ec = load i32, ptr %er, align 4\n"
+                "  %m1 = icmp eq i32 %ec, 128\n"
+                "  %m2 = icmp eq i32 %ec, -1073741754\n"
+                "  %m = or i1 %m1, %m2\n"
+                "  %r = zext i1 %m to i32\n"
+                "  ret i32 %r\n"
                 "}"
             )
     if used_bc5b_imms:
@@ -10790,6 +10899,85 @@ def _lower_seh_except1_ir(
                     f"  %nz = icmp ne i8 %v, 0\n"
                     f"  %r = zext i1 %nz to i32\n"
                     f"  ret i32 %r\n"
+                    f"}}"
+                )
+            elif sk == "beq1":
+                decls.append(
+                    f"define internal win64cc i32 @{flt_nm}(ptr %ep, ptr %frame) nounwind {{\n"
+                    f"entry:\n"
+                    f"  %ps = call ptr @llvm.localrecover(ptr @{fn_sym}, ptr %frame, i32 {idx0})\n"
+                    f"  %bp = load ptr, ptr %ps, align 8\n"
+                    f"  %v = load volatile i8, ptr %bp, align 1\n"
+                    f"  %eq = icmp eq i8 %v, 1\n"
+                    f"  %r = zext i1 %eq to i32\n"
+                    f"  ret i32 %r\n"
+                    f"}}"
+                )
+            elif sk == "pbeq1":
+                decls.append(
+                    f"define internal win64cc i32 @{flt_nm}(ptr %ep, ptr %frame) nounwind {{\n"
+                    f"entry:\n"
+                    f"  %ps = call ptr @llvm.localrecover(ptr @{fn_sym}, ptr %frame, i32 {idx0})\n"
+                    f"  %os = call ptr @llvm.localrecover(ptr @{fn_sym}, ptr %frame, i32 {idx1})\n"
+                    f"  %sp = load ptr, ptr %ps, align 8\n"
+                    f"  %off = load i64, ptr %os, align 8\n"
+                    f"  %base = load volatile ptr, ptr %sp, align 8\n"
+                    f"  %bp = getelementptr i8, ptr %base, i64 %off\n"
+                    f"  %v = load volatile i8, ptr %bp, align 1\n"
+                    f"  %eq = icmp eq i8 %v, 1\n"
+                    f"  %r = zext i1 %eq to i32\n"
+                    f"  ret i32 %r\n"
+                    f"}}"
+                )
+            elif sk == "bc135":
+                decls.append(
+                    f"define internal win64cc i32 @{flt_nm}(ptr %ep, ptr %frame) nounwind {{\n"
+                    f"entry:\n"
+                    f"  %ps = call ptr @llvm.localrecover(ptr @{fn_sym}, ptr %frame, i32 {idx0})\n"
+                    f"  %sp = load ptr, ptr %ps, align 8\n"
+                    f"  %arg = load volatile ptr, ptr %sp, align 8\n"
+                    f"  %fn = getelementptr i8, ptr @__nt_rva_0, i64 8255020\n"
+                    f"  call win64cc void %fn(ptr %ep, ptr %arg) noreturn\n"
+                    f"  unreachable\n"
+                    f"}}"
+                )
+            elif sk == "43e3e0":
+                decls.append(
+                    f"define internal win64cc i32 @{flt_nm}(ptr %ep, ptr %frame) nounwind {{\n"
+                    f"entry:\n"
+                    f"  %ps = call ptr @llvm.localrecover(ptr @{fn_sym}, ptr %frame, i32 {idx0})\n"
+                    f"  %buf = load ptr, ptr %ps, align 8\n"
+                    f"  %er = load ptr, ptr %ep, align 8\n"
+                    f"  %fn = getelementptr i8, ptr @__nt_rva_0, i64 4449248\n"
+                    f"  call win64cc void %fn(ptr %buf, ptr %er)\n"
+                    f"  ret i32 1\n"
+                    f"}}"
+                )
+            elif sk == "stnorm":
+                decls.append(
+                    f"define internal win64cc i32 @{flt_nm}(ptr %ep, ptr %frame) nounwind {{\n"
+                    f"entry:\n"
+                    f"  %ps = call ptr @llvm.localrecover(ptr @{fn_sym}, ptr %frame, i32 {idx0})\n"
+                    f"  %dst = load ptr, ptr %ps, align 8\n"
+                    f"  %er = load ptr, ptr %ep, align 8\n"
+                    f"  %ec0 = load i32, ptr %er, align 4\n"
+                    f"  %is_in = icmp eq i32 %ec0, -1073741818\n"
+                    f"  br i1 %is_in, label %chk_np, label %chk_mis\n"
+                    f"chk_np:\n"
+                    f"  %npp = getelementptr i8, ptr %er, i64 24\n"
+                    f"  %np = load i32, ptr %npp, align 4\n"
+                    f"  %has3 = icmp uge i32 %np, 3\n"
+                    f"  br i1 %has3, label %ld_p2, label %chk_mis\n"
+                    f"ld_p2:\n"
+                    f"  %p2p = getelementptr i8, ptr %er, i64 48\n"
+                    f"  %p2 = load i32, ptr %p2p, align 4\n"
+                    f"  br label %chk_mis\n"
+                    f"chk_mis:\n"
+                    f"  %ec1 = phi i32 [ %ec0, %entry ], [ %ec0, %chk_np ], [ %p2, %ld_p2 ]\n"
+                    f"  %is_mis = icmp eq i32 %ec1, -2147483646\n"
+                    f"  %ec2 = select i1 %is_mis, i32 -1073741115, i32 %ec1\n"
+                    f"  store volatile i32 %ec2, ptr %dst, align 4\n"
+                    f"  ret i32 1\n"
                     f"}}"
                 )
     if used_596_fns:
