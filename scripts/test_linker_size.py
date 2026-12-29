@@ -4926,5 +4926,49 @@ entry_alloca:
 
 
 
+    def test_seh_675_and_byte_nz_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "declare void @fear_seh_enter_675$a(i64, i64, i64)\n"
+            "declare void @fear_seh_enter_byte_nz$a(i64, i64)\n"
+            "declare void @fear_seh_leave$a(i64)\n"
+            "declare i64 @fear_seh_hit$a(i64)\n"
+            "declare i64 @fear_seh_code$a()\n"
+            "declare void @ext_fn()\n"
+            "define dso_local x86_64_sysvcc i64 @f_675(ptr %arg_0, i64 %d1, i64 %d2) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_675$a(i64 1, i64 %d1, i64 %d2)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
+            "define dso_local x86_64_sysvcc i64 @f_bnz(ptr %arg_0, i64 %bp) {\n"
+            "entry:\n"
+            "  call void @fear_seh_enter_byte_nz$a(i64 1, i64 %bp)\n"
+            "  call void @ext_fn()\n"
+            "  call void @fear_seh_leave$a(i64 1)\n"
+            "  %h = call i64 @fear_seh_hit$a(i64 1)\n"
+            "  ret i64 %h\n"
+            "}\n"
+        )
+        out_ir, n_sc = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
+        self.assertEqual(n_sc, 2)
+        self.assertIn("[ptr @__pn_seh_flt_675_f_675]", out_ir)
+        self.assertIn("[ptr @__pn_seh_flt_bnz_f_bnz]", out_ir)
+        self.assertIn("call void (...) @llvm.localescape(ptr %__seh_675_f, ptr %__seh_675_a)", out_ir)
+        self.assertIn("call void (...) @llvm.localescape(ptr %__seh_bnz_p)", out_ir)
+        self.assertNotIn("[ptr null]", out_ir)
+        with tempfile.TemporaryDirectory() as td:
+            ll_p = pathlib.Path(td) / "t.ll"
+            obj_p = pathlib.Path(td) / "t.obj"
+            ll_p.write_text(out_ir)
+            r = subprocess.run(
+                ["clang", "-c", "-O2", "-target", "x86_64-pc-windows-msvc", str(ll_p), "-o", str(obj_p)],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
