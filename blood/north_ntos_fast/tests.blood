@@ -3203,3 +3203,188 @@ test "batch62 G4 DOS 8.3 (QUIRK-DOS-0001), HashTable math, and SID (QUIRK-SID-00
     let sd4: [u8; 12] = [2u8,1u8,0u8,0u8,0u8,0u8,0u8,5u8,18u8,0u8,0u8,0u8]
     assert b62_sid_to_u16_slice(sd4, 128u16, mut sout, mut slen) == STATUS_INVALID_SID_B62
 }
+
+test "batch63 G1 G2 NLS converters and quirks" {
+    // G1 sizing / OOM checks (incl. QUIRK-NLS-0001)
+    let max_slot: [u16; 1] = [0x1234u16]
+    // RtlAnsiStringToUnicodeString: OOM clears MaximumLength to 0
+    assert b63_ansi_to_uni_str_check(4u32, 0x1234u16, true, 1u8, true, mut max_slot) == STATUS_NO_MEMORY_B63
+    assert max_slot[0u64] == 0u16
+    assert b63_ansi_to_uni_str_check(0xFFFDu32, 0u16, true, 1u8, false, mut max_slot) == STATUS_NAME_TOO_LONG_B63
+    assert b63_ansi_to_uni_str_check(4u32, 6u16, true, 0u8, false, mut max_slot) == STATUS_SUCCESS_B63
+    assert b63_ansi_to_uni_str_check(4u32, 4u16, true, 0u8, false, mut max_slot) == STATUS_BUFFER_OVERFLOW_B63
+    assert b63_ansi_to_uni_str_check(4u32, 16u16, false, 0u8, false, mut max_slot) == STATUS_BUFFER_OVERFLOW_B63
+
+    // QUIRK-NLS-0001: RtlUnicodeStringToAnsiString leaves MaximumLength unchanged on OOM
+    max_slot[0u64] = 0x5678u16
+    assert b63_uni_to_ansi_str_check(4u32, 0x5678u16, 1u8, true, mut max_slot) == STATUS_NO_MEMORY_B63
+    assert max_slot[0u64] == 0x5678u16
+    assert b63_uni_to_ansi_str_check(0xFFFFu32, 0u16, 1u8, false, mut max_slot) == STATUS_NAME_TOO_LONG_B63
+    assert b63_uni_to_ansi_str_check(4u32, 5u16, 0u8, false, mut max_slot) == STATUS_SUCCESS_B63
+    assert b63_uni_to_ansi_str_check(4u32, 3u16, 0u8, false, mut max_slot) == STATUS_BUFFER_OVERFLOW_B63
+
+    // RtlUpcaseUnicodeStringToCountedOemString size edge cases (req==0 zeroes Max, >0xFFFF fails)
+    max_slot[0u64] = 0x99u16
+    assert b63_upcase_u2coem_size_check(0u32, mut max_slot) == STATUS_SUCCESS_B63
+    assert max_slot[0u64] == 0u16
+    assert b63_upcase_u2coem_size_check(0x10000u32, mut max_slot) == STATUS_NAME_TOO_LONG_B63
+    assert b63_upcase_u2coem_size_check(12u32, mut max_slot) == STATUS_SUCCESS_B63
+    assert max_slot[0u64] == 12u16
+
+    // UTF-8 status mapping in CustomCP vs standard N functions
+    assert b63_map_custom_utf8_status(STATUS_BUFFER_TOO_SMALL_B63, false) == STATUS_BUFFER_TOO_SMALL_B63
+    assert b63_map_custom_utf8_status(STATUS_BUFFER_TOO_SMALL_B63, true) == STATUS_BUFFER_OVERFLOW_B63
+    assert b63_map_custom_utf8_status(0x0000_0105i32, true) == STATUS_SUCCESS_B63
+
+    // RtlAnsiCharToUnicodeChar UTF-8 lead byte lengths
+    assert b63_utf8_lead_len(0x41u8) == 1u32
+    assert b63_utf8_lead_len(0xBFu8) == 1u32
+    assert b63_utf8_lead_len(0xC0u8) == 2u32
+    assert b63_utf8_lead_len(0xDFu8) == 2u32
+    assert b63_utf8_lead_len(0xE2u8) == 3u32 // € lead
+    assert b63_utf8_lead_len(0xEFu8) == 3u32
+    assert b63_utf8_lead_len(0xF0u8) == 4u32
+    assert b63_utf8_lead_len(0xF7u8) == 4u32
+    assert b63_utf8_lead_len(0xF8u8) == 1u32
+    assert b63_utf8_lead_len(0xFFu8) == 1u32
+
+    // Synthetic SBCS (CP1252-like: ASCII identity, 0x80 <-> U+20AC, unmapped -> '?')
+    let mb_tbl: [u16; 256] = [0u16; 256]
+    let wc_sbcs: [u8; 80] = [0x3Fu8; 80]
+    let k: u64 = 0u64
+    while k < 128u64 { mb_tbl[k] = k.to_u16(); k = k + 1u64 }
+    mb_tbl[0x80u64] = 0x20ACu16
+
+    // DBCS offset table (CP932-like):
+    //   lead 0x81 -> base 256 (trail 0x40 -> 0x3000, 0x41 -> 0x3001)
+    //   lead 0x82 -> base 512 (trail 0x60 -> 0xFF21)
+    let dbcs_off: [u16; 640] = [0u16; 640]
+    dbcs_off[0x81u64] = 256u16
+    dbcs_off[256u64 + 0x40u64] = 0x3000u16
+    dbcs_off[256u64 + 0x41u64] = 0x3001u16
+    dbcs_off[0x82u64] = 512u16
+    dbcs_off[512u64 + 0x60u64] = 0xFF21u16
+
+    let uout: [u16; 16] = [0u16; 16]
+    let wlen: [u32; 1] = [0u32]
+
+    // SBCS: "Hi\x80!" max=10 -> 4800 6900 ac20 2100, written=8, status=0
+    let s1: [u8; 4] = [0x48u8, 0x69u8, 0x80u8, 0x21u8]
+    assert b63_cp_mb_to_u16_slice(false, mb_tbl, dbcs_off, s1, 4u32, mut uout, 10u32, mut wlen, true) == STATUS_SUCCESS_B63
+    assert wlen[0u64] == 8u32 && uout[0u64] == 0x0048u16 && uout[1u64] == 0x0069u16 && uout[2u64] == 0x20ACu16 && uout[3u64] == 0x0021u16
+
+    // SBCS trunc: "ABCD" max=4 -> written=4, CustomCP=0x80000005, MultiByteToUnicodeN=0
+    let s2: [u8; 4] = [0x41u8, 0x42u8, 0x43u8, 0x44u8]
+    assert b63_cp_mb_to_u16_slice(false, mb_tbl, dbcs_off, s2, 4u32, mut uout, 4u32, mut wlen, true) == STATUS_BUFFER_OVERFLOW_B63
+    assert wlen[0u64] == 4u32 && uout[0u64] == 0x0041u16 && uout[1u64] == 0x0042u16
+    assert b63_cp_mb_to_u16_slice(false, mb_tbl, dbcs_off, s2, 4u32, mut uout, 4u32, mut wlen, false) == STATUS_SUCCESS_B63
+
+    // DBCS: "A\x81\x40B\x82\x60" max=16 -> 0x0041, 0x3000, 0x0042, 0xFF21, written=8, status=0
+    let s3: [u8; 6] = [0x41u8, 0x81u8, 0x40u8, 0x42u8, 0x82u8, 0x60u8]
+    assert b63_cp_mb_to_u16_slice(true, mb_tbl, dbcs_off, s3, 6u32, mut uout, 16u32, mut wlen, true) == STATUS_SUCCESS_B63
+    assert wlen[0u64] == 8u32 && uout[0u64] == 0x0041u16 && uout[1u64] == 0x3000u16 && uout[2u64] == 0x0042u16 && uout[3u64] == 0xFF21u16
+
+    // DBCS dangling lead: "A\x81" max=16 -> 0x0041, 0x0000, written=4, status=0
+    let s4: [u8; 2] = [0x41u8, 0x81u8]
+    assert b63_cp_mb_to_u16_slice(true, mb_tbl, dbcs_off, s4, 2u32, mut uout, 16u32, mut wlen, true) == STATUS_SUCCESS_B63
+    assert wlen[0u64] == 4u32 && uout[0u64] == 0x0041u16 && uout[1u64] == 0x0000u16
+
+    // QUIRK-NLS-0003: DBCS with u_rem=0, mb_rem=1 triggers 0x80000005 in CustomCP only
+    assert b63_cp_mb_to_u16_slice(true, mb_tbl, dbcs_off, s4, 2u32, mut uout, 2u32, mut wlen, true) == STATUS_BUFFER_OVERFLOW_B63
+    assert wlen[0u64] == 2u32 && uout[0u64] == 0x0041u16
+    assert b63_cp_mb_to_u16_slice(true, mb_tbl, dbcs_off, s4, 2u32, mut uout, 2u32, mut wlen, false) == STATUS_SUCCESS_B63
+
+    // Reverse SBCS (map 'H'=0x48, 'i'=0x69, '!'=0x21, and slot 79 for 0x20AC)
+    wc_sbcs[0x48u64] = 0x48u8
+    wc_sbcs[0x49u64] = 0x69u8
+    wc_sbcs[0x21u64] = 0x21u8
+    wc_sbcs[79u64] = 0x80u8
+    let wc_dbcs: [u16; 8] = [0u16; 8]
+    wc_dbcs[1u64] = 0x8140u16 // U+3000 slot
+    wc_dbcs[2u64] = 0x8141u16 // U+3001 slot
+    let bout: [u8; 16] = [0u8; 16]
+    let su1: [u16; 4] = [0x48u16, 0x49u16, 79u16, 0x21u16]
+    assert b63_cp_u16_to_mb_slice(false, wc_sbcs, wc_dbcs, su1, 8u32, mut bout, 8u32, mut wlen, true) == STATUS_SUCCESS_B63
+    assert wlen[0u64] == 4u32 && bout[0u64] == 0x48u8 && bout[1u64] == 0x69u8 && bout[2u64] == 0x80u8 && bout[3u64] == 0x21u8
+
+    // Reverse DBCS with 3 bytes left for two 2-byte chars -> writes 0x81 0x40 (2 B), CustomCP=0x80000005, std=0
+    let su2: [u16; 2] = [1u16, 2u16]
+    assert b63_cp_u16_to_mb_slice(true, wc_sbcs, wc_dbcs, su2, 4u32, mut bout, 3u32, mut wlen, true) == STATUS_BUFFER_OVERFLOW_B63
+    assert wlen[0u64] == 2u32 && bout[0u64] == 0x81u8 && bout[1u64] == 0x40u8
+    assert b63_cp_u16_to_mb_slice(true, wc_sbcs, wc_dbcs, su2, 4u32, mut bout, 3u32, mut wlen, false) == STATUS_SUCCESS_B63
+}
+
+test "batch63 G3 security descriptor conversions" {
+    // Owner=S-1-5-18 (12 B), Group=S-1-5-32-544 (16 B), DACL (28 B), no SACL
+    let owner: [u8; 12] = [1u8,1u8,0u8,0u8,0u8,0u8,0u8,5u8,18u8,0u8,0u8,0u8]
+    let group: [u8; 16] = [1u8,2u8,0u8,0u8,0u8,0u8,0u8,5u8,32u8,0u8,0u8,0u8,32u8,2u8,0u8,0u8]
+    let sacl: [u8; 8] = [2u8,0u8,8u8,0u8,0u8,0u8,0u8,0u8]
+    let dacl: [u8; 28] = [0u8; 28]
+    dacl[0u64] = 2u8
+    dacl[2u64] = 28u8
+    let sr: [u8; 128] = [0u8; 128]
+    let blen: [u32; 1] = [256u32]
+
+    // Already self-relative -> 0xC00000E7
+    assert b63_abs_to_sr_sd_slice(1u8, 0x8004u16, owner, 12u32, group, 16u32, sacl, 0u32, dacl, 28u32, mut sr, mut blen) == STATUS_BAD_DESCRIPTOR_FORMAT_B63
+
+    // Too small -> 0xC0000023 and *buf_len = 76
+    blen[0u64] = 40u32
+    assert b63_abs_to_sr_sd_slice(1u8, 0x0004u16, owner, 12u32, group, 16u32, sacl, 0u32, dacl, 28u32, mut sr, mut blen) == STATUS_BUFFER_TOO_SMALL_B63
+    assert blen[0u64] == 76u32
+
+    // Success: canonical packing order SACL(0) -> DACL(@20) -> Owner(@48) -> Group(@60)
+    blen[0u64] = 256u32
+    assert b63_abs_to_sr_sd_slice(1u8, 0x0004u16, owner, 12u32, group, 16u32, sacl, 0u32, dacl, 28u32, mut sr, mut blen) == STATUS_SUCCESS_B63
+    assert blen[0u64] == 256u32 // unchanged on success
+    assert sr[0u64] == 1u8 && sr[1u64] == 0u8 && sr[2u64] == 0x04u8 && sr[3u64] == 0x80u8
+    assert sr[4u64] == 48u8 && sr[5u64] == 0u8 && sr[8u64] == 60u8 && sr[9u64] == 0u8
+    assert sr[12u64] == 0u8 && sr[13u64] == 0u8 && sr[16u64] == 20u8 && sr[17u64] == 0u8
+
+    // Self-relative -> absolute size probe writes all 5 sizes: (0x28, 28, 0, 12, 16)
+    let sizes: [u32; 5] = [0u32; 5]
+    assert b63_sr_to_abs_sd_probe(sr, false, mut sizes) == STATUS_BUFFER_TOO_SMALL_B63
+    assert sizes[0u64] == 0x28u32 && sizes[1u64] == 28u32 && sizes[2u64] == 0u32 && sizes[3u64] == 12u32 && sizes[4u64] == 16u32
+
+    // Exact sizes pass
+    assert b63_sr_to_abs_sd_probe(sr, true, mut sizes) == STATUS_SUCCESS_B63
+
+    // Non-self-relative input -> 0xC00000E7
+    sr[3u64] = 0u8
+    assert b63_sr_to_abs_sd_probe(sr, true, mut sizes) == STATUS_BAD_DESCRIPTOR_FORMAT_B63
+}
+
+test "batch63 G4 ACE builder validation" {
+    // RtlAddAccessFilterAce (NT-BATCH63-0008)
+    // World SID S-1-1-0 valid with flags=0x00, mask=1, "artx\x01\x00" (6 B)
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_SUCCESS_B63
+    // Trust SID S-1-19-4096-1024 valid with flags=0x40
+    assert b63_ace_filter_validate(2u32, 2u8, 0x40u32, 0x15u8, 2u32, true, SID_HDR_TRUST_B63, 4096u32, 1024u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_SUCCESS_B63
+    // Bad trust SID S-1-19-0-1 rejected
+    assert b63_ace_filter_validate(2u32, 2u8, 0x40u32, 0x15u8, 2u32, true, SID_HDR_TRUST_B63, 0u32, 1u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_INVALID_PARAMETER_B63
+    // Trust SID S-1-19-0-0 allowed (sub0 != 0 || sub1 == 0)
+    assert b63_ace_filter_validate(2u32, 2u8, 0x40u32, 0x15u8, 2u32, true, SID_HDR_TRUST_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_SUCCESS_B63
+    // Non-World SID without 0x40 flag rejected
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 1u32, true, SID_HDR_TRUST_B63, 4096u32, 1024u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_INVALID_PARAMETER_B63
+    // High mask bit rejected
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 0x8000_0000u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_INVALID_PARAMETER_B63
+    // Short attr (5 B) and 0xFFFF rejected
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 5u16, true) == STATUS_INVALID_PARAMETER_B63
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 0xFFFFu16, true) == STATUS_INVALID_PARAMETER_B63
+    // Bad magic / bad type / null attr / invalid SID / bad rev / bad flag (0x20, 0x80)
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, 0x1234_5678u32, 6u16, true) == STATUS_INVALID_PARAMETER_B63
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x14u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_INVALID_PARAMETER_B63
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, false) == STATUS_INVALID_PARAMETER_B63
+    assert b63_ace_filter_validate(2u32, 2u8, 0x00u32, 0x15u8, 1u32, false, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_INVALID_SID_B63
+    assert b63_ace_filter_validate(5u32, 2u8, 0x00u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_REVISION_MISMATCH_B63
+    assert b63_ace_filter_validate(2u32, 2u8, 0x20u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_INVALID_PARAMETER_B63
+    assert b63_ace_filter_validate(2u32, 2u8, 0x80u32, 0x15u8, 1u32, true, SID_HDR_WORLD_B63, 0u32, 0u32, ARTX_MAGIC_B63, 6u16, true) == STATUS_INVALID_PARAMETER_B63
+
+    // RtlAddAccessAllowedAceEx (NT-BATCH63-0009): allows flags 0x3F (incl 0x23), rejects 0x40+
+    assert b63_ace_allowed_ex_validate(4u32, 2u8, 0x23u32, true) == STATUS_SUCCESS_B63
+    assert b63_ace_allowed_ex_validate(4u32, 2u8, 0x3Fu32, true) == STATUS_SUCCESS_B63
+    assert b63_ace_allowed_ex_validate(4u32, 2u8, 0x40u32, true) == STATUS_INVALID_PARAMETER_B63
+    assert b63_ace_allowed_ex_validate(5u32, 2u8, 0x00u32, true) == STATUS_REVISION_MISMATCH_B63
+    assert b63_ace_allowed_ex_validate(4u32, 5u8, 0x00u32, true) == STATUS_REVISION_MISMATCH_B63
+    assert b63_ace_allowed_ex_validate(4u32, 2u8, 0x00u32, false) == STATUS_INVALID_SID_B63
+}

@@ -592,6 +592,20 @@ pub fn main() {
     let _ = nb_fast_rtl_is_name_legal_dos_8dot3(0u64, 0u64, 0u64)
     let _ = nb_fast_rtl_expand_hash_table(0u64)
     let _ = nb_fast_rtl_convert_sid_to_unicode_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_ansi_string_to_unicode_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_unicode_string_to_ansi_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_upcase_unicode_string_to_counted_oem_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_oem_string_to_unicode_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_unicode_string_to_oem_string(0u64, 0u64, 0u8)
+    let _ = nb_fast_rtl_multi_byte_to_unicode_n(0u64, 0u32, 0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_unicode_to_multi_byte_n(0u64, 0u32, 0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_ansi_char_to_unicode_char(0u64)
+    let _ = nb_fast_rtl_custom_cp_to_unicode_n(0u64, 0u64, 0u32, 0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_unicode_to_custom_cpn(0u64, 0u64, 0u32, 0u64, 0u64, 0u32)
+    let _ = nb_fast_rtl_self_relative_to_absolute_sd(0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_absolute_to_self_relative_sd(0u64, 0u64, 0u64)
+    let _ = nb_fast_rtl_add_access_filter_ace(0u64, 0u32, 0u32, 0u64, 0u8, 0u32, 0u64, 0u16)
+    let _ = nb_fast_rtl_add_access_allowed_ace_ex(0u64, 0u32, 0u32, 0u32, 0u64)
     }
     }
 }
