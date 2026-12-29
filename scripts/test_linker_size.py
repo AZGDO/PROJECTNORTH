@@ -4078,8 +4078,8 @@ entry_alloca:
         )
         ent_out, n_er = fpl._elide_lkf_enter_reload_ir(ent_ir)
         self.assertEqual(n_er, 1)
-        self.assertIn("extractvalue { i64, ptr } %__lkf_r_1, 1", ent_out)
-        self.assertIn("%r_4 = ptrtoint ptr %__lkf_sp_1 to i64", ent_out)
+        self.assertIn("%__lkf_sp_b_1 = ptrtoint ptr %__lkf_1 to i64", ent_out)
+        self.assertIn("%r_4 = add i64 %__lkf_sp_b_1, 64", ent_out)
         self.assertNotIn("load i64, ptr %arg_0", ent_out)
 
         # 3. `_elide_unobserved_lkf_orig_ir` (GFP backward liveness: drops .bthnk-only & dead-after-call,
@@ -5639,6 +5639,33 @@ entry:
                 bpdata_option2=True,
             )
         self.assertIn("CTXE host", str(ctx.exception))
+
+    def test_peephole_bb_general_regbase_and_and0_zero_store(self) -> None:
+        asm = (
+            "\t.text\n"
+            ".seh_proc f_rb\n"
+            "f_rb:\n"
+            "\tsubq\t$32, %rsp\n"
+            "\t.seh_stackalloc 32\n"
+            "\t.seh_endprologue\n"
+            "\txorl\t%edx, %edx\n"
+            "\tleaq\t-1376(%r14), %rsi\n"
+            "\tmovq\t%rax, -1408(%r14)\n"
+            "\tandq\t$0, -1376(%r14)\n"
+            "\tandl\t$0, -1372(%r14)\n"
+            "\tandw\t$0, -1368(%r14)\n"
+            "\tcallq\text_fn\n"
+            "\taddq\t$32, %rsp\n"
+            "\tretq\n"
+            ".seh_endproc\n"
+        )
+        out, hits, saved = fpl._peephole_bb_const_and_base_asm(asm)
+        self.assertGreaterEqual(hits, 6)
+        self.assertGreater(saved, 15)
+        self.assertIn("movq\t%rax, -32(%rsi)", out)
+        self.assertIn("movq\t%rdx, (%rsi)", out)
+        self.assertIn("movl\t%edx, 4(%rsi)", out)
+        self.assertIn("movw\t%dx, 8(%rsi)", out)
 
 
 if __name__ == "__main__":

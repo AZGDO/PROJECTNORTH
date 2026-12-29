@@ -53,9 +53,9 @@ DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
 NATIVE_IR_POSTPASS_VERSION = "native_v104_flex85_s32_vb_sysdt_segrd_wrfs_seh_span6_p4b_sysv_unescaped_frame_cni_fin_flt_alloca_div_zerocoal_cca_try_reusesc_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
-PAYLOAD_CACHE_VERSION = "payload_dll_v45_pack2_flex85"
+PAYLOAD_CACHE_VERSION = "payload_dll_v46_pack3_lkf_ptr_bb_preol"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v69_pack2_flex85_lkf3_epix"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v70_pack3_lkf_ptr_bb_preol_regbase_and0"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -7742,12 +7742,12 @@ def _build_nb_fast_sysv_obj(
         nb_asm = sysv_s.read_text(encoding="utf-8")
         nb_asm, nb_ls = _strip_leaf_seh_asm(nb_asm)
         nb_asm, _, _ = _peephole_pre_ol_asm(nb_asm)
+        nb_asm, _, _ = _peephole_bb_const_and_base_asm(nb_asm)
         nb_asm, nb_oh, nb_os = _outline_seh_safe_asm(
             nb_asm,
             clang_exe=pathlib.Path(clang_sv),
             sym_prefix="__pn_nb_",
         )
-        nb_asm, _, _ = _peephole_bb_const_and_base_asm(nb_asm)
         nb_asm, _, _ = _peephole_push_pop_imm8_asm(nb_asm)
         nb_asm, _ = _strip_text_align_asm(nb_asm)
         sysv_ol_s.write_text(nb_asm, encoding="utf-8")
@@ -9882,7 +9882,7 @@ def _find_lkf_preserves_arg0(text: str) -> tuple[set[str], set[str]]:
 
 _LKF_GEP_NZ_RE = re.compile(r"^\s*%[\w.$-]+\s*=\s*getelementptr(?: inbounds)?(?: nuw| nusw)* i8, ptr %arg_0, i64 (-?\d+)\s*$")
 _LKF_ENT_CALL_RE = re.compile(
-    r'^\s*(%__lkf_r_\d+)\s*=\s*call \{ i64, ptr \} asm sideeffect "call flex_lkf_enter(?:_ra)?(?:_s2|_s16|_s24|_s32|_nosargs)?",'
+    r'^\s*(%__lkf_r_\d+)\s*=\s*call \{ i64, ptr \} asm sideeffect "call flex_lkf_enter(?:_ra)?(?:_s2|_s16|_s24|_s32|_nosargs)?",\s*"[^"]*"\(ptr[^,]*,\s*ptr[^,%]*(%__lkf_[\w.$-]+),\s*i64\s+(\d+)\)'
 )
 _LKF_ORIG_EV_RE = re.compile(
     r"^\s*(%__lkf_orig_\d+)\s*=\s*extractvalue \{ i64, ptr \} (%__lkf_r_\d+), 0\s*$"
@@ -9996,8 +9996,11 @@ def _scrub_sp0_caller_sp_ir(text: str) -> tuple[str, int, int]:
 
 def _elide_lkf_enter_reload_ir(text: str) -> tuple[str, int]:
     """Replace `load i64, ptr %arg_0` immediately following `call flex_lkf_enter*`
-    (which stores `%r10` into `(%rdi)` and returns `{rax=orig, r10=nsp}`) with
-    `extractvalue { i64, ptr } %__lkf_r, 1` + `ptrtoint`.
+    (which sets `[%rdi] = %__lkf_N + new_sp_off`) with direct `ptrtoint(%__lkf_N) + new_sp_off`.
+
+    Exposing the stack-alloca provenance lets LLVM `instcombine` fold `(%sp - K)` accesses into
+    `getelementptr %__lkf_N, (new_sp_off - K)` -> compact `disp8(%rsp)` instead of `-0x588(%r14)`
+    (`disp32` + REX + callee-saved register pressure).
     """
     if "call flex_lkf_enter" not in text:
         return text, 0
@@ -10017,7 +10020,7 @@ def _elide_lkf_enter_reload_ir(text: str) -> tuple[str, int]:
             if em is None:
                 i += 1
                 continue
-            lkf_r = em.group(1)
+            lkf_var, new_sp_off = em.group(2), em.group(3)
             j = i + 1
             while j < len(flines) and (
                 not flines[j].strip()
@@ -10029,10 +10032,10 @@ def _elide_lkf_enter_reload_ir(text: str) -> tuple[str, int]:
                 if lm is not None:
                     dst = lm.group(1)
                     ctr += 1
-                    sp_p = f"%__lkf_sp_{ctr}"
+                    sp_b = f"%__lkf_sp_b_{ctr}"
                     flines[j] = (
-                        f"  {sp_p} = extractvalue {{ i64, ptr }} {lkf_r}, 1\n"
-                        f"  {dst} = ptrtoint ptr {sp_p} to i64"
+                        f"  {sp_b} = ptrtoint ptr {lkf_var} to i64\n"
+                        f"  {dst} = add i64 {sp_b}, {new_sp_off}"
                     )
                     n_el += 1
                     changed = True
@@ -16884,6 +16887,7 @@ def build_payload_dll(
                     )
                     ol_txt_in, leaf_seh_stripped = _strip_leaf_seh_asm(ol_txt_in)
                     ol_txt_in, pre_pp_hits, pre_pp_saved = _peephole_pre_ol_asm(ol_txt_in)
+                    ol_txt_in, bb_pp_hits, bb_pp_saved = _peephole_bb_const_and_base_asm(ol_txt_in)
                     # Compute IR-proven safe <=6-arg x86_64_sysvcc (no stack args, no retaddr)
                     # set for Pass 4b (`__pn_cca_*`) aligned pair outlining (from text IR, never binary .bc!).
                     p4b_extra_safe: set[str] = set()
@@ -16909,7 +16913,6 @@ def build_payload_dll(
                         clang_exe=clang_exe,
                         p4b_extra_safe=p4b_extra_safe,
                     )
-                    ol_txt, bb_pp_hits, bb_pp_saved = _peephole_bb_const_and_base_asm(ol_txt)
                     ol_txt, pp_hits, pp_saved = _peephole_push_pop_imm8_asm(ol_txt)
                     ol_txt, align_stripped = _strip_text_align_asm(ol_txt)
                     full_ol_s.write_text(ol_txt, encoding="utf-8")
@@ -18284,20 +18287,53 @@ _P2_SAFE_2OP_WR_DST = frozenset({
 })
 _P2_PURE_READ_OP = frozenset({"cmpb", "cmpw", "cmpl", "cmpq", "testb", "testw", "testl", "testq", "btl", "btq"})
 _P2_1OP_WR = frozenset({"incb", "incw", "incl", "incq", "decb", "decw", "decl", "decq", "negb", "negw", "negl", "negq", "notb", "notw", "notl", "notq", "bswapl", "bswapq"})
+_P2_REG64_TO_16 = {
+    "rax": "ax", "rbx": "bx", "rcx": "cx", "rdx": "dx",
+    "rsi": "si", "rdi": "di", "rbp": "bp",
+    **{f"r{n}": f"r{n}w" for n in range(8, 16)},
+}
+_P2_EFLAGS_CLOBBER = frozenset({
+    "xorl", "xorq", "xorw", "xorb", "andl", "andq", "andw", "andb",
+    "orl", "orq", "orw", "orb", "testl", "testq", "testw", "testb",
+    "cmpl", "cmpq", "cmpw", "cmpb", "addl", "addq", "addw", "addb",
+    "subl", "subq", "subw", "subb", "callq", "call",
+})
+_P2_EFLAGS_PRESERVE = frozenset({
+    "movb", "movw", "movl", "movq", "movabsq", "movzbl", "movzwl", "movzbq", "movzwq",
+    "movsbl", "movswl", "movsbq", "movswq", "movslq", "leal", "leaq",
+    "movups", "movaps", "movdqu", "movdqa", "movsd", "movss", "xorps", "andps", "orps", "nop",
+})
 _P2_XORZ_RE = re.compile(r"^xorl\t%(e[a-z]{2}|r(?:[89]|1[0-5])d),\s+%\1$")
 _P2_LEARIP_RE = re.compile(r"^leaq\t([A-Za-z_.$][\w.$]*)(?:\+(\d+))?\(%rip\),\s+%(r[a-z0-9]+)$")
-_P2_LEARSP_RE = re.compile(r"^leaq\t(-?(?:0x[0-9a-fA-F]+|\d+))?\(%rsp\),\s+%(r[a-z0-9]+)$")
+_P2_LEABASE_RE = re.compile(
+    r"^leaq\t(-?(?:0x[0-9a-fA-F]+|\d+))?\(%(r(?:ax|bx|cx|dx|si|di|bp|sp|[89]|1[0-5]))\),\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))$"
+)
+_P2_ADDSUB_IMM_RE = re.compile(
+    r"^(addq|subq)\t\$(-?(?:0x[0-9a-fA-F]+|\d+)),\s+%(r(?:ax|bx|cx|dx|si|di|bp|[89]|1[0-5]))$"
+)
 _P2_RIP_MEM_RE = re.compile(r"([A-Za-z_.$][\w.$]*)(?:\+(\d+))?\(%rip\)")
-_P2_RSP_MEM_RE = re.compile(r"(-?(?:0x[0-9a-fA-F]+|\d+))?\(%rsp\)")
+_P2_REG_MEM_RE = re.compile(
+    r"(?<![%A-Za-z0-9_.])(-?(?:0x[0-9a-fA-F]+|\d+))?\(%(r(?:ax|bx|cx|dx|si|di|bp|sp|[89]|1[0-5]))\)"
+)
 _P2_ST_IMM_RE = re.compile(r"^(\s*)mov([ql])\t\$(-?(?:0x[0-9a-fA-F]+|\d+)),\s+([^#\n]*\([^#\n]+\))(\s*(?:#.*)?)$")
+_P2_AND0_MEM_RE = re.compile(r"^(\s*)and([qwl])\t\$(?:0|0x0),\s+([^#\n]*\([^#\n]+\))(\s*(?:#.*)?)$")
 _P2_ALU_IMM_RE = re.compile(r"^(\s*)(cmp|add|sub|and|or|xor)([ql])\t\$(-?(?:0x[0-9a-fA-F]+|\d+)),\s+%([a-z0-9]+)(\s*(?:#.*)?)$")
 
 
+def _p2_mem_enc_cost(reg: str, disp: int, has_other_ext: bool) -> int:
+    db = 0 if (disp == 0 and reg not in ("rbp", "r13")) else (1 if -128 <= disp <= 127 else 4)
+    sib = 1 if reg in ("rsp", "r12") else 0
+    rex = 1 if (reg not in _LEG64 and reg != "rsp" and not has_other_ext) else 0
+    return db + sib + rex
+
+
 def _peephole_bb_const_and_base_asm(asm_text: str) -> tuple[str, int, int]:
-    """Intra-BB P2 (constant-reg reuse) + P3 (RIP-base & %rsp-base rebase).
-    100% EFLAGS-identical, zero stack mutations, safe inside `.seh_handler` procs too.
+    """Intra-BB P2 (constant-reg reuse + dead-EFLAGS `and $0, mem -> mov %zero, mem`) +
+    P3 (RIP-base & general base-register rebasing `disp32(%r14) -> disp8(%rsi)`).
+    Zero stack mutations, safe inside `.seh_handler` procs too.
     """
     lines = asm_text.splitlines()
+    n_lines = len(lines)
     out: list[str] = []
     in_text = True
     in_app = False
@@ -18308,19 +18344,40 @@ def _peephole_bb_const_and_base_asm(asm_text: str) -> tuple[str, int, int]:
     in_hdata = False
     reg_const: dict[str, int] = {}
     reg_rip: dict[str, tuple[str, int]] = {}
-    reg_rsp: dict[str, int] = {}
+    reg_base: dict[str, tuple[str, int]] = {}
     hits = 0
     saved = 0
 
     def _clear_all() -> None:
-        reg_const.clear(); reg_rip.clear(); reg_rsp.clear()
+        reg_const.clear(); reg_rip.clear(); reg_base.clear()
 
     def _kill(r64: str) -> None:
-        reg_const.pop(r64, None); reg_rip.pop(r64, None); reg_rsp.pop(r64, None)
-        if r64 == "rsp":
-            reg_rsp.clear()
+        reg_const.pop(r64, None); reg_rip.pop(r64, None); reg_base.pop(r64, None)
+        dead_k = [k for k, (rt, _) in reg_base.items() if rt == r64]
+        for k in dead_k:
+            del reg_base[k]
 
-    for ln in lines:
+    def _eflags_dead_after(idx: int) -> bool:
+        lim = min(n_lines, idx + 16)
+        for k in range(idx + 1, lim):
+            kst = lines[k].strip()
+            if not kst or kst.startswith(("#", "//")):
+                continue
+            if kst.startswith(".") or kst.endswith(":"):
+                return False
+            knorm = kst.split("#", 1)[0].strip()
+            kparts = knorm.split(None, 1)
+            kmn = kparts[0]
+            if kmn in _P2_EFLAGS_CLOBBER:
+                if kmn in ("callq", "call") and len(kparts) > 1 and kparts[1].startswith("__pn_"):
+                    return False
+                return True
+            if kmn in _P2_EFLAGS_PRESERVE:
+                continue
+            return False
+        return False
+
+    for idx, ln in enumerate(lines):
         st = ln.strip()
         if st.startswith("#APP"):
             in_app = True; _clear_all(); out.append(ln); continue
@@ -18375,6 +18432,15 @@ def _peephole_bb_const_and_base_asm(asm_text: str) -> tuple[str, int, int]:
                     r_op = cand_r if sz == "q" else _REG64_TO_32[cand_r]
                     cur_ln = f"{ind}mov{sz}\t%{r_op}, {mem}{trail}"
                     hits += 1; saved += 4
+            elif (ma0 := _P2_AND0_MEM_RE.match(cur_ln)) is not None:
+                ind, sz, mem, trail = ma0.groups()
+                z_leg = next((r for r, v in reg_const.items() if v == 0 and r in _LEG64), None)
+                z_any = z_leg or next((r for r, v in reg_const.items() if v == 0), None)
+                if z_any is not None and (z_leg is not None or sz == "q" or _EXT_REG_RE.search(mem)) and _eflags_dead_after(idx):
+                    zr = z_leg or z_any
+                    r_op = zr if sz == "q" else (_REG64_TO_32[zr] if sz == "l" else _P2_REG64_TO_16[zr])
+                    cur_ln = f"{ind}mov{sz}\t%{r_op}, {mem}{trail}"
+                    hits += 1; saved += 1
             else:
                 ma = _P2_ALU_IMM_RE.match(cur_ln)
                 if ma is not None:
@@ -18402,17 +18468,34 @@ def _peephole_bb_const_and_base_asm(asm_text: str) -> tuple[str, int, int]:
                         hits += 1; saved += 3
                         break
 
-        if reg_rsp and "(%rsp)" in cur_ln and mn != "leaq":
-            sm = _P2_RSP_MEM_RE.search(cur_ln)
+        if reg_base and "(%r" in cur_ln and "(%rip)" not in cur_ln and "%gs:" not in cur_ln and "%fs:" not in cur_ln and ",%" not in cur_ln:
+            sm = _P2_REG_MEM_RE.search(cur_ln)
             if sm is not None:
-                d_rsp = int(sm.group(1), 0) if sm.group(1) else 0
+                d_cur = int(sm.group(1), 0) if sm.group(1) else 0
+                rbase = sm.group(2)
+                if rbase in reg_base:
+                    root, rbase_off = reg_base[rbase]
+                else:
+                    root, rbase_off = rbase, 0
+                target_off = rbase_off + d_cur
+                other_part = (cur_ln[: sm.start()] + cur_ln[sm.end() :]).split("#", 1)[0]
+                has_other_ext = bool(_EXT_REG_RE.search(other_part))
+                old_cost = _p2_mem_enc_cost(rbase, d_cur, has_other_ext)
                 best_b = None
                 best_save = 0
-                for br, k_off in reg_rsp.items():
-                    delta = d_rsp - k_off
+                cands: list[tuple[str, int]] = []
+                if rbase != root:
+                    cands.append((root, 0))
+                for br, (broot, k_off) in reg_base.items():
+                    if broot == root and br != rbase:
+                        cands.append((br, k_off))
+                for br, k_off in cands:
+                    delta = target_off - k_off
                     if -128 <= delta <= 127:
-                        is_leg = br in _LEG64
-                        sv = (4 if is_leg else 3) if d_rsp >= 128 else ((2 if delta == 0 and br != "rbp" else 1) if is_leg else 0)
+                        # Avoid rewriting `leaq disp(%r), %dst` into `leaq (%dst), %dst` (no-op self-lea).
+                        if mn == "leaq" and delta == 0 and cur_ln.split("#", 1)[0].rstrip().endswith(f", %{br}"):
+                            continue
+                        sv = old_cost - _p2_mem_enc_cost(br, delta, has_other_ext)
                         if sv > best_save:
                             best_save = sv; best_b = (br, delta)
                 if best_b is not None:
@@ -18430,13 +18513,26 @@ def _peephole_bb_const_and_base_asm(asm_text: str) -> tuple[str, int, int]:
         if mlr is not None:
             r64 = mlr.group(3)
             _kill(r64); reg_rip[r64] = (mlr.group(1), int(mlr.group(2)) if mlr.group(2) else 0); continue
-        mls = _P2_LEARSP_RE.match(norm)
-        if mls is not None:
-            r64 = mls.group(2)
-            _kill(r64); reg_rsp[r64] = int(mls.group(1), 0) if mls.group(1) else 0; continue
-        if norm.startswith("movq\t%rsp, %") and "(" not in norm:
-            r64 = norm.rsplit("%", 1)[1]
-            _kill(r64); reg_rsp[r64] = 0; continue
+        mlb = _P2_LEABASE_RE.match(norm)
+        if mlb is not None:
+            disp_b = int(mlb.group(1), 0) if mlb.group(1) else 0
+            src_b, dst_b = mlb.group(2), mlb.group(3)
+            if src_b in reg_base:
+                root_b, off_b = reg_base[src_b]
+            else:
+                root_b, off_b = src_b, 0
+            _kill(dst_b)
+            if root_b != dst_b:
+                reg_base[dst_b] = (root_b, off_b + disp_b)
+            continue
+        mas = _P2_ADDSUB_IMM_RE.match(norm)
+        if mas is not None:
+            aop_s, iv_s, r64 = mas.group(1), int(mas.group(2), 0), mas.group(3)
+            prev_b = reg_base.get(r64)
+            _kill(r64)
+            if prev_b is not None and prev_b[0] != r64:
+                reg_base[r64] = (prev_b[0], prev_b[1] + (iv_s if aop_s == "addq" else -iv_s))
+            continue
         if mn == "movl" and ops.startswith("$") and ", %" in ops and "(" not in ops:
             imm_p, dst_p = ops.split(", %", 1)
             r64 = _P2_REG_FAM.get(dst_p)
@@ -18451,11 +18547,14 @@ def _peephole_bb_const_and_base_asm(asm_text: str) -> tuple[str, int, int]:
             sp, dp = ops[1:].split(", %", 1)
             if sp in _P2_REG_FAM and dp in _P2_REG_FAM:
                 s64, d64 = _P2_REG_FAM[sp], _P2_REG_FAM[dp]
-                sc, srip, srsp = reg_const.get(s64), reg_rip.get(s64), reg_rsp.get(s64)
+                sc, srip, sbase = reg_const.get(s64), reg_rip.get(s64), reg_base.get(s64)
                 _kill(d64)
                 if sc is not None: reg_const[d64] = sc
                 if srip is not None: reg_rip[d64] = srip
-                if srsp is not None: reg_rsp[d64] = srsp
+                if sbase is not None and sbase[0] != d64:
+                    reg_base[d64] = sbase
+                elif s64 != d64:
+                    reg_base[d64] = (s64, 0)
                 continue
         if mn in _P2_PURE_READ_OP:
             continue
@@ -19194,6 +19293,234 @@ def _outline_seh_safe_asm(
                             deleted_lines.add(p)
                         out_lines[call_idx] = f"\tcallq\t{pfx}ol_t_{tid}"
 
+    # Pass 3 (unwind-exact shared epilogues via Win64 UNWIND_INFO v2 UWOP_EPILOG):
+    # Share repeated `[.seh_startepilogue;] [addq $imm, %rsp;] popq ...; [.seh_endepilogue;] retq`
+    # (Pass 3: `__pn_epi_*`), `[rax-only prefix]; addq/popq/retq` (Pass 3x: `__pn_epix_*` with
+    # `EpilogSize = .Le - .Lreal`), and `[addq $imm, %rsp;] popq ...; jmp <sym>` (Pass 3t: `__pn_epit_*`)
+    # tails after `.seh_endprologue` into single `.pdata`/`.xdata`-backed stubs.
+    _epi_reg_num = {"rbx": 3, "rbp": 5, "rsi": 6, "rdi": 7, "r12": 12, "r13": 13, "r14": 14, "r15": 15}
+    _epi_add_re = re.compile(r"^addq\s+\$(-?(?:0x[0-9a-fA-F]+|\d+)),\s+%rsp$")
+    _epi_pop_re = re.compile(r"^popq\s+%(rbx|rbp|rsi|rdi|r12|r13|r14|r15)$")
+    _epi_tail_jmp_re = re.compile(r'^jmp\s+("?[^\s*."][^"\s]*"?)$')
+    _epix_safe_pfx_re = re.compile(
+        r"^(?:"
+        r"xorl\s+%eax,\s+%eax"
+        r"|mov[lq]\s+\$-?(?:0x[0-9a-fA-F]+|\d+),\s+%(?:eax|rax)"
+        r"|movb\s+\$-?(?:0x[0-9a-fA-F]+|\d+),\s+%al"
+        r"|movq\s+%(?:rax|rbx|rcx|rdx|rsi|rdi|rbp|r(?:[89]|1[0-5])),\s+%rax"
+        r"|movl\s+%(?:eax|ebx|ecx|edx|esi|edi|ebp|r(?:[89]|1[0-5])d),\s+%eax"
+        r"|movz(?:bl|wl|bq|wq)\s+%(?:al|bl|cl|dl|sil|dil|bpl|r(?:[89]|1[0-5])[bw]|ax|bx|cx|dx|si|di|bp),\s+%(?:eax|rax)"
+        r"|(?:inc|dec|neg|not)[lq]\s+%(?:eax|rax)"
+        r"|set(?:e|ne|b|ae|be|a|l|ge|le|g|s|ns|o|no)\s+%al"
+        r")$"
+    )
+    epi_sites: list[tuple[list[int], int, tuple[str, ...], int]] = []
+    epit_sites: list[tuple[list[int], int, tuple[str, ...], str, int]] = []
+    in_fn = False
+    in_body = False
+    for ridx, rln in enumerate(out_lines):
+        st = rln.strip()
+        if not st or st.startswith("#") or st.startswith("//"):
+            continue
+        if ridx in skip_seh_lines:
+            continue
+        if st.startswith(".seh_proc"):
+            in_fn = True; in_body = False; continue
+        if st.startswith(".seh_endproc"):
+            in_fn = False; in_body = False; continue
+        if not in_fn:
+            continue
+        if st.startswith(".seh_endprologue"):
+            in_body = True; continue
+        if not in_body:
+            continue
+        norm = st.split("#", 1)[0].strip()
+        is_ret = norm == "retq"
+        tail_sym = ""
+        if not is_ret:
+            mtj = _epi_tail_jmp_re.match(norm)
+            if mtj is None:
+                continue
+            cand_sym = mtj.group(1)
+            cs_u = cand_sym.strip('"')
+            if (
+                cs_u.startswith((".", "LBB", f"{pfx}epi", f"{pfx}epit", f"{pfx}epix"))
+                or cs_u.startswith(_OL_FORBID_CALL_PFX)
+            ):
+                continue
+            tail_sym = cand_sym
+        # Walk backwards strictly across uninterrupted popq + optional addq $imm, %rsp.
+        matched_idxs: list[int] = [ridx]
+        pops_rev: list[str] = []
+        imm_val = 0
+        saw_add = False
+        saw_end_epi = False
+        j = ridx - 1
+        while j >= 0:
+            jst = out_lines[j].strip()
+            if not jst or jst.startswith("#") or jst.startswith("//"):
+                j -= 1
+                continue
+            jnorm = jst.split("#", 1)[0].strip()
+            if jnorm == ".seh_endepilogue" and not saw_end_epi and not pops_rev and not saw_add:
+                saw_end_epi = True
+                matched_idxs.append(j)
+                j -= 1
+                continue
+            if jnorm == ".seh_startepilogue":
+                matched_idxs.append(j)
+                break
+            if jnorm.startswith(".") or jnorm.endswith(":"):
+                break
+            if not saw_add:
+                mp = _epi_pop_re.match(jnorm)
+                if mp is not None and len(pops_rev) < 8:
+                    pops_rev.append(mp.group(1))
+                    matched_idxs.append(j)
+                    j -= 1
+                    continue
+                ma = _epi_add_re.match(jnorm)
+                if ma is not None:
+                    iv = int(ma.group(1), 0)
+                    if iv > 0 and (iv % 8) == 0 and iv <= 524280:
+                        imm_val = iv
+                        saw_add = True
+                        matched_idxs.append(j)
+                        j -= 1
+                        continue
+            break
+        pops = list(reversed(pops_rev))
+        matched_idxs.reverse()
+        if pops or imm_val > 0:
+            epi_len = (0 if imm_val == 0 else (4 if imm_val <= 127 else 7))
+            epi_len += sum(1 if r in ("rbx", "rbp", "rsi", "rdi") else 2 for r in pops)
+            epi_len += 1 if is_ret else 5  # retq (1 B) or jmp rel32 (5 B)
+            if is_ret:
+                if 6 <= epi_len <= 255:
+                    epi_sites.append((matched_idxs, imm_val, tuple(pops), epi_len))
+            else:
+                if 8 <= epi_len <= 255:
+                    epit_sites.append((matched_idxs, imm_val, tuple(pops), tail_sym, epi_len))
+
+    # Pass 3x (`__pn_epix_*`, unwind-exact %rax-only prefix + epilogue):
+    # Only emits when strictly profitable ABOVE Pass 3 (accounting for full .pdata+.xdata+stub cost).
+    epi_base_counts: dict[tuple[int, tuple[str, ...]], int] = {}
+    for _idxs, iv, pops_t, _elen in epi_sites:
+        epi_base_counts[(iv, pops_t)] = epi_base_counts.get((iv, pops_t), 0) + 1
+    epix_groups: dict[tuple[tuple[str, ...], int, tuple[str, ...], int, int], list[tuple[list[int], list[int]]]] = {}
+    for idxs, iv, pops_t, elen in epi_sites:
+        # Walk backwards up to 2 pure non-faulting %rax/%eax/%al-only prefix instructions.
+        p_idxs: list[int] = []
+        p_ins: list[str] = []
+        k = idxs[0] - 1
+        while k >= 0 and len(p_ins) < 2:
+            kst = out_lines[k].strip()
+            if not kst or kst.startswith(("#", "//")):
+                k -= 1
+                continue
+            knorm = kst.split("#", 1)[0].strip()
+            if knorm.startswith(".") or knorm.endswith(":") or "(" in knorm or "%rsp" in knorm:
+                break
+            if _epix_safe_pfx_re.match(knorm):
+                p_idxs.append(k)
+                p_ins.append("\t".join(knorm.split(None, 1)))
+                k -= 1
+                continue
+            break
+        if p_ins:
+            p_idxs.reverse()
+            p_ins.reverse()
+            plen = sum(exact_sizes.get(x, _estimate_x64_insn_bytes(x)) for x in p_ins)
+            if plen >= 2:
+                epix_groups.setdefault((tuple(p_ins), iv, pops_t, plen, elen), []).append((p_idxs, idxs))
+
+    epix_helpers: list[tuple[int, tuple[str, ...], int, tuple[str, ...], int]] = []
+    used_epi_sites: set[int] = set()
+    for (p_ins_t, iv, pops_t, plen, elen), pair_list in sorted(
+        epix_groups.items(), key=lambda kv: -len(kv[1]) * kv[0][3]
+    ):
+        cnt = len(pair_list)
+        if cnt < 4:
+            continue
+        meta_cost = 12 + (16 if iv > 128 else 12) + plen + elen
+        # Compare strictly against Pass 3 if Pass 3 would already outline `(iv, pops_t)`.
+        p3_would_outline = epi_base_counts.get((iv, pops_t), 0) >= 3
+        net_vs_p3 = (cnt * plen - meta_cost) if p3_would_outline else (cnt * (plen + elen - 5) - meta_cost)
+        if net_vs_p3 >= 8:
+            xid = len(epix_helpers)
+            epix_helpers.append((xid, p_ins_t, iv, pops_t, elen))
+            est_saved += cnt * (plen + elen - 5) - (plen + elen)
+            for p_idxs, m_idxs in pair_list:
+                used_epi_sites.add(m_idxs[-1])
+                for p in p_idxs:
+                    out_lines[p] = ""
+                for p in m_idxs[:-1]:
+                    out_lines[p] = ""
+                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epix_{xid}"
+
+    epi_groups: dict[tuple[int, tuple[str, ...], int], list[list[int]]] = {}
+    for idxs, iv, pops_t, elen in epi_sites:
+        if idxs[-1] in used_epi_sites:
+            continue
+        epi_groups.setdefault((iv, pops_t, elen), []).append(idxs)
+
+    epi_helpers: list[tuple[int, int, tuple[str, ...], int]] = []
+    for (iv, pops_t, elen), idxs_list in sorted(epi_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][2] - 5)):
+        cnt = len(idxs_list)
+        # Account for 12 B .pdata + ~16 B .xdata + elen B stub text.
+        meta_cost = 12 + (16 if iv > 128 else 12) + elen
+        net = cnt * (elen - 5) - meta_cost
+        if cnt >= 3 and net >= 8:
+            eid = len(epi_helpers)
+            epi_helpers.append((eid, iv, pops_t, elen))
+            est_saved += cnt * (elen - 5) - elen
+            for m_idxs in idxs_list:
+                used_epi_sites.add(m_idxs[-1])
+                for p in m_idxs[:-1]:
+                    out_lines[p] = ""
+                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epi_{eid}"
+
+    # Fallback: share pure `popq ...; retq` tails after unique `addq $imm, %rsp`.
+    pop_suffix_groups: dict[tuple[tuple[str, ...], int], list[list[int]]] = {}
+    for idxs, _iv, pops_t, _elen in epi_sites:
+        if idxs[-1] in used_epi_sites or not pops_t:
+            continue
+        p_elen = sum(1 if r in ("rbx", "rbp", "rsi", "rdi") else 2 for r in pops_t) + 1
+        if 6 <= p_elen <= 255:
+            p_idxs = [p for p in idxs if out_lines[p].strip().split("#", 1)[0].strip() in (".seh_endepilogue", "retq") or _epi_pop_re.match(out_lines[p].strip().split("#", 1)[0].strip())]
+            if len(p_idxs) >= len(pops_t) + 1:
+                pop_suffix_groups.setdefault((pops_t, p_elen), []).append(p_idxs)
+    for (pops_t, p_elen), idxs_list in sorted(pop_suffix_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][1] - 5)):
+        cnt = len(idxs_list)
+        meta_cost = 24 + p_elen
+        net = cnt * (p_elen - 5) - meta_cost
+        if cnt >= 4 and net >= 8:
+            eid = len(epi_helpers)
+            epi_helpers.append((eid, 0, pops_t, p_elen))
+            est_saved += cnt * (p_elen - 5) - p_elen
+            for m_idxs in idxs_list:
+                for p in m_idxs[:-1]:
+                    out_lines[p] = ""
+                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epi_{eid}"
+
+    # Pass 3t (`__pn_epit_*`, unwind-exact tail-call epilogues `[addq $iv, %rsp;] popq ...; jmp <sym>`):
+    epit_groups: dict[tuple[int, tuple[str, ...], str, int], list[list[int]]] = {}
+    for idxs, iv, pops_t, tsym, elen in epit_sites:
+        epit_groups.setdefault((iv, pops_t, tsym, elen), []).append(idxs)
+    epit_helpers: list[tuple[int, int, tuple[str, ...], str, int]] = []
+    for (iv, pops_t, tsym, elen), idxs_list in sorted(epit_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][3] - 5)):
+        cnt = len(idxs_list)
+        meta_cost = 12 + (16 if iv > 128 else 12) + elen
+        net = cnt * (elen - 5) - meta_cost
+        if cnt >= 3 and net >= 8:
+            tid = len(epit_helpers)
+            epit_helpers.append((tid, iv, pops_t, tsym, elen))
+            est_saved += cnt * (elen - 5) - elen
+            for m_idxs in idxs_list:
+                for p in m_idxs[:-1]:
+                    out_lines[p] = ""
+                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epit_{tid}"
+
     # Pass 2 (pure-body leaf outliner): outline remaining straight-line runs into `retq` helpers.
     runs: list[tuple[list[int], list[str], list[int]]] = []
     in_text = True
@@ -19511,234 +19838,6 @@ def _outline_seh_safe_asm(
                         u = p2_used[ri]
                         for k in range(i, i + plen):
                             u[k] = 0
-
-    # Pass 3 (unwind-exact shared epilogues via Win64 UNWIND_INFO v2 UWOP_EPILOG):
-    # Share repeated `[.seh_startepilogue;] [addq $imm, %rsp;] popq ...; [.seh_endepilogue;] retq`
-    # (Pass 3: `__pn_epi_*`), `[rax-only prefix]; addq/popq/retq` (Pass 3x: `__pn_epix_*` with
-    # `EpilogSize = .Le - .Lreal`), and `[addq $imm, %rsp;] popq ...; jmp <sym>` (Pass 3t: `__pn_epit_*`)
-    # tails after `.seh_endprologue` into single `.pdata`/`.xdata`-backed stubs.
-    _epi_reg_num = {"rbx": 3, "rbp": 5, "rsi": 6, "rdi": 7, "r12": 12, "r13": 13, "r14": 14, "r15": 15}
-    _epi_add_re = re.compile(r"^addq\s+\$(-?(?:0x[0-9a-fA-F]+|\d+)),\s+%rsp$")
-    _epi_pop_re = re.compile(r"^popq\s+%(rbx|rbp|rsi|rdi|r12|r13|r14|r15)$")
-    _epi_tail_jmp_re = re.compile(r'^jmp\s+("?[^\s*."][^"\s]*"?)$')
-    _epix_safe_pfx_re = re.compile(
-        r"^(?:"
-        r"xorl\s+%eax,\s+%eax"
-        r"|mov[lq]\s+\$-?(?:0x[0-9a-fA-F]+|\d+),\s+%(?:eax|rax)"
-        r"|movb\s+\$-?(?:0x[0-9a-fA-F]+|\d+),\s+%al"
-        r"|movq\s+%(?:rax|rbx|rcx|rdx|rsi|rdi|rbp|r(?:[89]|1[0-5])),\s+%rax"
-        r"|movl\s+%(?:eax|ebx|ecx|edx|esi|edi|ebp|r(?:[89]|1[0-5])d),\s+%eax"
-        r"|movz(?:bl|wl|bq|wq)\s+%(?:al|bl|cl|dl|sil|dil|bpl|r(?:[89]|1[0-5])[bw]|ax|bx|cx|dx|si|di|bp),\s+%(?:eax|rax)"
-        r"|(?:inc|dec|neg|not)[lq]\s+%(?:eax|rax)"
-        r"|set(?:e|ne|b|ae|be|a|l|ge|le|g|s|ns|o|no)\s+%al"
-        r")$"
-    )
-    epi_sites: list[tuple[list[int], int, tuple[str, ...], int]] = []
-    epit_sites: list[tuple[list[int], int, tuple[str, ...], str, int]] = []
-    in_fn = False
-    in_body = False
-    for ridx, rln in enumerate(out_lines):
-        st = rln.strip()
-        if not st or st.startswith("#") or st.startswith("//"):
-            continue
-        if ridx in skip_seh_lines:
-            continue
-        if st.startswith(".seh_proc"):
-            in_fn = True; in_body = False; continue
-        if st.startswith(".seh_endproc"):
-            in_fn = False; in_body = False; continue
-        if not in_fn:
-            continue
-        if st.startswith(".seh_endprologue"):
-            in_body = True; continue
-        if not in_body:
-            continue
-        norm = st.split("#", 1)[0].strip()
-        is_ret = norm == "retq"
-        tail_sym = ""
-        if not is_ret:
-            mtj = _epi_tail_jmp_re.match(norm)
-            if mtj is None:
-                continue
-            cand_sym = mtj.group(1)
-            cs_u = cand_sym.strip('"')
-            if (
-                cs_u.startswith((".", "LBB", f"{pfx}epi", f"{pfx}epit", f"{pfx}epix"))
-                or cs_u.startswith(_OL_FORBID_CALL_PFX)
-            ):
-                continue
-            tail_sym = cand_sym
-        # Walk backwards strictly across uninterrupted popq + optional addq $imm, %rsp.
-        matched_idxs: list[int] = [ridx]
-        pops_rev: list[str] = []
-        imm_val = 0
-        saw_add = False
-        saw_end_epi = False
-        j = ridx - 1
-        while j >= 0:
-            jst = out_lines[j].strip()
-            if not jst or jst.startswith("#") or jst.startswith("//"):
-                j -= 1
-                continue
-            jnorm = jst.split("#", 1)[0].strip()
-            if jnorm == ".seh_endepilogue" and not saw_end_epi and not pops_rev and not saw_add:
-                saw_end_epi = True
-                matched_idxs.append(j)
-                j -= 1
-                continue
-            if jnorm == ".seh_startepilogue":
-                matched_idxs.append(j)
-                break
-            if jnorm.startswith(".") or jnorm.endswith(":"):
-                break
-            if not saw_add:
-                mp = _epi_pop_re.match(jnorm)
-                if mp is not None and len(pops_rev) < 8:
-                    pops_rev.append(mp.group(1))
-                    matched_idxs.append(j)
-                    j -= 1
-                    continue
-                ma = _epi_add_re.match(jnorm)
-                if ma is not None:
-                    iv = int(ma.group(1), 0)
-                    if iv > 0 and (iv % 8) == 0 and iv <= 524280:
-                        imm_val = iv
-                        saw_add = True
-                        matched_idxs.append(j)
-                        j -= 1
-                        continue
-            break
-        pops = list(reversed(pops_rev))
-        matched_idxs.reverse()
-        if pops or imm_val > 0:
-            epi_len = (0 if imm_val == 0 else (4 if imm_val <= 127 else 7))
-            epi_len += sum(1 if r in ("rbx", "rbp", "rsi", "rdi") else 2 for r in pops)
-            epi_len += 1 if is_ret else 5  # retq (1 B) or jmp rel32 (5 B)
-            if is_ret:
-                if 6 <= epi_len <= 255:
-                    epi_sites.append((matched_idxs, imm_val, tuple(pops), epi_len))
-            else:
-                if 8 <= epi_len <= 255:
-                    epit_sites.append((matched_idxs, imm_val, tuple(pops), tail_sym, epi_len))
-
-    # Pass 3x (`__pn_epix_*`, unwind-exact %rax-only prefix + epilogue):
-    # Only emits when strictly profitable ABOVE Pass 3 (accounting for full .pdata+.xdata+stub cost).
-    epi_base_counts: dict[tuple[int, tuple[str, ...]], int] = {}
-    for _idxs, iv, pops_t, _elen in epi_sites:
-        epi_base_counts[(iv, pops_t)] = epi_base_counts.get((iv, pops_t), 0) + 1
-    epix_groups: dict[tuple[tuple[str, ...], int, tuple[str, ...], int, int], list[tuple[list[int], list[int]]]] = {}
-    for idxs, iv, pops_t, elen in epi_sites:
-        # Walk backwards up to 2 pure non-faulting %rax/%eax/%al-only prefix instructions.
-        p_idxs: list[int] = []
-        p_ins: list[str] = []
-        k = idxs[0] - 1
-        while k >= 0 and len(p_ins) < 2:
-            kst = out_lines[k].strip()
-            if not kst or kst.startswith(("#", "//")):
-                k -= 1
-                continue
-            knorm = kst.split("#", 1)[0].strip()
-            if knorm.startswith(".") or knorm.endswith(":") or "(" in knorm or "%rsp" in knorm:
-                break
-            if _epix_safe_pfx_re.match(knorm):
-                p_idxs.append(k)
-                p_ins.append("\t".join(knorm.split(None, 1)))
-                k -= 1
-                continue
-            break
-        if p_ins:
-            p_idxs.reverse()
-            p_ins.reverse()
-            plen = sum(exact_sizes.get(x, _estimate_x64_insn_bytes(x)) for x in p_ins)
-            if plen >= 2:
-                epix_groups.setdefault((tuple(p_ins), iv, pops_t, plen, elen), []).append((p_idxs, idxs))
-
-    epix_helpers: list[tuple[int, tuple[str, ...], int, tuple[str, ...], int]] = []
-    used_epi_sites: set[int] = set()
-    for (p_ins_t, iv, pops_t, plen, elen), pair_list in sorted(
-        epix_groups.items(), key=lambda kv: -len(kv[1]) * kv[0][3]
-    ):
-        cnt = len(pair_list)
-        if cnt < 4:
-            continue
-        meta_cost = 12 + (16 if iv > 128 else 12) + plen + elen
-        # Compare strictly against Pass 3 if Pass 3 would already outline `(iv, pops_t)`.
-        p3_would_outline = epi_base_counts.get((iv, pops_t), 0) >= 3
-        net_vs_p3 = (cnt * plen - meta_cost) if p3_would_outline else (cnt * (plen + elen - 5) - meta_cost)
-        if net_vs_p3 >= 8:
-            xid = len(epix_helpers)
-            epix_helpers.append((xid, p_ins_t, iv, pops_t, elen))
-            est_saved += cnt * (plen + elen - 5) - (plen + elen)
-            for p_idxs, m_idxs in pair_list:
-                used_epi_sites.add(m_idxs[-1])
-                for p in p_idxs:
-                    out_lines[p] = ""
-                for p in m_idxs[:-1]:
-                    out_lines[p] = ""
-                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epix_{xid}"
-
-    epi_groups: dict[tuple[int, tuple[str, ...], int], list[list[int]]] = {}
-    for idxs, iv, pops_t, elen in epi_sites:
-        if idxs[-1] in used_epi_sites:
-            continue
-        epi_groups.setdefault((iv, pops_t, elen), []).append(idxs)
-
-    epi_helpers: list[tuple[int, int, tuple[str, ...], int]] = []
-    for (iv, pops_t, elen), idxs_list in sorted(epi_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][2] - 5)):
-        cnt = len(idxs_list)
-        # Account for 12 B .pdata + ~16 B .xdata + elen B stub text.
-        meta_cost = 12 + (16 if iv > 128 else 12) + elen
-        net = cnt * (elen - 5) - meta_cost
-        if cnt >= 3 and net >= 8:
-            eid = len(epi_helpers)
-            epi_helpers.append((eid, iv, pops_t, elen))
-            est_saved += cnt * (elen - 5) - elen
-            for m_idxs in idxs_list:
-                used_epi_sites.add(m_idxs[-1])
-                for p in m_idxs[:-1]:
-                    out_lines[p] = ""
-                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epi_{eid}"
-
-    # Fallback: share pure `popq ...; retq` tails after unique `addq $imm, %rsp`.
-    pop_suffix_groups: dict[tuple[tuple[str, ...], int], list[list[int]]] = {}
-    for idxs, _iv, pops_t, _elen in epi_sites:
-        if idxs[-1] in used_epi_sites or not pops_t:
-            continue
-        p_elen = sum(1 if r in ("rbx", "rbp", "rsi", "rdi") else 2 for r in pops_t) + 1
-        if 6 <= p_elen <= 255:
-            p_idxs = [p for p in idxs if out_lines[p].strip().split("#", 1)[0].strip() in (".seh_endepilogue", "retq") or _epi_pop_re.match(out_lines[p].strip().split("#", 1)[0].strip())]
-            if len(p_idxs) >= len(pops_t) + 1:
-                pop_suffix_groups.setdefault((pops_t, p_elen), []).append(p_idxs)
-    for (pops_t, p_elen), idxs_list in sorted(pop_suffix_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][1] - 5)):
-        cnt = len(idxs_list)
-        meta_cost = 24 + p_elen
-        net = cnt * (p_elen - 5) - meta_cost
-        if cnt >= 4 and net >= 8:
-            eid = len(epi_helpers)
-            epi_helpers.append((eid, 0, pops_t, p_elen))
-            est_saved += cnt * (p_elen - 5) - p_elen
-            for m_idxs in idxs_list:
-                for p in m_idxs[:-1]:
-                    out_lines[p] = ""
-                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epi_{eid}"
-
-    # Pass 3t (`__pn_epit_*`, unwind-exact tail-call epilogues `[addq $iv, %rsp;] popq ...; jmp <sym>`):
-    epit_groups: dict[tuple[int, tuple[str, ...], str, int], list[list[int]]] = {}
-    for idxs, iv, pops_t, tsym, elen in epit_sites:
-        epit_groups.setdefault((iv, pops_t, tsym, elen), []).append(idxs)
-    epit_helpers: list[tuple[int, int, tuple[str, ...], str, int]] = []
-    for (iv, pops_t, tsym, elen), idxs_list in sorted(epit_groups.items(), key=lambda kv: -len(kv[1]) * (kv[0][3] - 5)):
-        cnt = len(idxs_list)
-        meta_cost = 12 + (16 if iv > 128 else 12) + elen
-        net = cnt * (elen - 5) - meta_cost
-        if cnt >= 3 and net >= 8:
-            tid = len(epit_helpers)
-            epit_helpers.append((tid, iv, pops_t, tsym, elen))
-            est_saved += cnt * (elen - 5) - elen
-            for m_idxs in idxs_list:
-                for p in m_idxs[:-1]:
-                    out_lines[p] = ""
-                out_lines[m_idxs[-1]] = f"\tjmp\t{pfx}epit_{tid}"
 
     if not lkf_helpers and not gs_helpers and not cr8_helpers and not tcr8_helpers and not wcr8_helpers and not helpers and not t_helpers and not p2_helpers and not epi_helpers and not epit_helpers and not epix_helpers:
         return asm_text, 0, 0
