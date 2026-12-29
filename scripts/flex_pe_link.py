@@ -14079,22 +14079,32 @@ def _outline_seh_safe_asm(
     est_saved = 0
 
     # Never outline or rewrite epilogues inside `.seh_proc` blocks that carry a `.seh_handler`.
+    # Track which `.seh_handler` procs establish `%rbp` via `.seh_setframe %rbp` so only those
+    # allow `disp(%rbp)` stack-frame operands inside non-faulting Pass-1/Pass-2 helpers.
     skip_seh_lines: set[int] = set()
+    rbp_seh_lines: set[int] = set()
     _sp_start: int | None = None
     _sp_has_handler = False
+    _sp_has_rbp_frame = False
     for _li, _ln in enumerate(out_lines):
         _st = _ln.strip()
         if _st.startswith(".seh_proc"):
             _sp_start = _li
             _sp_has_handler = False
+            _sp_has_rbp_frame = False
         elif _sp_start is not None:
             if _st.startswith(".seh_handler"):
                 _sp_has_handler = True
+            elif _st.startswith(".seh_setframe") and "%rbp" in _st:
+                _sp_has_rbp_frame = True
             elif _st.startswith(".seh_endproc"):
                 if _sp_has_handler:
                     skip_seh_lines.update(range(_sp_start, _li + 1))
+                    if _sp_has_rbp_frame:
+                        rbp_seh_lines.update(range(_sp_start, _li + 1))
                 _sp_start = None
                 _sp_has_handler = False
+                _sp_has_rbp_frame = False
 
     # Pass 0 (`flex_lkf_enter*` trampolines): fold repeated
     # `[movq %rsp, %r10 | leaq N(%rsp), %r10]; movl $imm, %r11d; #APP; callq flex_lkf_enter*; #NO_APP`
@@ -14377,8 +14387,7 @@ def _outline_seh_safe_asm(
             in_text = False; in_fn = False; in_body = False; cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         if not in_text:
             continue
-        if idx in skip_seh_lines:
-            cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
+        in_seh_p1 = idx in skip_seh_lines
         if st.startswith(".seh_proc"):
             in_fn = True; in_body = False; cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         if st.startswith(".seh_endproc"):
@@ -14418,6 +14427,17 @@ def _outline_seh_safe_asm(
             or ":" in norm
         ):
             cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
+        # Inside `.seh_handler` procs, Pass 1 only absorbs non-faulting reg/imm/lea/stack (`%rsp`/`%rbp`)
+        # setup instructions before `callq <sym>` within the same `.Ltmp` scope (zero stack delta via `jmp`).
+        if in_seh_p1 and (
+            _OL_SEH_UNSAFE_MN_RE.match(mn)
+            or (
+                not mn.startswith("lea")
+                and "(" in norm
+                and not (norm.count("(") == 1 and ("(%rsp)" in norm or ("(%rbp)" in norm and idx in rbp_seh_lines)))
+            )
+        ):
+            cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
         rw = _rewrite_ol_rsp_ins(norm)
         if rw is None:
             cur_li.clear(); cur_ins.clear(); cur_bsz.clear(); continue
@@ -14451,7 +14471,7 @@ def _outline_seh_safe_asm(
     t_cands = [
         (cnt * t_pb[key] - (t_pb[key] + 5), len(key[1]), key)
         for key, cnt in t_freq.items()
-        if cnt >= 3 and cnt * t_pb[key] - (t_pb[key] + 5) >= 4
+        if cnt >= 2 and cnt * t_pb[key] - (t_pb[key] + 5) >= 4
     ]
     t_helpers: list[tuple[str, tuple[str, ...]]] = []
     if t_cands:
@@ -14473,7 +14493,7 @@ def _outline_seh_safe_asm(
                 acc_t = [si for si in occ_t[key] if not t_used[si]]
                 pb = t_pb[key]
                 save_t = len(acc_t) * pb - (pb + 5)
-                if len(acc_t) >= 3 and save_t >= 4:
+                if len(acc_t) >= 2 and save_t >= 4:
                     tid = len(t_helpers)
                     t_helpers.append(key)
                     est_saved += save_t
@@ -14580,14 +14600,14 @@ def _outline_seh_safe_asm(
             _flush()
             continue
         # Inside `.seh_handler` procs, Pass 2 only outlines pure non-faulting
-        # register-to-register, `lea`, or stack-only (`%rsp`) ops so `.xdata`
+        # register-to-register, `lea`, or stack-only (`%rsp`/`%rbp`) ops so `.xdata`
         # SCOPE_TABLE ranges stay unwind-exact.
         if in_seh_proc_p2 and (
             _OL_SEH_UNSAFE_MN_RE.match(mn)
             or (
                 not mn.startswith("lea")
                 and "(" in norm
-                and not (norm.count("(") == 1 and "%rsp" in norm)
+                and not (norm.count("(") == 1 and ("(%rsp)" in norm or ("(%rbp)" in norm and idx in rbp_seh_lines)))
             )
         ):
             _flush()
