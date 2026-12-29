@@ -779,5 +779,22 @@ pub fn main() {
     let _ = nb_fast_io_get_generic_irp_extension(0u64, 0u64, 0u16)
     let _ = nb_fast_ex_extend_zone(0u64, 0u64, 0u32)
     }
+    if true {
+    let _ = nb_fast_ke_query_active_processor_affinity2(0u64)
+    let _ = nb_fast_ke_query_interrupt_partition_information(0u16, 0u32, 0u64)
+    let _ = nb_fast_io_query_full_driver_path(0u64, 0u64)
+    nb_fast_rtl_merge_bit_maps(0u64, 0u64)
+    nb_fast_ke_initialize_apc(0u64, 0u64, 0u32, 0u64, 0u64, 0u64, 0u8, 0u64)
+    nb_fast_rtl_merge_bit_maps_ex(0u64, 0u64)
+    nb_fast_fsrtl_notify_initialize_sync(0u64)
+    let _ = nb_fast_rtl_enumerate_generic_table_avl(0u64, 0u8)
+    let _ = nb_fast_mm_mdl_pages_are_zero(0u64)
+    let _ = nb_fast_rtl_strongly_enumerate_entry_hash_table(0u64, 0u64)
+    let _ = nb_fast_io_is_valid_irp_status(0i32)
+    let _ = nb_fast_ke_is_single_group_affinity_ex(0u64, 0u64)
+    nb_fast_ke_initialize_queue(0u64, 0u32)
+    nb_fast_rtl_intersect_bit_maps_ex(0u64, 0u64)
+    let _ = nb_fast_rtl_enumerate_generic_table_without_splaying(0u64, 0u64)
+    }
     }
 }

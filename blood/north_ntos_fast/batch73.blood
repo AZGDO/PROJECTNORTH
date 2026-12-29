@@ -1,0 +1,859 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-73 (per analysis/specs/NT-BATCH73-0001.md):
+//   15 new exported main targets, 0 newly co-specced helpers.
+//   All 15 targets are safe=1, zero SEH, zero locks, zero gs: reads.
+//   1 GT4 function: 0x431380 KeInitializeApc (argc=8, 4 stack args).
+//
+//   Reused existing exports already in pn_fast740:
+//     0xb800f0  nb_fast_sub_140b800f0                    (batch48.blood, ExAllocatePool2)
+//     0x40c3b0  nb_fast_rtl_copy_unicode_string          (exports.blood, RtlCopyUnicodeString)
+//     0x413860  nb_fast_ke_initialize_event              (ke_more.blood, KeInitializeEvent)
+//     0x3ed780  nb_fast_sub_1403ed780                    (batch71.blood, RtlAvlSuccessor)
+//     0x4253d0  nb_fast_sub_1404253d0                    (batch68.blood, RtlpHashTableGetBucket)
+//     0x302b00  nb_fast_ke_query_active_processor_count_ex (batch19.blood, KeQueryActiveProcessorCountEx)
+//     0x3973a0  nb_fast_rtl_real_successor               (batch69.blood, RtlRealSuccessor)
+//
+//   Main 15:
+//     0x46aa10  KeQueryActiveProcessorAffinity2        (argc=1)
+//     0x47f5d0  KeQueryInterruptPartitionInformation   (argc=3)
+//     0x40c270  IoQueryFullDriverPath                  (argc=2)
+//     0x440f70  RtlMergeBitMaps                        (argc=2)
+//     0x431380  KeInitializeApc                        (argc=8, GT4)
+//     0x5e4e30  RtlMergeBitMapsEx                      (argc=2)
+//     0xa7fc20  FsRtlNotifyInitializeSync              (argc=1)
+//     0x3ed710  RtlEnumerateGenericTableAvl            (argc=2)
+//     0x494de0  MmMdlPagesAreZero                      (argc=1)
+//     0x425370  RtlStronglyEnumerateEntryHashTable     (argc=2)
+//     0xb91e20  IoIsValidIrpStatus                     (argc=1)
+//     0x479a90  KeIsSingleGroupAffinityEx              (argc=2)
+//     0x481590  KeInitializeQueue                      (argc=2)
+//     0x43e610  RtlIntersectBitMapsEx                  (argc=2)
+//     0x49f150  RtlEnumerateGenericTableWithoutSplaying (argc=2)
+
+namespace north_ntos_fast
+
+// External NT data RVAs (Win11 26H2 10.0.26100.9457)
+pub const NT_RVA_B73_ACTIVE_PROC_COUNT: u64   = 0x00FC_6AC0u64 // u32
+pub const NT_RVA_B73_ACTIVE_GROUP_COUNT: u64  = 0x00FC_7160u64 // u16 (per NT-BATCH73-0001.md)
+pub const NT_RVA_B73_ACTIVE_GROUP_MASKS: u64  = 0x00FC_7168u64 // [u64; ...]
+pub const NT_RVA_B73_INT_PART_INIT: u64       = 0x00F1_04CCu64 // u8
+pub const NT_RVA_B73_INT_PART_TABLE: u64      = 0x00F1_04D0u64 // *const INTERRUPT_PARTITION_TABLE
+pub const NT_RVA_B73_MM_ZERO_PFN: u64         = 0x00E3_7480u64 // u64
+
+// Pool flags & tags
+pub const POOL_FLAG_PAGED_B73: u64            = 0x100u64
+pub const POOL_FLAG_NOTIFY_SYNC_B73: u64      = 0x62u64        // NON_PAGED(0x40)|RAISE(0x20)|UNINIT(0x02)
+pub const POOL_TAG_ION2_B73: u32              = 0x324E_6F49u32 // 'IoN2' LE
+pub const POOL_TAG_FSRN_B73: u32              = 0x4E72_5346u32 // 'FSrN' LE
+
+// Exact NTSTATUS constants from NT-BATCH73-0001.md §2.3
+pub const STATUS_SUCCESS_B73: i32                = 0x0000_0000i32
+pub const STATUS_PENDING_B73: i32                = 0x0000_0103i32
+pub const STATUS_INSUFFICIENT_RESOURCES_B73: i32 = 0xC000_009Au32.to_i32()
+pub const STATUS_NOT_SUPPORTED_B73: i32          = 0xC000_00BBu32.to_i32()
+pub const STATUS_INVALID_PARAMETER_2_B73: i32    = 0xC000_00F0u32.to_i32()
+pub const STATUS_NOT_FOUND_B73: i32              = 0xC000_0225u32.to_i32()
+
+// ===========================================================================
+// §3 — Processor Affinity, Interrupt Partition & Queue
+// ===========================================================================
+
+// NT-BATCH73-0001 — 0x46aa10 KeQueryActiveProcessorAffinity2 (argc=1)
+@export("nb_fast_KeQueryActiveProcessorAffinity2")
+@overflow(wrap)
+pub fn nb_fast_ke_query_active_processor_affinity2(affinity: u64) -> u32 needs { Hal } {
+    let base = Hal.image_base()
+    let max_size = Hal.raw_load_u16(affinity + 0x02u64)
+    let active_groups = Hal.raw_load_u16(base + NT_RVA_B73_ACTIVE_GROUP_COUNT)
+    let copy_count = if max_size < active_groups { max_size } else { active_groups }
+    Hal.raw_store_u16(affinity + 0x00u64, copy_count)
+    Hal.raw_store_u16(affinity + 0x02u64, max_size)
+    Hal.raw_store_u32(affinity + 0x04u64, 0u32)
+    let i: u64 = 0u64
+    let n_copy = copy_count.to_u64()
+    while i < n_copy {
+        let mask = Hal.raw_load_u64(base + NT_RVA_B73_ACTIVE_GROUP_MASKS + (i << 3u64))
+        Hal.raw_store_u64(affinity + 0x08u64 + (i << 3u64), mask)
+        i = i + 1u64
+    }
+    let n_max = max_size.to_u64()
+    while i < n_max {
+        Hal.raw_store_u64(affinity + 0x08u64 + (i << 3u64), 0u64)
+        i = i + 1u64
+    }
+    // QUIRK-KE-0001: Always return full global active processor count even if truncated or Size == 0.
+    Hal.raw_load_u32(base + NT_RVA_B73_ACTIVE_PROC_COUNT)
+}
+
+// NT-BATCH73-0002 — 0x47f5d0 KeQueryInterruptPartitionInformation (argc=3)
+@export("nb_fast_KeQueryInterruptPartitionInformation")
+@overflow(wrap)
+pub fn nb_fast_ke_query_interrupt_partition_information(
+    group: u16,
+    partition_index: u32,
+    out_affinity: u64,
+) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    if Hal.raw_load_u8(base + NT_RVA_B73_INT_PART_INIT) == 0u8 {
+        // QUIRK-KE-0002: Zero all 16 bytes on STATUS_PENDING.
+        Hal.raw_store_u64(out_affinity + 0x00u64, 0u64)
+        Hal.raw_store_u64(out_affinity + 0x08u64, 0u64)
+        return STATUS_PENDING_B73
+    }
+    let table = Hal.raw_load_u64(base + NT_RVA_B73_INT_PART_TABLE)
+    // QUIRK-KE-0002: Leave *OutAffinity untouched on STATUS_NOT_SUPPORTED.
+    if table == 0u64 || group != 0u16 {
+        return STATUS_NOT_SUPPORTED_B73
+    }
+    let count = Hal.raw_load_u8(table + 0x02u64).to_u32()
+    // QUIRK-KE-0002: Leave *OutAffinity untouched on STATUS_INVALID_PARAMETER_2.
+    if count <= partition_index {
+        return STATUS_INVALID_PARAMETER_2_B73
+    }
+    let mask = Hal.raw_load_u64(table + 0x10u64 + (partition_index.to_u64() << 4u64))
+    Hal.raw_store_u64(out_affinity + 0x00u64, 0u64)
+    Hal.raw_store_u64(out_affinity + 0x08u64, 0u64)
+    Hal.raw_store_u16(out_affinity + 0x08u64, group)
+    Hal.raw_store_u64(out_affinity + 0x00u64, mask)
+    STATUS_SUCCESS_B73
+}
+
+// NT-BATCH73-0005 — 0x431380 KeInitializeApc (argc=8, GT4)
+@export("nb_fast_KeInitializeApc")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_apc(
+    apc: u64,
+    thread: u64,
+    environment: u32,
+    kernel_routine: u64,
+    rundown_routine: u64,
+    normal_routine: u64,
+    apc_mode: u8,
+    normal_context: u64,
+) needs { Hal } {
+    // QUIRK-KE-0005: Only the specified KAPC offsets are written; gaps remain untouched.
+    Hal.raw_store_u8(apc + 0x00u64, 0x12u8) // ApcObject
+    Hal.raw_store_u8(apc + 0x01u64, 0x00u8) // AllFlags
+    Hal.raw_store_u8(apc + 0x02u64, 0x58u8) // sizeof(KAPC)
+    Hal.raw_store_u64(apc + 0x08u64, thread)
+    Hal.raw_store_u64(apc + 0x20u64, kernel_routine)
+    Hal.raw_store_u64(apc + 0x28u64, rundown_routine)
+    Hal.raw_store_u64(apc + 0x30u64, normal_routine)
+    let env_idx: u8 = if environment == 2u32 {
+        Hal.raw_load_u8(thread + 0x24Au64) // Thread->ApcStateIndex
+    } else {
+        environment.to_u8()
+    }
+    Hal.raw_store_u8(apc + 0x50u64, env_idx)
+    // QUIRK-KE-0005: Clear both ApcMode and NormalContext when NormalRoutine == NULL.
+    if normal_routine != 0u64 {
+        Hal.raw_store_u64(apc + 0x38u64, normal_context)
+        Hal.raw_store_u8(apc + 0x51u64, apc_mode)
+    } else {
+        Hal.raw_store_u64(apc + 0x38u64, 0u64)
+        Hal.raw_store_u8(apc + 0x51u64, 0u8)
+    }
+    Hal.raw_store_u8(apc + 0x52u64, 0u8) // Inserted = FALSE
+}
+
+// NT-BATCH73-0012 — 0x479a90 KeIsSingleGroupAffinityEx (argc=2)
+@export("nb_fast_KeIsSingleGroupAffinityEx")
+@overflow(wrap)
+pub fn nb_fast_ke_is_single_group_affinity_ex(affinity: u64, group_out: u64) -> u8 needs { Hal } {
+    // QUIRK-KE-0012: Sentinel 0x20 when empty/all-zero; first non-zero group preserved on multi-group.
+    let seen: u16 = 0x20u16
+    if group_out != 0u64 {
+        Hal.raw_store_u16(group_out, 0x20u16)
+    }
+    let count = Hal.raw_load_u16(affinity + 0x00u64)
+    let idx: u16 = 0u16
+    while idx < count {
+        if Hal.raw_load_u64(affinity + 0x08u64 + (idx.to_u64() << 3u64)) != 0u64 {
+            if seen != 0x20u16 {
+                return 0u8
+            }
+            seen = idx
+            if group_out != 0u64 {
+                Hal.raw_store_u16(group_out, idx)
+            }
+        }
+        idx = idx + 1u16
+    }
+    if seen != 0x20u16 { 1u8 } else { 0u8 }
+}
+
+// NT-BATCH73-0013 — 0x481590 KeInitializeQueue (argc=2)
+@export("nb_fast_KeInitializeQueue")
+@overflow(wrap)
+pub fn nb_fast_ke_initialize_queue(queue: u64, count_in: u32) needs { Hal } {
+    Hal.raw_store_u8(queue + 0x00u64, 0x04u8) // QueueObject
+    // u16 at +0x01 = 0x1000 (bytes +0x01 = 0x00, +0x02 = 0x10; +0x03 untouched)
+    Hal.raw_store_u8(queue + 0x01u64, 0x00u8)
+    Hal.raw_store_u8(queue + 0x02u64, 0x10u8)
+    Hal.raw_store_u32(queue + 0x04u64, 0u32) // SignalState = 0
+    // Self-link WaitListHead (+0x08), EntryListHead (+0x18), ThreadListHead (+0x30)
+    let h0 = queue + 0x08u64
+    Hal.raw_store_u64(h0 + 0x00u64, h0)
+    Hal.raw_store_u64(h0 + 0x08u64, h0)
+    let h1 = queue + 0x18u64
+    Hal.raw_store_u64(h1 + 0x00u64, h1)
+    Hal.raw_store_u64(h1 + 0x08u64, h1)
+    Hal.raw_store_u32(queue + 0x28u64, 0u32) // CurrentCount = 0
+    let max_count = if count_in == 0u32 {
+        nb_fast_ke_query_active_processor_count_ex(0xFFFFu16)
+    } else {
+        count_in
+    }
+    Hal.raw_store_u32(queue + 0x2Cu64, max_count) // MaximumCount
+    let h2 = queue + 0x30u64
+    Hal.raw_store_u64(h2 + 0x00u64, h2)
+    Hal.raw_store_u64(h2 + 0x08u64, h2)
+}
+
+// ===========================================================================
+// §4 — I/O, FsRtl & Memory Manager
+// ===========================================================================
+
+// NT-BATCH73-0003 — 0x40c270 IoQueryFullDriverPath (argc=2)
+@export("nb_fast_IoQueryFullDriverPath")
+@overflow(wrap)
+pub fn nb_fast_io_query_full_driver_path(driver_object: u64, full_path: u64) -> i32 needs { Hal } {
+    let ext = Hal.raw_load_u64(driver_object + 0x28u64)
+    if ext == 0u64 {
+        return STATUS_NOT_FOUND_B73
+    }
+    // QUIRK-IO-0003: Reads DriverExtension->ServiceKeyName at +0x48.
+    let max_len = Hal.raw_load_u16(ext + 0x4Au64)
+    let buf = nb_fast_sub_140b800f0(POOL_FLAG_PAGED_B73, max_len.to_u64(), POOL_TAG_ION2_B73)
+    // QUIRK-IO-0003: Store FullPath->Buffer unconditionally even on OOM.
+    Hal.raw_store_u64(full_path + 0x08u64, buf)
+    if buf == 0u64 {
+        return STATUS_INSUFFICIENT_RESOURCES_B73
+    }
+    Hal.raw_store_u16(full_path + 0x02u64, max_len)
+    nb_fast_rtl_copy_unicode_string(full_path, ext + 0x48u64)
+    STATUS_SUCCESS_B73
+}
+
+// NT-BATCH73-0007 — 0xa7fc20 FsRtlNotifyInitializeSync (argc=1)
+@export("nb_fast_FsRtlNotifyInitializeSync")
+@overflow(wrap)
+pub fn nb_fast_fsrtl_notify_initialize_sync(notify_sync_out: u64) needs { Hal } {
+    Hal.raw_store_u64(notify_sync_out, 0u64)
+    // QUIRK-FSRTL-0007: POOL_FLAG_UNINITIALIZED (0x02) leaves padding bytes unwritten.
+    let sync = nb_fast_sub_140b800f0(POOL_FLAG_NOTIFY_SYNC_B73, 0x48u64, POOL_TAG_FSRN_B73)
+    Hal.raw_store_u32(sync + 0x00u64, 1u32) // FastMutex.Count = 1
+    Hal.raw_store_u64(sync + 0x08u64, 0u64) // FastMutex.Owner = 0
+    Hal.raw_store_u32(sync + 0x10u64, 0u32) // FastMutex.Contention = 0
+    nb_fast_ke_initialize_event(sync + 0x18u64, 1u32, 0u8) // SynchronizationEvent, unsignaled
+    Hal.raw_store_u64(sync + 0x38u64, 0u64) // OwningThread = 0
+    Hal.raw_store_u32(sync + 0x40u64, 0u32) // OwnerCount = 0
+    Hal.raw_store_u64(notify_sync_out, sync)
+}
+
+// NT-BATCH73-0009 — 0x494de0 MmMdlPagesAreZero (argc=1)
+@export("nb_fast_MmMdlPagesAreZero")
+@overflow(wrap)
+pub fn nb_fast_mm_mdl_pages_are_zero(mdl: u64) -> u8 needs { Hal } {
+    let flags = Hal.raw_load_u16(mdl + 0x0Au64)
+    if (flags & 0x4002u16) != 0x4002u16 {
+        return 0u8
+    }
+    let start_va_lo = Hal.raw_load_u32(mdl + 0x20u64)
+    let byte_count = Hal.raw_load_u32(mdl + 0x28u64)
+    let byte_offset = Hal.raw_load_u32(mdl + 0x2Cu64)
+    let off_sum = (byte_offset + start_va_lo) & 0xFFFu32
+    // QUIRK-MM-0009: ByteCount==0 & aligned => page_count==0 => TRUE vacuously; unaligned => 1 page checked.
+    let page_count = (byte_count.to_u64() + 0xFFFu64 + off_sum.to_u64()) >> 12u64
+    let zero_pfn_addr = Hal.image_base() + NT_RVA_B73_MM_ZERO_PFN
+    let i: u64 = 0u64
+    while i < page_count {
+        let zero_pfn = Hal.raw_load_u64(zero_pfn_addr)
+        if Hal.raw_load_u64(mdl + 0x30u64 + (i << 3u64)) != zero_pfn {
+            return 0u8
+        }
+        i = i + 1u64
+    }
+    1u8
+}
+
+// NT-BATCH73-0011 — 0xb91e20 IoIsValidIrpStatus (argc=1)
+@export("nb_fast_IoIsValidIrpStatus")
+@overflow(wrap)
+pub fn nb_fast_io_is_valid_irp_status(status: i32) -> u8 {
+    let s = status.to_u32()
+    // QUIRK-IO-0011: Customer bit bypasses both facility and code bounds.
+    if (s & 0x2000_0000u32) != 0u32 {
+        return 1u8
+    }
+    let fac = s & 0x0FFF_0000u32
+    if fac >= 0x00F0_0000u32 {
+        return 0u8
+    }
+    let sev = s >> 30u32
+    let code = s & 0x0000_FFFFu32
+    if sev == 0u32 {
+        return if code < 0x0250u32 { 1u8 } else { 0u8 }
+    }
+    if sev == 1u32 {
+        return if code < 0x0400u32 { 1u8 } else { 0u8 }
+    }
+    if sev == 2u32 {
+        // QUIRK-IO-0011: FACILITY_WIN32 warnings bypass < 0x400 code bound.
+        if fac == 0x0007_0000u32 {
+            return 1u8
+        }
+        return if code < 0x0400u32 { 1u8 } else { 0u8 }
+    }
+    1u8
+}
+
+// ===========================================================================
+// §5 — RTL Bitmap, Generic Table & Hash Table
+// ===========================================================================
+
+// NT-BATCH73-0004 — 0x440f70 RtlMergeBitMaps (argc=2)
+@export("nb_fast_RtlMergeBitMaps")
+@overflow(wrap)
+pub fn nb_fast_rtl_merge_bit_maps(bitmap1: u64, bitmap2: u64) needs { Hal } {
+    let s1 = Hal.raw_load_u32(bitmap1 + 0x00u64)
+    let s2 = Hal.raw_load_u32(bitmap2 + 0x00u64)
+    let rem = if s1 < s2 { s1 } else { s2 }
+    let i: u64 = 0u64
+    while rem != 0u32 {
+        // QUIRK-RTL-0004: Reload both buffer pointers on every word iteration.
+        let dst = Hal.raw_load_u64(bitmap1 + 0x08u64)
+        let src = Hal.raw_load_u64(bitmap2 + 0x08u64)
+        let off = i << 2u64
+        if rem < 32u32 {
+            let mask: u32 = ((1u64 << rem.to_u64()) - 1u64).to_u32()
+            Hal.raw_store_u32(dst + off, Hal.raw_load_u32(dst + off) | (Hal.raw_load_u32(src + off) & mask))
+            return
+        }
+        Hal.raw_store_u32(dst + off, Hal.raw_load_u32(dst + off) | Hal.raw_load_u32(src + off))
+        i = i + 1u64
+        rem = rem - 32u32
+    }
+}
+
+// NT-BATCH73-0006 — 0x5e4e30 RtlMergeBitMapsEx (argc=2)
+@export("nb_fast_RtlMergeBitMapsEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_merge_bit_maps_ex(bitmap1: u64, bitmap2: u64) needs { Hal } {
+    let s1 = Hal.raw_load_u64(bitmap1 + 0x00u64)
+    let s2 = Hal.raw_load_u64(bitmap2 + 0x00u64)
+    let rem = if s1 < s2 { s1 } else { s2 }
+    let i: u64 = 0u64
+    while rem != 0u64 {
+        let dst = Hal.raw_load_u64(bitmap1 + 0x08u64)
+        let src = Hal.raw_load_u64(bitmap2 + 0x08u64)
+        let off = i << 3u64
+        if rem < 64u64 {
+            let mask = (1u64 << rem) - 1u64
+            Hal.raw_store_u64(dst + off, Hal.raw_load_u64(dst + off) | (Hal.raw_load_u64(src + off) & mask))
+            return
+        }
+        Hal.raw_store_u64(dst + off, Hal.raw_load_u64(dst + off) | Hal.raw_load_u64(src + off))
+        i = i + 1u64
+        rem = rem - 64u64
+    }
+}
+
+// NT-BATCH73-0014 — 0x43e610 RtlIntersectBitMapsEx (argc=2)
+@export("nb_fast_RtlIntersectBitMapsEx")
+@overflow(wrap)
+pub fn nb_fast_rtl_intersect_bit_maps_ex(bitmap1: u64, bitmap2: u64) needs { Hal } {
+    let s1 = Hal.raw_load_u64(bitmap1 + 0x00u64)
+    let s2 = Hal.raw_load_u64(bitmap2 + 0x00u64)
+    let rem = if s1 < s2 { s1 } else { s2 }
+    let i: u64 = 0u64
+    while rem != 0u64 {
+        let dst = Hal.raw_load_u64(bitmap1 + 0x08u64)
+        let src = Hal.raw_load_u64(bitmap2 + 0x08u64)
+        let off = i << 3u64
+        if rem < 64u64 {
+            // QUIRK-RTL-0014: Preserve bits strictly above min(Size1, Size2).
+            let keep_mask = ((1u64 << rem) - 1u64) ^ 0xFFFF_FFFF_FFFF_FFFFu64
+            Hal.raw_store_u64(dst + off, Hal.raw_load_u64(dst + off) & (Hal.raw_load_u64(src + off) | keep_mask))
+            return
+        }
+        Hal.raw_store_u64(dst + off, Hal.raw_load_u64(dst + off) & Hal.raw_load_u64(src + off))
+        i = i + 1u64
+        rem = rem - 64u64
+    }
+}
+
+// NT-BATCH73-0008 — 0x3ed710 RtlEnumerateGenericTableAvl (argc=2)
+@export("nb_fast_RtlEnumerateGenericTableAvl")
+@overflow(wrap)
+pub fn nb_fast_rtl_enumerate_generic_table_avl(table: u64, restart: u8) -> u64 needs { Hal } {
+    if restart != 0u8 {
+        Hal.raw_store_u64(table + 0x38u64, 0u64)
+    }
+    if Hal.raw_load_u32(table + 0x2Cu64) == 0u32 {
+        return 0u64
+    }
+    let rk = Hal.raw_load_u64(table + 0x38u64)
+    let next: u64 = 0u64
+    if rk != 0u64 {
+        next = nb_fast_sub_1403ed780(rk)
+        // QUIRK-RTL-0008: On exhaustion, leave RestartKey unchanged.
+        if next == 0u64 {
+            return 0u64
+        }
+    } else {
+        let cur = Hal.raw_load_u64(table + 0x10u64)
+        while Hal.raw_load_u64(cur + 0x08u64) != 0u64 {
+            cur = Hal.raw_load_u64(cur + 0x08u64)
+        }
+        next = cur
+    }
+    Hal.raw_store_u64(table + 0x38u64, next)
+    next + 0x20u64
+}
+
+// NT-BATCH73-0010 — 0x425370 RtlStronglyEnumerateEntryHashTable (argc=2)
+@export("nb_fast_RtlStronglyEnumerateEntryHashTable")
+@overflow(wrap)
+pub fn nb_fast_rtl_strongly_enumerate_entry_hash_table(
+    hash_table: u64,
+    enumerator: u64,
+) -> u64 needs { Hal } {
+    let start_idx = Hal.raw_load_u32(enumerator + 0x20u64)
+    let table_size = Hal.raw_load_u32(hash_table + 0x08u64)
+    let idx = start_idx
+    while idx < table_size {
+        let head: u64 = 0u64
+        let cur: u64 = 0u64
+        if idx == start_idx {
+            cur = Hal.raw_load_u64(enumerator + 0x00u64)
+            head = Hal.raw_load_u64(enumerator + 0x18u64)
+        } else {
+            head = nb_fast_sub_1404253d0(hash_table, idx)
+            cur = head
+        }
+        let done_bucket: bool = false
+        while !done_bucket {
+            cur = Hal.raw_load_u64(cur + 0x00u64)
+            if cur == head {
+                idx = idx + 1u32
+                done_bucket = true
+            } else if Hal.raw_load_u64(cur + 0x10u64) != 0u64 {
+                // QUIRK-RTL-0010: Skip entries with Signature == 0; only update Enumerator on hit.
+                Hal.raw_store_u32(enumerator + 0x20u64, idx)
+                Hal.raw_store_u64(enumerator + 0x18u64, head)
+                Hal.raw_store_u64(enumerator + 0x00u64, cur)
+                return cur
+            }
+        }
+    }
+    // QUIRK-RTL-0010: On exhaustion, Enumerator stays at the last bucket that yielded a real entry.
+    0u64
+}
+
+// NT-BATCH73-0015 — 0x49f150 RtlEnumerateGenericTableWithoutSplaying (argc=2)
+@export("nb_fast_RtlEnumerateGenericTableWithoutSplaying")
+@overflow(wrap)
+pub fn nb_fast_rtl_enumerate_generic_table_without_splaying(
+    table: u64,
+    restart_key_ptr: u64,
+) -> u64 needs { Hal } {
+    let root = Hal.raw_load_u64(table + 0x00u64)
+    if root == 0u64 {
+        return 0u64
+    }
+    let rk = Hal.raw_load_u64(restart_key_ptr)
+    if rk == 0u64 {
+        let cur = root
+        while Hal.raw_load_u64(cur + 0x08u64) != 0u64 {
+            cur = Hal.raw_load_u64(cur + 0x08u64)
+        }
+        Hal.raw_store_u64(restart_key_ptr, cur)
+        return cur + 0x28u64
+    }
+    let next = nb_fast_rtl_real_successor(rk)
+    // QUIRK-RTL-0015: On exhaustion, leave *RestartKey pointing at the last visited node.
+    if next == 0u64 {
+        return 0u64
+    }
+    Hal.raw_store_u64(restart_key_ptr, next)
+    next + 0x28u64
+}
+
+// ===========================================================================
+// Pure-slice helpers for zero-stub `blood test` verification of all spec vectors
+// ===========================================================================
+
+// out_hdr: [Count, Size, Reserved]
+@overflow(wrap)
+pub fn b73_query_active_aff2_slice(
+    max_size: u16,
+    active_groups: u16,
+    active_masks: [u64],
+    total_procs: u32,
+    mut out_hdr: [u32],
+    mut out_bitmap: [u64],
+) -> u32 {
+    let copy_count = if max_size < active_groups { max_size } else { active_groups }
+    out_hdr[0u64] = copy_count.to_u32()
+    out_hdr[1u64] = max_size.to_u32()
+    out_hdr[2u64] = 0u32
+    let i: u64 = 0u64
+    let n_copy = copy_count.to_u64()
+    while i < n_copy {
+        out_bitmap[i] = active_masks[i]
+        i = i + 1u64
+    }
+    let n_max = max_size.to_u64()
+    while i < n_max {
+        out_bitmap[i] = 0u64
+        i = i + 1u64
+    }
+    total_procs
+}
+
+// out_aff: [Mask, Group, R0, R1, R2]
+@overflow(wrap)
+pub fn b73_query_int_part_slice(
+    init: u8,
+    has_table: bool,
+    table_count: u8,
+    table_masks: [u64],
+    group: u16,
+    part_idx: u32,
+    mut out_aff: [u64],
+) -> i32 {
+    if init == 0u8 {
+        out_aff[0u64] = 0u64; out_aff[1u64] = 0u64; out_aff[2u64] = 0u64
+        out_aff[3u64] = 0u64; out_aff[4u64] = 0u64
+        return STATUS_PENDING_B73
+    }
+    if !has_table || group != 0u16 {
+        return STATUS_NOT_SUPPORTED_B73
+    }
+    if table_count.to_u32() <= part_idx {
+        return STATUS_INVALID_PARAMETER_2_B73
+    }
+    out_aff[0u64] = table_masks[part_idx.to_u64()]
+    out_aff[1u64] = group.to_u64()
+    out_aff[2u64] = 0u64
+    out_aff[3u64] = 0u64
+    out_aff[4u64] = 0u64
+    STATUS_SUCCESS_B73
+}
+
+// out_apc: [Type, AllFlags, Size, ApcStateIndex, ApcMode, Inserted, NormalContext]
+@overflow(wrap)
+pub fn b73_init_apc_pure(
+    thread_apc_state_idx: u8,
+    environment: u32,
+    normal_routine: u64,
+    apc_mode: u8,
+    normal_context: u64,
+    mut out_apc: [u64],
+) {
+    out_apc[0u64] = 0x12u64
+    out_apc[1u64] = 0x00u64
+    out_apc[2u64] = 0x58u64
+    let env_idx: u8 = if environment == 2u32 { thread_apc_state_idx } else { environment.to_u8() }
+    out_apc[3u64] = env_idx.to_u64()
+    if normal_routine != 0u64 {
+        out_apc[4u64] = apc_mode.to_u64()
+        out_apc[6u64] = normal_context
+    } else {
+        out_apc[4u64] = 0u64
+        out_apc[6u64] = 0u64
+    }
+    out_apc[5u64] = 0u64
+}
+
+@overflow(wrap)
+pub fn b73_is_single_group_aff_slice(count: u16, bitmap: [u64], mut group_out: [u16]) -> u8 {
+    let seen: u16 = 0x20u16
+    group_out[0u64] = 0x20u16
+    let idx: u16 = 0u16
+    while idx < count {
+        if bitmap[idx.to_u64()] != 0u64 {
+            if seen != 0x20u16 {
+                return 0u8
+            }
+            seen = idx
+            group_out[0u64] = idx
+        }
+        idx = idx + 1u16
+    }
+    if seen != 0x20u16 { 1u8 } else { 0u8 }
+}
+
+// out_q: [Type, u16@+1, SignalState, CurrentCount, MaximumCount]
+@overflow(wrap)
+pub fn b73_init_queue_pure(count_in: u32, active_all: u32, mut out_q: [u32]) {
+    out_q[0u64] = 4u32
+    out_q[1u64] = 0x1000u32
+    out_q[2u64] = 0u32
+    out_q[3u64] = 0u32
+    out_q[4u64] = if count_in == 0u32 { active_all } else { count_in }
+}
+
+// out_meta: [pool_called, pool_flags, pool_size, pool_tag, out_len, out_max, out_buf_kind(0=orig,1=null,2=alloc), wrote_nul]
+@overflow(wrap)
+pub fn b73_query_full_driver_path_pure(
+    has_ext: bool,
+    src_len: u16,
+    src_max: u16,
+    pool_ok: bool,
+    init_len: u16,
+    init_max: u16,
+    mut out_meta: [u32],
+) -> i32 {
+    out_meta[0u64] = 0u32; out_meta[1u64] = 0u32; out_meta[2u64] = 0u32; out_meta[3u64] = 0u32
+    out_meta[4u64] = init_len.to_u32(); out_meta[5u64] = init_max.to_u32()
+    out_meta[6u64] = 0u32; out_meta[7u64] = 0u32
+    if !has_ext {
+        return STATUS_NOT_FOUND_B73
+    }
+    out_meta[0u64] = 1u32
+    out_meta[1u64] = POOL_FLAG_PAGED_B73.to_u32()
+    out_meta[2u64] = src_max.to_u32()
+    out_meta[3u64] = POOL_TAG_ION2_B73
+    if !pool_ok {
+        out_meta[6u64] = 1u32 // Buffer overwritten with NULL
+        return STATUS_INSUFFICIENT_RESOURCES_B73
+    }
+    let copy_len = if src_len < src_max { src_len } else { src_max }
+    out_meta[4u64] = copy_len.to_u32()
+    out_meta[5u64] = src_max.to_u32()
+    out_meta[6u64] = 2u32
+    out_meta[7u64] = if copy_len.to_u32() + 2u32 <= src_max.to_u32() { 1u32 } else { 0u32 }
+    STATUS_SUCCESS_B73
+}
+
+// out_sync: [cleared_first, pool_flags, pool_size, pool_tag, count, owner, contention, ev_type, ev_u16_1, ev_sig, owning_thread, owner_count]
+@overflow(wrap)
+pub fn b73_notify_init_sync_pure(mut out_sync: [u32]) {
+    out_sync[0u64] = 1u32
+    out_sync[1u64] = POOL_FLAG_NOTIFY_SYNC_B73.to_u32()
+    out_sync[2u64] = 0x48u32
+    out_sync[3u64] = POOL_TAG_FSRN_B73
+    out_sync[4u64] = 1u32
+    out_sync[5u64] = 0u32
+    out_sync[6u64] = 0u32
+    out_sync[7u64] = 1u32
+    out_sync[8u64] = 0x0600u32
+    out_sync[9u64] = 0u32
+    out_sync[10u64] = 0u32
+    out_sync[11u64] = 0u32
+}
+
+@overflow(wrap)
+pub fn b73_mdl_pages_are_zero_slice(
+    mdl_flags: u16,
+    start_va_lo: u32,
+    byte_count: u32,
+    byte_offset: u32,
+    pfns: [u64],
+    zero_pfn: u64,
+) -> u8 {
+    if (mdl_flags & 0x4002u16) != 0x4002u16 {
+        return 0u8
+    }
+    let off_sum = (byte_offset + start_va_lo) & 0xFFFu32
+    let page_count = (byte_count.to_u64() + 0xFFFu64 + off_sum.to_u64()) >> 12u64
+    let i: u64 = 0u64
+    while i < page_count {
+        if pfns[i] != zero_pfn {
+            return 0u8
+        }
+        i = i + 1u64
+    }
+    1u8
+}
+
+@overflow(wrap)
+pub fn b73_merge_bitmaps_slice(mut b1: [u32], size1: u32, b2: [u32], size2: u32) {
+    let rem = if size1 < size2 { size1 } else { size2 }
+    let i: u64 = 0u64
+    while rem != 0u32 {
+        if rem < 32u32 {
+            let mask: u32 = ((1u64 << rem.to_u64()) - 1u64).to_u32()
+            b1[i] = b1[i] | (b2[i] & mask)
+            return
+        }
+        b1[i] = b1[i] | b2[i]
+        i = i + 1u64
+        rem = rem - 32u32
+    }
+}
+
+@overflow(wrap)
+pub fn b73_merge_bitmaps_ex_slice(mut b1: [u64], size1: u64, b2: [u64], size2: u64) {
+    let rem = if size1 < size2 { size1 } else { size2 }
+    let i: u64 = 0u64
+    while rem != 0u64 {
+        if rem < 64u64 {
+            let mask = (1u64 << rem) - 1u64
+            b1[i] = b1[i] | (b2[i] & mask)
+            return
+        }
+        b1[i] = b1[i] | b2[i]
+        i = i + 1u64
+        rem = rem - 64u64
+    }
+}
+
+@overflow(wrap)
+pub fn b73_intersect_bitmaps_ex_slice(mut b1: [u64], size1: u64, b2: [u64], size2: u64) {
+    let rem = if size1 < size2 { size1 } else { size2 }
+    let i: u64 = 0u64
+    while rem != 0u64 {
+        if rem < 64u64 {
+            let keep_mask = ((1u64 << rem) - 1u64) ^ 0xFFFF_FFFF_FFFF_FFFFu64
+            b1[i] = b1[i] & (b2[i] | keep_mask)
+            return
+        }
+        b1[i] = b1[i] & b2[i]
+        i = i + 1u64
+        rem = rem - 64u64
+    }
+}
+
+// Node 0 = NULL; root_idx is BalancedRoot.RightChild. Returns node idx (user payload = node + 0x20).
+@overflow(wrap)
+pub fn b73_enum_avl_slice(
+    root_idx: u32,
+    count: u32,
+    mut restart_key: [u32],
+    par: [u32],
+    left: [u32],
+    right: [u32],
+    restart: u8,
+) -> u32 {
+    if restart != 0u8 {
+        restart_key[0u64] = 0u32
+    }
+    if count == 0u32 {
+        return 0u32
+    }
+    let rk = restart_key[0u64]
+    let next: u32 = 0u32
+    if rk != 0u32 {
+        let r = right[rk.to_u64()]
+        if r != 0u32 {
+            while left[r.to_u64()] != 0u32 {
+                r = left[r.to_u64()]
+            }
+            next = r
+        } else {
+            let cur = rk
+            let p = par[cur.to_u64()]
+            while right[p.to_u64()] == cur {
+                cur = p
+                p = par[cur.to_u64()]
+            }
+            next = if left[p.to_u64()] == cur { p } else { 0u32 }
+        }
+        if next == 0u32 {
+            return 0u32
+        }
+    } else {
+        let cur = root_idx
+        while left[cur.to_u64()] != 0u32 {
+            cur = left[cur.to_u64()]
+        }
+        next = cur
+    }
+    restart_key[0u64] = next
+    next
+}
+
+// Enumerator state: enum_state = [bucket_idx, head_node_idx, cur_node_idx]
+// Node 0 is unused; bucket head indices live in bucket_heads[b]; nodes form circular lists via flink[].
+@overflow(wrap)
+pub fn b73_strong_enum_ht_slice(
+    table_size: u32,
+    bucket_heads: [u32],
+    flink: [u32],
+    sig: [u64],
+    mut enum_state: [u32],
+) -> u32 {
+    let start_idx = enum_state[0u64]
+    let idx = start_idx
+    while idx < table_size {
+        let head: u32 = 0u32
+        let cur: u32 = 0u32
+        if idx == start_idx {
+            head = enum_state[1u64]
+            cur = enum_state[2u64]
+        } else {
+            head = bucket_heads[idx.to_u64()]
+            cur = head
+        }
+        let done_bucket: bool = false
+        while !done_bucket {
+            cur = flink[cur.to_u64()]
+            if cur == head {
+                idx = idx + 1u32
+                done_bucket = true
+            } else if sig[cur.to_u64()] != 0u64 {
+                enum_state[0u64] = idx
+                enum_state[1u64] = head
+                enum_state[2u64] = cur
+                return cur
+            }
+        }
+    }
+    0u32
+}
+
+// Pure index map matching sub_1404253d0 for TableSize > 0x80: out = [dir_idx, slot]
+@overflow(wrap)
+pub fn b73_ht_dir_map_pure(idx: u32, mut out: [u32]) {
+    let v = idx + 0x80u32
+    let msb = msb64(v.to_u64()).to_u32()
+    out[0u64] = msb - 7u32
+    out[1u64] = v ^ (1u32 << msb)
+}
+
+// Node 0 = NULL; root node has par[root] == root. Returns node idx (user payload = node + 0x28).
+@overflow(wrap)
+pub fn b73_enum_without_splay_slice(
+    root: u32,
+    mut restart_key: [u32],
+    par: [u32],
+    left: [u32],
+    right: [u32],
+) -> u32 {
+    if root == 0u32 {
+        return 0u32
+    }
+    let rk = restart_key[0u64]
+    if rk == 0u32 {
+        let cur = root
+        while left[cur.to_u64()] != 0u32 {
+            cur = left[cur.to_u64()]
+        }
+        restart_key[0u64] = cur
+        return cur
+    }
+    let r = right[rk.to_u64()]
+    let next: u32 = 0u32
+    if r != 0u32 {
+        while left[r.to_u64()] != 0u32 {
+            r = left[r.to_u64()]
+        }
+        next = r
+    } else {
+        let cur = rk
+        let p = par[cur.to_u64()]
+        while p != cur && right[p.to_u64()] == cur {
+            cur = p
+            p = par[cur.to_u64()]
+        }
+        next = if p != cur && left[p.to_u64()] == cur { p } else { 0u32 }
+    }
+    if next == 0u32 {
+        return 0u32
+    }
+    restart_key[0u64] = next
+    next
+}

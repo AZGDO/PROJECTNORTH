@@ -6122,5 +6122,273 @@ test "batch72 RtlEnumerateGenericTable structural BST traversal" {
     assert b72_enum_generic_table_slice(mut root, mut par, mut left, mut right, 0u8) == 0u32 && root[0] == 3u32
 }
 
+test "batch73 affinity2, interrupt partition, APC init, single-group, and queue init" {
+    // §3.1 KeQueryActiveProcessorAffinity2 (T1..T4, QUIRK-KE-0001)
+    let amasks: [u64; 2] = [0xFFu64, 0xFu64]
+    let amasks_empty: [u64; 1] = [0u64]
+    let ahdr: [u32; 3] = [0u32; 3]
+    let abm: [u64; 4] = [0xDEADu64; 4]
+    assert b73_query_active_aff2_slice(4u16, 2u16, amasks, 12u32, mut ahdr, mut abm) == 12u32
+    assert ahdr[0] == 2u32 && ahdr[1] == 4u32 && ahdr[2] == 0u32
+    assert abm[0] == 0xFFu64 && abm[1] == 0xFu64 && abm[2] == 0u64 && abm[3] == 0u64
+
+    let abm2: [u64; 2] = [0xDEADu64, 0xBEEFu64]
+    assert b73_query_active_aff2_slice(1u16, 2u16, amasks, 12u32, mut ahdr, mut abm2) == 12u32
+    assert ahdr[0] == 1u32 && ahdr[1] == 1u32 && ahdr[2] == 0u32
+    assert abm2[0] == 0xFFu64 && abm2[1] == 0xBEEFu64
+
+    let abm3: [u64; 1] = [0xCAFEu64]
+    assert b73_query_active_aff2_slice(0u16, 2u16, amasks, 12u32, mut ahdr, mut abm3) == 12u32
+    assert ahdr[0] == 0u32 && ahdr[1] == 0u32 && ahdr[2] == 0u32 && abm3[0] == 0xCAFEu64
+
+    let abm4: [u64; 3] = [0x1u64, 0x2u64, 0x3u64]
+    assert b73_query_active_aff2_slice(3u16, 0u16, amasks_empty, 0u32, mut ahdr, mut abm4) == 0u32
+    assert ahdr[0] == 0u32 && ahdr[1] == 3u32 && ahdr[2] == 0u32
+    assert abm4[0] == 0u64 && abm4[1] == 0u64 && abm4[2] == 0u64
+
+    // §3.2 KeQueryInterruptPartitionInformation (T1..T6, QUIRK-KE-0002)
+    let pmasks: [u64; 2] = [0x3u64, 0xCu64]
+    let paff: [u64; 5] = [0xDEADu64, 0xBEEFu64, 1u64, 2u64, 3u64]
+    assert b73_query_int_part_slice(0u8, true, 2u8, pmasks, 0u16, 0u32, mut paff) == STATUS_PENDING_B73
+    assert paff[0] == 0u64 && paff[1] == 0u64 && paff[2] == 0u64 && paff[3] == 0u64 && paff[4] == 0u64
+
+    paff[0] = 0xDEADu64; paff[1] = 0xBEEFu64; paff[2] = 1u64; paff[3] = 2u64; paff[4] = 3u64
+    assert b73_query_int_part_slice(1u8, false, 2u8, pmasks, 0u16, 0u32, mut paff) == STATUS_NOT_SUPPORTED_B73
+    assert paff[0] == 0xDEADu64 && paff[1] == 0xBEEFu64 && paff[2] == 1u64 && paff[3] == 2u64 && paff[4] == 3u64
+
+    assert b73_query_int_part_slice(1u8, true, 2u8, pmasks, 1u16, 0u32, mut paff) == STATUS_NOT_SUPPORTED_B73
+    assert paff[0] == 0xDEADu64 && paff[1] == 0xBEEFu64 && paff[2] == 1u64 && paff[3] == 2u64 && paff[4] == 3u64
+
+    assert b73_query_int_part_slice(1u8, true, 2u8, pmasks, 0u16, 2u32, mut paff) == STATUS_INVALID_PARAMETER_2_B73
+    assert paff[0] == 0xDEADu64 && paff[1] == 0xBEEFu64 && paff[2] == 1u64 && paff[3] == 2u64 && paff[4] == 3u64
+
+    assert b73_query_int_part_slice(1u8, true, 2u8, pmasks, 0u16, 0u32, mut paff) == STATUS_SUCCESS_B73
+    assert paff[0] == 0x3u64 && paff[1] == 0u64 && paff[2] == 0u64 && paff[3] == 0u64 && paff[4] == 0u64
+
+    assert b73_query_int_part_slice(1u8, true, 2u8, pmasks, 0u16, 1u32, mut paff) == STATUS_SUCCESS_B73
+    assert paff[0] == 0xCu64 && paff[1] == 0u64 && paff[2] == 0u64 && paff[3] == 0u64 && paff[4] == 0u64
+
+    // §3.3 KeInitializeApc (T1..T4, QUIRK-KE-0005)
+    let apc: [u64; 7] = [0u64; 7]
+    b73_init_apc_pure(1u8, 0u32, 0x3333u64, 1u8, 0x4444u64, mut apc)
+    assert apc[0] == 0x12u64 && apc[1] == 0u64 && apc[2] == 0x58u64 && apc[3] == 0u64 && apc[4] == 1u64 && apc[5] == 0u64 && apc[6] == 0x4444u64
+    b73_init_apc_pure(1u8, 2u32, 0x3333u64, 1u8, 0x4444u64, mut apc)
+    assert apc[0] == 0x12u64 && apc[1] == 0u64 && apc[2] == 0x58u64 && apc[3] == 1u64 && apc[4] == 1u64 && apc[5] == 0u64 && apc[6] == 0x4444u64
+    b73_init_apc_pure(0u8, 1u32, 0u64, 1u8, 0x4444u64, mut apc)
+    assert apc[0] == 0x12u64 && apc[1] == 0u64 && apc[2] == 0x58u64 && apc[3] == 1u64 && apc[4] == 0u64 && apc[5] == 0u64 && apc[6] == 0u64
+    b73_init_apc_pure(1u8, 3u32, 0xBBBBu64, 0u8, 0u64, mut apc)
+    assert apc[0] == 0x12u64 && apc[1] == 0u64 && apc[2] == 0x58u64 && apc[3] == 3u64 && apc[4] == 0u64 && apc[5] == 0u64 && apc[6] == 0u64
+
+    // §3.4 KeIsSingleGroupAffinityEx (T1..T6, QUIRK-KE-0012)
+    let sg_out: [u16; 1] = [0x99u16]
+    let sg_empty: [u64; 1] = [0u64]
+    let sg_z3: [u64; 3] = [0u64, 0u64, 0u64]
+    let sg_g0: [u64; 3] = [0x5u64, 0u64, 0u64]
+    let sg_g2: [u64; 3] = [0u64, 0u64, 0x80u64]
+    let sg_m02: [u64; 3] = [0x1u64, 0u64, 0x2u64]
+    let sg_m12: [u64; 3] = [0u64, 0x10u64, 0x20u64]
+    assert b73_is_single_group_aff_slice(0u16, sg_empty, mut sg_out) == 0u8 && sg_out[0] == 0x20u16
+    assert b73_is_single_group_aff_slice(3u16, sg_z3, mut sg_out) == 0u8 && sg_out[0] == 0x20u16
+    assert b73_is_single_group_aff_slice(3u16, sg_g0, mut sg_out) == 1u8 && sg_out[0] == 0u16
+    assert b73_is_single_group_aff_slice(3u16, sg_g2, mut sg_out) == 1u8 && sg_out[0] == 2u16
+    assert b73_is_single_group_aff_slice(3u16, sg_m02, mut sg_out) == 0u8 && sg_out[0] == 0u16
+    assert b73_is_single_group_aff_slice(3u16, sg_m12, mut sg_out) == 0u8 && sg_out[0] == 1u16
+
+    // §3.5 KeInitializeQueue (T1..T2)
+    let qout: [u32; 5] = [0u32; 5]
+    b73_init_queue_pure(0u32, 8u32, mut qout)
+    assert qout[0] == 4u32 && qout[1] == 0x1000u32 && qout[2] == 0u32 && qout[3] == 0u32 && qout[4] == 8u32
+    b73_init_queue_pure(3u32, 8u32, mut qout)
+    assert qout[0] == 4u32 && qout[1] == 0x1000u32 && qout[2] == 0u32 && qout[3] == 0u32 && qout[4] == 3u32
+}
+
+test "batch73 driver path, notify sync, MDL pages zero, and IoIsValidIrpStatus" {
+    // §4.1 IoQueryFullDriverPath (T1..T5, QUIRK-IO-0003)
+    let dm: [u32; 8] = [0u32; 8]
+    assert b73_query_full_driver_path_pure(false, 6u16, 8u16, true, 2u16, 4u16, mut dm) == STATUS_NOT_FOUND_B73
+    assert dm[0] == 0u32 && dm[4] == 2u32 && dm[5] == 4u32 && dm[6] == 0u32
+    assert b73_query_full_driver_path_pure(true, 6u16, 8u16, false, 2u16, 4u16, mut dm) == STATUS_INSUFFICIENT_RESOURCES_B73
+    assert dm[0] == 1u32 && dm[1] == 0x100u32 && dm[2] == 8u32 && dm[3] == 0x324E_6F49u32 && dm[4] == 2u32 && dm[5] == 4u32 && dm[6] == 1u32
+    assert b73_query_full_driver_path_pure(true, 6u16, 8u16, true, 2u16, 4u16, mut dm) == STATUS_SUCCESS_B73
+    assert dm[1] == 0x100u32 && dm[2] == 8u32 && dm[3] == 0x324E_6F49u32 && dm[4] == 6u32 && dm[5] == 8u32 && dm[6] == 2u32 && dm[7] == 1u32
+    assert b73_query_full_driver_path_pure(true, 0u16, 0u16, true, 2u16, 4u16, mut dm) == STATUS_SUCCESS_B73
+    assert dm[2] == 0u32 && dm[4] == 0u32 && dm[5] == 0u32 && dm[6] == 2u32 && dm[7] == 0u32
+    assert b73_query_full_driver_path_pure(true, 8u16, 4u16, true, 2u16, 4u16, mut dm) == STATUS_SUCCESS_B73
+    assert dm[2] == 4u32 && dm[4] == 4u32 && dm[5] == 4u32 && dm[6] == 2u32 && dm[7] == 0u32
+
+    // §4.2 FsRtlNotifyInitializeSync (QUIRK-FSRTL-0007)
+    let ns: [u32; 12] = [0u32; 12]
+    b73_notify_init_sync_pure(mut ns)
+    assert ns[0] == 1u32 && ns[1] == 0x62u32 && ns[2] == 0x48u32 && ns[3] == 0x4E72_5346u32
+    assert ns[4] == 1u32 && ns[5] == 0u32 && ns[6] == 0u32
+    assert ns[7] == 1u32 && ns[8] == 0x0600u32 && ns[9] == 0u32
+    assert ns[10] == 0u32 && ns[11] == 0u32
+
+    // §4.3 MmMdlPagesAreZero (T1..T8, QUIRK-MM-0009)
+    let p_55: [u64; 1] = [0x55u64]
+    let p_56: [u64; 1] = [0x56u64]
+    let p_55_55: [u64; 2] = [0x55u64, 0x55u64]
+    let p_55_99: [u64; 2] = [0x55u64, 0x99u64]
+    let p_empty: [u64; 1] = [0x99u64]
+    assert b73_mdl_pages_are_zero_slice(0x0002u16, 0u32, 4096u32, 0u32, p_55, 0x55u64) == 0u8
+    assert b73_mdl_pages_are_zero_slice(0x4000u16, 0u32, 4096u32, 0u32, p_55, 0x55u64) == 0u8
+    assert b73_mdl_pages_are_zero_slice(0x4002u16, 0x1000u32, 0u32, 0u32, p_empty, 0x55u64) == 1u8
+    assert b73_mdl_pages_are_zero_slice(0x4002u16, 0x1000u32, 0u32, 1u32, p_55, 0x55u64) == 1u8
+    assert b73_mdl_pages_are_zero_slice(0x4002u16, 0x1000u32, 0u32, 1u32, p_56, 0x55u64) == 0u8
+    assert b73_mdl_pages_are_zero_slice(0x4002u16, 0x1F00u32, 0x200u32, 0u32, p_55_55, 0x55u64) == 1u8
+    assert b73_mdl_pages_are_zero_slice(0x4002u16, 0x1F00u32, 0x200u32, 0u32, p_55_99, 0x55u64) == 0u8
+    assert b73_mdl_pages_are_zero_slice(0x4002u16, 0x1800u32, 0x1000u32, 0x800u32, p_55, 0x55u64) == 1u8
+
+    // §4.4 IoIsValidIrpStatus (all 17 Python-verified vectors, QUIRK-IO-0011)
+    assert nb_fast_io_is_valid_irp_status(0x0000_0000i32) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x0000_0103i32) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x0000_024Fi32) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x0000_0250i32) == 0u8
+    assert nb_fast_io_is_valid_irp_status(0x20F0_FFFFi32) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x00F0_0000i32) == 0u8
+    assert nb_fast_io_is_valid_irp_status(0xC0F0_0001u32.to_i32()) == 0u8
+    assert nb_fast_io_is_valid_irp_status(0x4000_03FFi32) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x4000_0400i32) == 0u8
+    assert nb_fast_io_is_valid_irp_status(0x8000_0014u32.to_i32()) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x8000_03FFu32.to_i32()) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x8000_0400u32.to_i32()) == 0u8
+    assert nb_fast_io_is_valid_irp_status(0x8007_0005u32.to_i32()) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0x8007_FFFFu32.to_i32()) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0xC000_000Du32.to_i32()) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0xC000_FFFFu32.to_i32()) == 1u8
+    assert nb_fast_io_is_valid_irp_status(0xC0EF_0001u32.to_i32()) == 1u8
+}
+
+test "batch73 bitmap merge/mergeEx/intersectEx, AVL enum, hash table strong enum, and splay-free enum" {
+    // §5.1 RtlMergeBitMaps (T1..T5, QUIRK-RTL-0004)
+    let m1_a: [u32; 1] = [0x1234_5678u32]
+    let m2_all: [u32; 1] = [0xFFFF_FFFFu32]
+    b73_merge_bitmaps_slice(mut m1_a, 0u32, m2_all, 32u32)
+    assert m1_a[0] == 0x1234_5678u32
+
+    let m1_b: [u32; 1] = [0x0F0F_0F0Fu32]
+    let m2_b: [u32; 1] = [0xF0F0_00F0u32]
+    b73_merge_bitmaps_slice(mut m1_b, 32u32, m2_b, 32u32)
+    assert m1_b[0] == 0xFFFF_0FFFu32
+
+    let m1_c: [u32; 1] = [0xFFFF_FF00u32]
+    b73_merge_bitmaps_slice(mut m1_c, 5u32, m2_all, 32u32)
+    assert m1_c[0] == 0xFFFF_FF1Fu32
+
+    let m1_d: [u32; 3] = [0u32, 0u32, 0x10u32]
+    let m2_d: [u32; 3] = [0xAAAA_AAAAu32, 0x5555_5555u32, 0xFFFF_FFFFu32]
+    b73_merge_bitmaps_slice(mut m1_d, 65u32, m2_d, 70u32)
+    assert m1_d[0] == 0xAAAA_AAAAu32 && m1_d[1] == 0x5555_5555u32 && m1_d[2] == 0x11u32
+
+    let m1_e: [u32; 2] = [0x1u32, 0x200u32]
+    let m2_e: [u32; 2] = [0x2u32, 0xFFu32]
+    b73_merge_bitmaps_slice(mut m1_e, 64u32, m2_e, 35u32)
+    assert m1_e[0] == 0x3u32 && m1_e[1] == 0x207u32
+
+    // §5.2 RtlMergeBitMapsEx (T1..T5)
+    let x1_a: [u64; 1] = [0x1122_3344_5566_7788u64]
+    let x2_all: [u64; 1] = [0xFFFF_FFFF_FFFF_FFFFu64]
+    b73_merge_bitmaps_ex_slice(mut x1_a, 0u64, x2_all, 64u64)
+    assert x1_a[0] == 0x1122_3344_5566_7788u64
+
+    let x1_b: [u64; 1] = [0x0F0F_0F0F_0F0F_0F0Fu64]
+    let x2_b: [u64; 1] = [0xF0F0_0000_0000_00F0u64]
+    b73_merge_bitmaps_ex_slice(mut x1_b, 64u64, x2_b, 64u64)
+    assert x1_b[0] == 0xFFFF_0F0F_0F0F_0FFFu64
+
+    let x1_c: [u64; 1] = [0xFFFF_FFFF_FFFF_FF00u64]
+    b73_merge_bitmaps_ex_slice(mut x1_c, 5u64, x2_all, 64u64)
+    assert x1_c[0] == 0xFFFF_FFFF_FFFF_FF1Fu64
+
+    let x1_d: [u64; 3] = [0u64, 0u64, 0x10u64]
+    let x2_d: [u64; 3] = [0xAAAA_AAAA_AAAA_AAAAu64, 0x5555_5555_5555_5555u64, 0xFFFF_FFFF_FFFF_FFFFu64]
+    b73_merge_bitmaps_ex_slice(mut x1_d, 129u64, x2_d, 192u64)
+    assert x1_d[0] == 0xAAAA_AAAA_AAAA_AAAAu64 && x1_d[1] == 0x5555_5555_5555_5555u64 && x1_d[2] == 0x11u64
+
+    let x1_e: [u64; 2] = [0x1u64, 0x200u64]
+    let x2_e: [u64; 2] = [0x2u64, 0xFFu64]
+    b73_merge_bitmaps_ex_slice(mut x1_e, 128u64, x2_e, 67u64)
+    assert x1_e[0] == 0x3u64 && x1_e[1] == 0x207u64
+
+    // §5.3 RtlIntersectBitMapsEx (T1..T5, QUIRK-RTL-0014)
+    let i1_a: [u64; 1] = [0xFFFF_FFFF_FFFF_FFFFu64]
+    let i2_z: [u64; 1] = [0u64]
+    b73_intersect_bitmaps_ex_slice(mut i1_a, 0u64, i2_z, 64u64)
+    assert i1_a[0] == 0xFFFF_FFFF_FFFF_FFFFu64
+
+    let i1_b: [u64; 1] = [0xFFFF_0000_FFFF_0000u64]
+    let i2_b: [u64; 1] = [0x0F0F_0F0F_0F0F_0F0Fu64]
+    b73_intersect_bitmaps_ex_slice(mut i1_b, 64u64, i2_b, 64u64)
+    assert i1_b[0] == 0x0F0F_0000_0F0F_0000u64
+
+    let i1_c: [u64; 1] = [0xFFFF_FFFF_FFFF_FFFFu64]
+    let i2_c: [u64; 1] = [0xAu64]
+    b73_intersect_bitmaps_ex_slice(mut i1_c, 5u64, i2_c, 64u64)
+    assert i1_c[0] == 0xFFFF_FFFF_FFFF_FFEAu64
+
+    let i1_d: [u64; 2] = [0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64]
+    let i2_d: [u64; 2] = [0x1234_5678_9ABC_DEF0u64, 0u64]
+    b73_intersect_bitmaps_ex_slice(mut i1_d, 128u64, i2_d, 67u64)
+    assert i1_d[0] == 0x1234_5678_9ABC_DEF0u64 && i1_d[1] == 0xFFFF_FFFF_FFFF_FFF8u64
+
+    let i1_e: [u64; 2] = [0xFFFF_FFFF_FFFF_FFFFu64, 0xFFFF_FFFF_FFFF_FFFFu64]
+    let i2_e: [u64; 2] = [0u64, 0u64]
+    b73_intersect_bitmaps_ex_slice(mut i1_e, 67u64, i2_e, 128u64)
+    assert i1_e[0] == 0u64 && i1_e[1] == 0xFFFF_FFFF_FFFF_FFF8u64
+
+    // §5.4 RtlEnumerateGenericTableAvl (T1..T4, QUIRK-RTL-0008)
+    // Nodes: 0=sentinel(R=20->idx3), 1=node10(R=15->idx2), 2=node15, 3=node20(L=1,R=4), 4=node30
+    let a_par:   [u32; 5] = [0u32, 3u32, 1u32, 0u32, 3u32]
+    let a_left:  [u32; 5] = [0u32, 0u32, 0u32, 1u32, 0u32]
+    let a_right: [u32; 5] = [3u32, 2u32, 0u32, 4u32, 0u32]
+    let ark: [u32; 1] = [99u32]
+    assert b73_enum_avl_slice(3u32, 0u32, mut ark, a_par, a_left, a_right, 0u8) == 0u32 && ark[0] == 99u32
+    assert b73_enum_avl_slice(3u32, 0u32, mut ark, a_par, a_left, a_right, 1u8) == 0u32 && ark[0] == 0u32
+    assert b73_enum_avl_slice(3u32, 4u32, mut ark, a_par, a_left, a_right, 1u8) == 1u32 && ark[0] == 1u32
+    assert b73_enum_avl_slice(3u32, 4u32, mut ark, a_par, a_left, a_right, 0u8) == 2u32 && ark[0] == 2u32
+    assert b73_enum_avl_slice(3u32, 4u32, mut ark, a_par, a_left, a_right, 0u8) == 3u32 && ark[0] == 3u32
+    assert b73_enum_avl_slice(3u32, 4u32, mut ark, a_par, a_left, a_right, 0u8) == 4u32 && ark[0] == 4u32
+    assert b73_enum_avl_slice(3u32, 4u32, mut ark, a_par, a_left, a_right, 0u8) == 0u32 && ark[0] == 4u32
+    assert b73_enum_avl_slice(3u32, 4u32, mut ark, a_par, a_left, a_right, 1u8) == 1u32 && ark[0] == 1u32
+
+    // §5.5 RtlStronglyEnumerateEntryHashTable (T1..T3, QUIRK-RTL-0010)
+    // Bucket heads: H0=1, H1=2, H2=3, H3=4
+    // Entries: 5=D0(0), 6=A(11), 7=D1(0), 8=B(22), 9=C(33)
+    // Lists: b0: 1->5->1; b1: 2->6->7->8->2; b2: 3->3; b3: 4->9->4
+    let bheads: [u32; 4] = [1u32, 2u32, 3u32, 4u32]
+    let ht_fl: [u32; 10] = [0u32, 5u32, 6u32, 3u32, 9u32, 1u32, 7u32, 8u32, 2u32, 4u32]
+    let ht_sg: [u64; 10] = [0u64, 0u64, 0u64, 0u64, 0u64, 0u64, 11u64, 0u64, 22u64, 33u64]
+    let es_oob: [u32; 3] = [4u32, 99u32, 99u32]
+    assert b73_strong_enum_ht_slice(4u32, bheads, ht_fl, ht_sg, mut es_oob) == 0u32
+    assert es_oob[0] == 4u32 && es_oob[1] == 99u32 && es_oob[2] == 99u32
+    let es: [u32; 3] = [0u32, 1u32, 1u32] // start at bucket 0 head
+    assert b73_strong_enum_ht_slice(4u32, bheads, ht_fl, ht_sg, mut es) == 6u32 && es[0] == 1u32 && es[1] == 2u32 && es[2] == 6u32
+    assert b73_strong_enum_ht_slice(4u32, bheads, ht_fl, ht_sg, mut es) == 8u32 && es[0] == 1u32 && es[1] == 2u32 && es[2] == 8u32
+    assert b73_strong_enum_ht_slice(4u32, bheads, ht_fl, ht_sg, mut es) == 9u32 && es[0] == 3u32 && es[1] == 4u32 && es[2] == 9u32
+    assert b73_strong_enum_ht_slice(4u32, bheads, ht_fl, ht_sg, mut es) == 0u32 && es[0] == 3u32 && es[1] == 4u32 && es[2] == 9u32
+    // T3: 0x4253d0 directory mapping for TableSize > 0x80
+    let dm_ht: [u32; 2] = [0u32; 2]
+    b73_ht_dir_map_pure(0u32, mut dm_ht); assert dm_ht[0] == 0u32 && dm_ht[1] == 0u32
+    b73_ht_dir_map_pure(127u32, mut dm_ht); assert dm_ht[0] == 0u32 && dm_ht[1] == 127u32
+    b73_ht_dir_map_pure(128u32, mut dm_ht); assert dm_ht[0] == 1u32 && dm_ht[1] == 0u32
+    b73_ht_dir_map_pure(255u32, mut dm_ht); assert dm_ht[0] == 1u32 && dm_ht[1] == 127u32
+    b73_ht_dir_map_pure(256u32, mut dm_ht); assert dm_ht[0] == 1u32 && dm_ht[1] == 128u32
+
+    // §5.6 RtlEnumerateGenericTableWithoutSplaying (T1..T2, QUIRK-RTL-0015)
+    // Nodes: 1=node10(R=2), 2=node15, 3=node20(root,L=1,R=4), 4=node30
+    let s_par:   [u32; 5] = [0u32, 3u32, 1u32, 3u32, 3u32]
+    let s_left:  [u32; 5] = [0u32, 0u32, 0u32, 1u32, 0u32]
+    let s_right: [u32; 5] = [0u32, 2u32, 0u32, 4u32, 0u32]
+    let srk: [u32; 1] = [99u32]
+    assert b73_enum_without_splay_slice(0u32, mut srk, s_par, s_left, s_right) == 0u32 && srk[0] == 99u32
+    srk[0] = 0u32
+    assert b73_enum_without_splay_slice(3u32, mut srk, s_par, s_left, s_right) == 1u32 && srk[0] == 1u32
+    assert b73_enum_without_splay_slice(3u32, mut srk, s_par, s_left, s_right) == 2u32 && srk[0] == 2u32
+    assert b73_enum_without_splay_slice(3u32, mut srk, s_par, s_left, s_right) == 3u32 && srk[0] == 3u32
+    assert b73_enum_without_splay_slice(3u32, mut srk, s_par, s_left, s_right) == 4u32 && srk[0] == 4u32
+    assert b73_enum_without_splay_slice(3u32, mut srk, s_par, s_left, s_right) == 0u32 && srk[0] == 4u32
+}
+
+
 
 
