@@ -160,7 +160,7 @@
 | `0x284db4` | `NT-BATCH86-H01` | Bounded UTF-16LE copy `(dst, dst_bytes, src, max_bytes) -> NTSTATUS`. | `0011` |
 | `0x2ae460` | `RtlClearBitsEx` | `(bitmap, start, count)`. | `H22` |
 | `0x385d90` | `RtlFindClearBitsAndSet` | `(bitmap, count=1, hint) -> u32`. | `0018` |
-| `0x3b7824` | `sub_1403b7824` | `(desc, param, epoch, pfn, out_mask, out_bounds) -> ()`. | `0008` |
+| `0x3b7824` | `NT-BATCH84-0002` | `(aff: *const GroupAffinity, start_proc: u16, target_count: u32, seed: u64, out_mask: *mut u64, out_range: *mut RangePair8) -> ()`. | `0008` |
 | `0x3e44d0` | `RtlSetBitsEx` | `(bitmap, start, count)`. | `H22` |
 | `0x456eb0` | `RtlSubAuthoritySid` | `(sid, idx) -> *mut u32`. | `0012` |
 | `0x4696b0` | `RtlSubAuthorityCountSid` | `(sid) -> *mut u8`. | `0012` |
@@ -200,7 +200,7 @@
 | `0x00150a8` | `.rdata` | `{cb3a400f-46f0-11d0-b08f-00609713053f}` | Alternate PnP GUID stored at `out[+0x78]` when `arg6 != 0`. | `0021` |
 | `0x001a718` | `.rdata` | `{e71254e9-c1b9-4940-ab76-909703a4320f}` | Target GUID removed during `0020` descriptor compaction (`0x1a720` = high 8 bytes). | `0020` |
 | `0x0f04de0` | `.data` | BSS | Fallback `u64` SID pointer with default length `0x60` returned by `H06`. | `H06` |
-| `0x0f22994` | `.data` | BSS | `u8` mode selector (`0, 1, 2` -> `H02`, else `H05` when `== 1` after sub; note dead-branch structure). | `0007` |
+| `0x0f22994` | `.data` | BSS | `u8` mode selector (`3` -> `H05` max-weight; `0, 1, 2, >= 4` -> `H02` min-weight). | `0007` |
 | `0x0f22ad8` | `.data` | BSS | `*const u32` — global CPU index to `(group, bit)` lookup index table. | `0024` |
 | `0x0f22b38` | `.data` | BSS | `*mut u8` — base pointer of `'HeKe'` header pool allocated by `0006`. | `0006` |
 | `0x0f8c3a0..0x0f8c488` | `.data` | BSS | Four `0x40`-byte event/wait objects (`0xf8c3a0`, `0xf8c3e0`, `0xf8c420`, `0xf8c460`) initialized by `0030`. | `0030` |
@@ -249,12 +249,12 @@
 - **Purpose:** Full Huffman/LZ77 block decompressor driving `NT-BATCH86-0001` (`0x797e24`) and chunked reader/writer helpers (`H28`, `H29`, `H33`).
 - **Signature:** `fn(work: *mut LzWork, bs: *mut BitReader, dst: *mut ChunkWriter) -> NTSTATUS`
 - **Behavior:**
-  1. Read `hdr: u16 = *work.u64[+0x00]`; extract `log_win = hdr & 0x1F`, `bias = (hdr >> 5) & 7`.
-  2. Compute `lit_syms = (log_win + 0x14) << 4` and call `0x797e24` to build literal/length Huffman table at `work + 0x1258`.
-  3. Compute `dist_cnt = (1 << log_win) - bias - 0xF6`, `b = bsr(dist_cnt)`, `dist_syms = (b + (dist_cnt is not pow2)) + 0xE8`; call `0x797e24` to build distance/match Huffman table at `work + 0x5258`. Propagate negative status immediately.
+  1. Read `hdr: u16 = *work.u64[+0x00]`; extract `log_win = hdr & 0x1F`, `bias = (hdr >> 5) & 7`. `BitReader` layout (matching `NT-BATCH86-0001`): `+0x00: u64 bits_rem`, `+0x08: u64 bit_buf`, `+0x10: u32 avail_bits`, `+0x18: ChunkReader` (passed to `0x798c70` with `len = 4`). `ChunkWriter` (`dst`): `+0x00: *mut u8 cur_ptr`, `+0x08: *const u8 end_ptr`.
+  2. Compute `lit_syms = (log_win + 0x14) << 4` and call `0x797e24(work, lit_syms, _unused, _unused, bs, work + 0x1258, _unused_out_len, &mut lit_table)` (`arg7` is unused/overwritten inside `0x797e24`).
+  3. Compute `dist_cnt = (1 << log_win) - bias - 0xF6`, `b = bsr(dist_cnt)`, `dist_syms = (b + (dist_cnt is not pow2)) + 0xE8`; call `0x797e24(work, dist_syms, _unused, _unused, bs, work + 0x5258, _unused_out_len, &mut dist_table)`. Propagate negative status immediately.
   4. Loop while `bs.bits_rem > 0`: decode a literal/match symbol via two-level lookup (12-bit primary index, 6-bit secondary walk while sign bit set). Consume `entry & 0xF` bits; `sym = entry >> 4`.
      - If `sym < 0x100`: emit literal byte `sym as u8` to `dst` (refilling chunk via `0x798c1c` if full, else return `0xC0000242`).
-     - If `(sym & 0xF) == 0xF` (`sym >= 0x100`): decode match length from second table `work + 0x5258`; if `len_sym > 0xE8`, read `k = len_sym - 0xE8` extra bits and add `(bias + 0xF6) + extra`; else add `bias + 0xF`.
+     - If `(sym & 0xF) == 0xF` (`sym >= 0x100`): decode `len_sym` (`u8 = entry >> 4`) from second table `dist_table` (`work + 0x5258`); if `len_sym > 0xE8`, read `k = len_sym - 0xE8` extra bits and set `match_len = (1 << k) + extra + bias + 0xF6`; else set `match_len = bias + 0x0F + len_sym`.
      - Otherwise: `match_len = bias + (sym & 0xF)`.
      - Decode distance: if `sym < 0x140`, select recent slot `(sym - 0x100) / 16` from 4-slot LRU cache (`work.u32[+0x08..+0x14]`); else validate `sym < lit_syms`, treat `sym <= 0x14F` as `dist = 1`, or read `k = (sym - 0x140) / 16` extra bits giving `dist = (1 << k) + extra`. Promote `dist` to slot 0 (shifting LRU slots). Reject `dist == 0` with `0xC0000242`.
      - Copy `match_len` bytes from `dist` back via `H33` (`0x798bc4`), doubling chunk length `dist` while `rem > dist`. Return `0xC0000242` on short copy.
@@ -263,10 +263,10 @@
 - **Purpose:** Compiles an ApiSet/namespace container (v6/v7) into indexed hash tables (`namespace`, `host`, `value`) inside `dst`.
 - **Signature:** `fn(src: *const NsInput, dst: *mut NsBuilder) -> NTSTATUS`
 - **Behavior:**
-  1. If `src.u16[+0x10] != 0`, look up primary header string via `NT-BATCH86-H26` (`0x662834`); return `0xC0000035` if already present, else insert via `H26` (`0x662ccc`).
-  2. For each of `src.u16[+0x12]` namespace entries (stride `20 B` at `src + src.u32[+0x08..]`): parse via `0x662160` (rejecting failure or `kind` outside `2..=3` with `0xC0000033`), hash via `NT-BATCH86-H25`, look up/insert namespace (`H25` `0x662c78`, checking hash equality else `0xC0000229`), then hash and look up/insert the v2/v3 entry (`NT-BATCH86-0009` for `kind == 2`, `H28` `0x662e18` for `kind == 3`).
-  3. Skip entry if duplicate flag (`bit 0`) already set. Record alias/extension metadata and optional lookup via `0x65fb48` when `dst.u8[+0x10] != 0 && kind == 3`.
-  4. For each host/value child entry (`u16[+0x0A]`), look up/insert value string via `H27` (`0x662d20`), allocate a 16-byte host record when `child.u16[+0x0A] != 0`, mark `bit 1` on the namespace entry, and update back-reference offset/length if `0x65fb48` returned a match.
+  1. If `src.u16[+0x10] != 0`, build `KeyStruct` (`base = src + src.u32[+0x08]`, `name_cch = src.u16[+0x10]`, `is_utf16 = 0`, `alt_len = src.u16[+0x10]`), look up primary header bucket (`pool + 0x50`) via `NT-BATCH86-H26` (`0x662834`); return `0xC0000035` if already present, else insert via `H26` (`0x662ccc`).
+  2. For each of `src.u16[+0x12]` namespace entries (stride `20 B` at `src + src.u32[+0x0C]`; entry: `+0x00 u32 name_off`, `+0x04 u32 children_off`, `+0x08 u16 name_cch`, `+0x0A u16 child_count`, `+0x0C u32 meta`, `+0x11 u8 flags`): parse via `0x662160` (rejecting failure or `kind` outside `2..=3` with `0xC0000033`), hash via `NT-BATCH86-H25`, look up/insert namespace (`pool + 0x2C`, `H25` `0x662c78`, checking hash equality else `0xC0000229`), then hash and look up/insert the v2/v3 entry (`pool + 0x38` via `NT-BATCH86-0009` using `dst.u16[+0xB8]` for `kind == 2`, `pool + 0x44` via `H28` `0x662e18` for `kind == 3`).
+  3. Skip entry if duplicate flag (`bit 0`: `v2_rec.u8[+0x06]` or `ext_rec.u8[+0x0A]`) already set. For `kind == 2`, copy `entry.u32[+0x0C]` to `v2_rec.u32[+0x08]`; for `kind == 3`, if `entry.u8[+0x11] & 4`, set `ext_rec.u8[+0x0A] |= 4`. Optional lookup via `0x65fb48(dst.ptr[+0x28], key.base, key.alt_len)` when `dst.u8[+0x10] != 0 && kind == 3`.
+  4. For each of `entry.u16[+0x0A]` child entries (stride `16 B` at `src + entry.u32[+0x04]`; child: `+0x00 u32 val_off`, `+0x08 u16 val_cch`, `+0x0A u16 has_host`), look up/insert value string (`pool + 0x5C`) via `H27` (`0x662d20`), allocate a 16-byte host record (`pool + pool.u32[+0x68] - pool.u16[+0x12] + (dst.u32[+0x9C] >> 4) * pool.u16[+0x72]`, advancing `dst.u32[+0x9C] += 0x10`) when `child.u16[+0x0A] != 0`, mark `bit 1` on `ns_rec.u8[+0x0A]`, store `val_idx` at `ns_rec.u16[+0x04]` (and `host_idx`/`host_count++` at `+0x06`/`+0x08`), and update backref item (`dst.ptr[+0x28] + match.u32[+0x10]`): `u32[+0x0C] = pool.u32[+0x24] + val_rec.u32[+0x04]`, `u32[+0x10] = val_rec.u16[+0x08] * 2`. See Section 6 for full `PoolHeader` / `BucketHeader` / record layouts.
 
 ### `NT-BATCH87-0003` — `0x5592b0` (`sub_1405592b0`, `.text`, 1432 B `.pdata`, `argc = 8` **`GT4`**)
 - **Purpose:** Queries the global matrix `g_f8fc60` and emits matching 32-byte records into a caller-supplied buffer.
@@ -274,17 +274,17 @@
 - **Behavior:**
   1. Require `g_f8fc60 != NULL` (`0xC00000E5`), `version == 1` (`0xC000000D`), `out_req_len != NULL` (`0xC000000D`), and `(out_buf != NULL || out_buf_len == 0)` (`0xC000000D`).
   2. Resolve `id_a` and `id_b`: `0xFFFFFFFF` is wildcard; `> 0xFFFF` returns `0xC0000225`; otherwise map via `H17` (`0x559220`).
-  3. **Pass 1 (count):** Walk `root.u32[+0x04]` matrix blocks (stride `block.u32[0]`). Keep blocks where `(filter_kind == 4 || filter_kind == block.u32[+0x04]) && H21(block, filter_mode)`. Count cells matching `(id_a, id_b)` via `H19`/`H20`, doubling the count when `block.u8[+0x09] in {0, 3}`.
+  3. **Pass 1 (count):** Starting at `blocks = root + root.u32[+0x10]`, walk `root.u32[+0x04]` matrix blocks (stride `block.u32[+0x00]`). Keep blocks where `(filter_kind == 4 || filter_kind == block.u32[+0x04]) && H21(block, filter_mode)`. Count cells matching `(id_a, id_b)` via `H19`/`H20`, doubling the count when `block.u8[+0x09] in {0, 3}`.
   4. Compute `req_bytes = count * 32 + 8` (checked `u32`, else `0xC0000095`). If `out_buf_len < req_bytes`, write `*out_req_len = req_bytes` and return `0xC0000023`.
-  5. **Pass 2 (emit):** Zero `out_buf[0..out_buf_len]`, write `count` at `out_buf.u32[0]`, and emit 32-byte entries mapping block type `0..5` to `(sub_a, sub_b, repeats)` (unknown type `> 5` returns `0xC0000260`). Translate row/col IDs back via `H18` (`0x559260`, failure -> `0xC014000F`). On any error, zero `out_buf` before returning. On success, store `*out_req_len = req_bytes` and return `0`.
+  5. **Pass 2 (emit):** Zero `out_buf[0..out_buf_len]`, write `count` at `out_buf.u32[+0x00]`, and emit 32-byte records starting at `out_buf + 0x08` (`+0x00 u32 row_ext_id`, `+0x04 u32 col_ext_id`, `+0x08 u32 block_kind`, `+0x0C u32 sub_a`, `+0x10 u8 flags_bits01`, `+0x11 u8 block.u8[+0x0A]`, `+0x12..+0x17 pad`, `+0x18 u64 cell_u16 * block.u64[+0x18]`). Block type `0..=5` maps to `(sub_a[], repeats)`: `0->([0,2],2)`, `1->([0],1)`, `2->([2],1)`, `3->([1,3],2)`, `4->([1],1)`, `5->([3],1)`, `>5->0xC0000260`. Cells are row-major `u16` at `block + 0x20 + 4*(row_count + col_count)`. Translate row/col IDs back via `H18` (`0x559260`, failure -> `0xC014000F`). *(Note `QUIRK-BATCH87-0007`: in Pass 2 when `id_a != -1 && id_b == -1`, the kernel calls `H20` instead of `H19`.)* On any error, zero `out_buf` before returning. On success, store `*out_req_len = req_bytes` and return `0`.
 
 ### `NT-BATCH87-0004` — `0x66322c` (`sub_14066322c`, `.text`, 1243 B `.pdata`, `argc = 2`)
-- **Purpose:** Companion to `0002` that compiles redirect/extension entries (`src.u32[+0x0C]` items, stride `24 B`) into the same `NsBuilder` hash tables.
+- **Purpose:** Companion to `0002` that compiles redirect/extension entries (`src.u32[+0x0C]` items at `src + src.u32[+0x10]`, stride `24 B`) into the same `NsBuilder` hash tables (see Section 6 for full layouts).
 - **Signature:** `fn(src: *const RedirInput, dst: *mut NsBuilder) -> NTSTATUS`
 - **Behavior:**
-  1. For each redirect entry: if `flags & 4`, parse via `0x662468` and ensure absent in primary table (`0xC0000035`) before inserting via `H26` (`0x662ccc`).
-  2. Otherwise treat as value entry (`H27` `0x662d20`), then iterate its `entry.u32[+0x14]` child descriptors (`20 B` stride, parsed via `0x662160`, requiring `kind == 3`).
-  3. Look up/insert namespace (`H25` `0x662c78`) and extension entry (`H28` `0x662e18`), checking hash consistency (`0xC0000229`). Link host chain nodes when `child.u32[+0x04] != 0`, set `bit 1` on the namespace entry, and update back-reference offset/length via `NT-BATCH86-H11` (`0x4ba9c8`) when `dst.u8[+0x10] != 0`.
+  1. For each redirect entry (`+0x00 u32 flags`, `+0x04 u32 str_off`, `+0x08 u32 str_bytes`, `+0x10 u32 children_off`, `+0x14 u32 child_count`; `cch = str_bytes >> 1`): if `flags & 4`, parse via `0x662468` and ensure absent in primary table (`pool + 0x50`, else `0xC0000035`) before inserting via `H26` (`0x662ccc`).
+  2. Otherwise treat as value entry (`pool + 0x5C`, `H27` `0x662d20`), then iterate its `entry.u32[+0x14]` child descriptors at `src + entry.u32[+0x10]` (stride `20 B`: `+0x04 u32 link_host`, `+0x0C u32 name_off`, `+0x10 u32 name_bytes`; `cch = name_bytes >> 1`; parsed via `0x662160`, requiring `kind == 3`).
+  3. Look up/insert namespace (`pool + 0x2C`, `H25` `0x662c78`) and extension entry (`pool + 0x44`, `H28` `0x662e18`), checking hash consistency (`0xC0000229`). Skip if `ext_rec.u8[+0x0A] & 1`. Prepend a 16-byte host chain node (`dst.u32[+0x9C]`, stride `0x10`) when `child.u32[+0x04] != 0`, set `bit 1` on `ns_rec.u8[+0x0A]`, set `ns_rec.u16[+0x04] = val_idx`, and update backref item via `NT-BATCH86-H11` (`0x4ba9c8`) when `dst.u8[+0x10] != 0`.
 
 ### `NT-BATCH87-0005` — `0x8dad50` (`sub_1408dad50`, `PAGE`, 804 B `.pdata`, `argc = 1`)
 - **Purpose:** Validates a PnP device interface registration descriptor before forwarding its property array to `NT-BATCH86-0011` via `H35`.
@@ -305,12 +305,12 @@
 ### `NT-BATCH87-0007` — `0x26bc18` (`sub_14026bc18`, `.text`, 468 B `.pdata`, `argc = 7` **`GT4`**)
 - **Purpose:** Accumulates a 64-bucket `u64` histogram across `7 × 2 × ctx.u8[+0xB9]` bitmask cells weighted by `buckets[idx]`.
 - **Signature:** `fn(ctx: *const HistCtx, buckets: *const u64, active_mask: u64, mode_mask: u64, weights: *const u8, out_hist: *mut [u64; 64], out_total: *mut u64) -> ()`
-- **Behavior:** Zero `out_hist[0..0x200]` via `memset` and set `*out_total = 0`. Iterate `row in 0..7`, `sub in 0..2`, `grp in 0..ctx.u8[+0xB9]`. Skip zero `val = buckets[(2*row + sub)*8 + grp]`. Query `H01(ctx, active_mask, grp, row, sub, &triple)` with `g_fc5460[2*row + sub]`. If `triple[2] & mode_mask`, select min-weight mask via `H02` (when `g_f22994 in {0, 1, 2}`) or `H05` (otherwise); else `mask = 0`. Intersect with `triple[0]`; if zero, fall back to `H04` (`triple[1] & mask`). For each set bit `i` in resulting `mask`, add `val` to `out_hist[i]` and `*out_total`.
+- **Behavior:** Zero `out_hist[0..0x200]` via `memset` and set `*out_total = 0`. Iterate `row in 0..7`, `sub in 0..2`, `grp in 0..ctx.u8[+0xB9]`. Skip zero `val = buckets[(2*row + sub)*8 + grp]`. Query `H01(ctx, active_mask, grp, row, sub, &triple)` with `mode = g_fc5460[2*row + sub]`. If `triple[2] & mode_mask`, select weight-filtered mask via **`H05` (max-weight) when `g_f22994 == 3`, else `H02` (min-weight) for all other values (`0, 1, 2, >= 4`)**; else `mask = 0`. Intersect with `triple[0]`; if zero, fall back to `H04(ctx, triple[1] & mask, mode, grp)`. For each set bit `i` in resulting `mask`, add `val` to `out_hist[i]` and `*out_total`.
 
 ### `NT-BATCH87-0008` — `0x3bd358` (`sub_1403bd358`, `.text`, 448 B `.pdata`, `argc = 1`)
 - **Purpose:** Updates a processor-group epoch counter and active-mask deltas when feature flag `g_fc5088 & 0x20` is set and bit 0 of `state.u32[+0x0C]` is clear.
 - **Signature:** `fn(obj: *mut EpochObj) -> ()`
-- **Behavior:** Load `state = obj.ptr[+0xB8]`. Increment the upper 14 bits of `state.u32[0]` (`+= 0x40000`, preserving low 18 bits `0x3FFFF`), clamping epoch `state.u32[0] >> 18` to `g_fc6b28` (filling low 18 bits with `0x3FFFF` when clamped). If `H03(&state[+0x04], state)` returns true, exit. Otherwise iterate `grp in 0..g_fc5018`, call `sub_1403b7824` for each group's mask, track max `lo` and min `hi` bounds into `state.u64[+0x04]`, and whenever a group mask changes, store the new mask at `state.u64[+0xD8 + 8*grp]` and its lowest changed bit (`bsf(new ^ old)`) at `state.u16[+0x10 + 2*grp]`.
+- **Behavior:** Load `state = obj.ptr[+0xB8]`. Increment the upper 14 bits of `state.u32[+0x00]` (`+= 0x40000`, preserving low 18 bits `0x3FFFF`), clamping epoch `state.u32[+0x00] >> 18` to `g_fc6b28` (filling low 18 bits with `0x3FFFF` when clamped). If `H03(&state[+0x04], &state[+0x00])` returns true, exit. Otherwise initialize `lo = 0`, `hi = 0x2003FFFF` and iterate `grp in 0..g_fc5018`: read `old_mask = (grp < state.u16[+0xD0]) ? state.u64[+0xD8 + 8*grp] : 0`, build `aff = GroupAffinity { mask: tbl.u64[+0x08 + 8*grp] (or 0 if grp >= tbl.u16[0]), group: grp }` where `tbl = obj.ptr[+0x50]`, and call `NT-BATCH84-0002` (`0x3b7824(&aff, state.u16[+0x50 + 2*grp], state.u32[+0x00] >> 18, (obj as u64) >> 12, &mut out_mask, &mut out_range)`). Update `lo = max(lo, out_range.lo)`, `hi = min(hi, out_range.hi)` (unsigned). If `out_mask != old_mask`, store `out_mask` at `state.u64[+0xD8 + 8*grp]` and `bsf(out_mask ^ old_mask)` at `state.u16[+0x10 + 2*grp]`. After the loop, store `(lo, hi)` as `u64` at `state.u64[+0x04]`.
 
 ### `NT-BATCH87-0009` — `0x595be8` (`sub_140595be8`, `.text`, 418 B `.pdata`, `argc = 6` **`GT4`**)
 - **Purpose:** Finds contiguous clear-bit runs inside `[start_bit, start_bit + bit_count)` and applies `H22` (`0x593ee0`) bounded by `*rem_budget`.
@@ -330,7 +330,7 @@
 ### `NT-BATCH87-0012` — `0x9b9da8` (`sub_1409b9da8`, `PAGE`, 383 B `.pdata`, `argc = 7` **`GT4`**)
 - **Purpose:** Serializes a security-token snapshot (flags, elevation, RID, primary SID, user SID, and group SID array) into a flat buffer.
 - **Signature:** `fn(token: *const TokenCtx, out_snap: *mut TokenSnap, unused: u64, group_sid_bytes: u32, skip_bytes: u32, primary_sid_bytes: u32, user_sid_bytes: u32) -> ()`
-- **Behavior:** Copy `u32[+0xC0]`, `H08(token)` (elevated flag), `H09(token)` (level `1/2/3`), `u32[+0xC4]`, `u64[+0x18]`, `u32[+0x78]`, and optional `token.ptr[+0x438].u32[+0x28]`. Call `H06(token, &sid_and_attr)` and store its last sub-authority (or `0` if sub-authority count is `0`) at `out_snap.u32[+0x10]`. Copy user SID via `RtlCopySidAndAttributesArray` (`0x9ba370`), optional primary SID (`token.ptr[+0x450]`) via `memmove` when `primary_sid_bytes > 0`, and `token.u32[+0x7C]` group SIDs via `0x9ba370`. Record group count, total bytes, and pointer at `out_snap[+0x40..+0x4F]`.
+- **Behavior:** Copy `u32[+0xC0]`, `H08(token)` (elevated flag), `H09(token)` (level `1/2/3`), `u32[+0xC4]`, `u64[+0x18]`, `u32[+0x78]`, and optional `token.ptr[+0x438].u32[+0x28]`. Call `H06(token, &sid_and_attr)` (reads 16-byte `SID_AND_ATTRIBUTES` array at **`token.ptr[+0x98]`**) and store its last sub-authority (or `0` if sub-authority count is `0`) at `out_snap.u32[+0x10]`. Copy user SID (`token.ptr[+0x98]`, count `1`) via `RtlCopySidAndAttributesArray` (`0x9ba370`) into `out_snap + 0x18` / payload `+0x50`; copy optional primary SID (`token.ptr[+0x450]`) via `memmove` when `primary_sid_bytes > 0` (storing pointer at `out_snap + 0x28`); and copy `token.u32[+0x7C]` group SIDs (`token.ptr[+0x98]`) via `0x9ba370` (trailing bytes start at `groups_ptr + skip_bytes`, length `group_sid_bytes - skip_bytes`). Record group count (`+0x40`), `group_sid_bytes` (`+0x44`), and group array pointer (`+0x48`).
 
 ### `NT-BATCH87-0013` — `0x7909b8` (`sub_1407909b8`, `PAGE`, 379 B `.pdata`, `argc = 4`)
 - **Purpose:** Validates ASCII IDN domain or email-address label syntax (companion to `NT-BATCH86-0002` `RtlIdnToUnicode`).
@@ -350,7 +350,7 @@
 ### `NT-BATCH87-0016` — `0x69f2d0` (`sub_14069f2d0`, `.text`, 365 B `.pdata`, `argc = 4`)
 - **Purpose:** Reads an OpenType/TrueType `hmtx` glyph advance width and left side bearing (LSB), updating metric cursor arrays.
 - **Signature:** `fn(font: *const FontCtx, glyph_idx: u32, metrics: *mut GlyphMetrics, out_adv: *mut i32) -> NTSTATUS`
-- **Behavior:** Let `num_hmetrics = font.u16[+0x58]`, `hmtx_off = font.u32[+0x44]`. If `glyph_idx < num_hmetrics`, read 4 bytes at `hmtx_off + 4 * glyph_idx` via `NT-BATCH86-H08`, byte-swapping `adv = be16(w0)` and `lsb = be16(w1) as i16` (if `adv == 0`, re-read `adv` from entry `num_hmetrics - 1`). Otherwise read `adv` from `num_hmetrics - 1` and read signed `lsb` via `H14` (`0x4f93e0`) at `hmtx_off + 4 * num_hmetrics + 2 * (glyph_idx - num_hmetrics)`. Clamp negative `lsb` to `0`. Set `adv = max(adv, metrics.i32[+0x0A] - metrics.i32[+0x12] + lsb)`, store `*out_adv = adv`, append `[lsb_adj, lsb_adj + adv]` and `[base_y, base_y]` entries to `metrics.ptr[+0x32]` / `[+0x3A]`, and advance `metrics.u16[+0x18]` by `2`.
+- **Behavior:** Let `num_hmetrics = font.u16[+0x58]`, `hmtx_off = font.u32[+0x44]`, `reader = font.ptr[+0x10].ptr[+0x10]`. If `glyph_idx < num_hmetrics`, read 4 bytes at `hmtx_off + 4 * glyph_idx` via `NT-BATCH86-H08`, byte-swapping `adv = be16(w0)` and `lsb = be16(w1) as i16` (if `adv == 0`, re-read `adv` from entry `num_hmetrics - 1`). Otherwise read `adv` from `num_hmetrics - 1` and read signed `lsb` via `H14` (`0x4f93e0`) at `hmtx_off + 4 * num_hmetrics + 2 * (glyph_idx - num_hmetrics)`. Clamp negative `lsb` to `0`. Set `adv = max(adv, metrics.i32[+0x0A] - metrics.i32[+0x12] + lsb)`, store `*out_adv = adv`, let `lsb_adj = metrics.i32[+0x12] - lsb` and **`base_y = (font.i16[+0x52] as i32) + (font.i16[+0x54] as i32)`** (computed from `font`, NOT `metrics`), append `[lsb_adj, lsb_adj + adv]` to `metrics.ptr[+0x32]` and `[base_y, base_y]` to `metrics.ptr[+0x3A]` at `metrics.u16[+0x18]`, and advance `metrics.u16[+0x18]` by `2`.
 
 ### `NT-BATCH87-0017` — `0x798690` (`sub_140798690`, `PAGE`, 361 B `.pdata`, `argc = 3`)
 - **Purpose:** Decodes 4 packed extra-bit base values from a `BitReader` into `out[0..4]`.
@@ -360,7 +360,7 @@
 ### `NT-BATCH87-0018` — `0x6a6f58` (`sub_1406a6f58`, `.text`, 355 B `.pdata`, `argc = 14` **`GT4`**, sparse `arg9..13` unused)
 - **Purpose:** Scans a DVRT relocation block for fixup type `0x1C000` (skipping entries with bit 31 set), records matched trampoline slots in `bitmap`, and sets `*out_hit = 1` if any slot aligns with `...111b`.
 - **Signature:** `fn(image_base: u64, dvrt_dir: *const DvrtDir, block: *const u8, unused4: u64, unused5: u64, target_base: u64, slot_table: *const u64, bitmap: *mut RTL_BITMAP, ..., out_hit: *mut u8) -> NTSTATUS`
-- **Behavior:** Zero `*out_hit`. Compute record stride via `NT-BATCH86-H27` (`0x6a6f0c`). Walk `(hdr: u32, entries...)` blocks while `hdr != 0`; decode `count = hdr & 0xFFF`, `is_target = ((hdr & 0xFC000) == 0x1C000) && ((hdr >> 31) == 0)`. For matching entries, call `H29(image_base + entry_rva, stride == 2 ? NULL : entry + 8, ..., target_base)`. Return `0xC000007B` on `-1`; set `*out_hit = 1` on `-2` when `(addr & 7) == 7`; otherwise set bit `idx` in `bitmap.Buffer`. After the loop, scan set bits via `RtlFindClearBitsAndSet` (`0x385d90`) and set `*out_hit = 1` if any non-zero slot satisfies `((slot + image_base) & 7) == 7`.
+- **Behavior:** Zero `*out_hit`. Compute `stride_u32 = NT-BATCH86-H27(dvrt_dir)` (`2` if `dir.u32[+0x00] < 3`, else `2 + dir.u32[+0x18]`; byte stride = `stride_u32 * 4`). Walk blocks with a **4-byte `u32` header `hdr`** while `block != NULL && hdr != 0`; advance `block += 4`, decode `count = hdr & 0xFFF`, `is_target = ((hdr & 0xFC000) == 0x1C000) && ((hdr >> 31) == 0)`. Non-target blocks skip `count * stride_u32 * 4` bytes. For each target entry (`+0x00 u32 entry_rva`, optional `+0x08` `expected_2b` when `stride_u32 != 2`), call `H29(image_base + entry_rva, stride_u32 == 2 ? NULL : entry + 8, ..., target_base)`. Return `0xC000007B` on `-1`; set `*out_hit = 1` on `-2` when `(addr & 7) == 7`; otherwise if `slot_table != NULL`, set bit `idx` directly in `bitmap.Buffer` (`bitmap.ptr[+0x08]`). After the loop, if `slot_table != NULL`, scan set bits via `RtlFindClearBitsAndSet(bitmap, 1, hint)` (starting at `0`) and set `*out_hit = 1` if any non-zero `slot_table.u32[8 * idx]` satisfies `((slot + image_base) & 7) == 7`.
 
 ### `NT-BATCH87-0019` — `0x5ef8e8` (`sub_1405ef8e8`, `.text`, 350 B `.pdata`, `argc = 2`)
 - **Purpose:** Validates alignment, bounds, and index integrity of a two-array indexed container header.
@@ -370,22 +370,22 @@
 ### `NT-BATCH87-0020` — `0x4850f8` (`sub_1404850f8`, `.text`, 349 B `.pdata`, `argc = 2`)
 - **Purpose:** Removes entries matching GUID `{e71254e9-c1b9-4940-ab76-909703a4320f}` (`0x1a718`) from a `0x48`-byte descriptor array at `buf + 0x80` and optionally compacts trailing payload regions.
 - **Signature:** `fn(flags: u32, buf: *mut u8) -> ()`
-- **Behavior:** If `flags & 2`, scan `buf.u16[+0x0A]` entries (stride `0x48`), deleting GUID matches via `memmove` and updating count. If `flags & 1`, recompute compacted payload base `off = 0x80 + count * 0x48`, shifting each region forward via `memmove` and updating its offset `u32[0]`; otherwise start from `entries[0].u32[0]` and advance by sizes. Zero trailing unused bytes (`buf.u32[+0x14] - end`) via `memset`, and when `flags & 1` update `buf.u32[+0x14] = end`.
+- **Behavior:** If `flags & 2`, scan `buf.u16[+0x0A]` entries at `buf + 0x80` (stride `0x48`: **`+0x00 u32 offset`, `+0x04 u32 size`, `+0x10 GUID` (16 B)**), deleting GUID matches via `memmove` and updating `buf.u16[+0x0A]`. If `flags & 1`, recompute compacted payload base `off = 0x80 + count * 0x48`, shifting each region forward via `memmove` when `off < entry.offset` and updating `entry.u32[+0x00] = off`; otherwise start `off = entries[0].u32[+0x00]` and advance by each `entry.u32[+0x04]`. Zero trailing unused bytes `buf[off .. buf.u32[+0x14]]` via `memset`, and when `flags & 1` update `buf.u32[+0x14] = off`.
 
 ### `NT-BATCH87-0021` — `0x8d7ee8` (`sub_1408d7ee8`, `PAGE`, 347 B `.pdata`, `argc = 13` **`GT4`**)
 - **Purpose:** Populates a PnP device-interface notification/info buffer, referencing `pdo` with tag `'PnPV'` (`0x56706e50`) and copying its instance Unicode string.
 - **Signature:** `fn(out: *mut u8, out_len: u32, pdo: *mut DeviceObj, flag4: u32, flag2: u32, alt_guid: u32, flag8: u32, f10: u32, f14: u32, f18: u64, f90: u64, f30: u64, f38: u64) -> ()`
-- **Behavior:** Call `ObfReferenceObjectWithTag(pdo, 'PnPV')`. If `pdo != NULL`, fetch `us = *(pdo.ptr[+0x138] + 0x28)` and `cch = us.u16[+0x28] >> 1`. Zero `out[0..out_len]`, populate scalar/pointer fields (`+0x10`, `+0x14`, `+0x18`, `+0x30`, `+0x38`, `+0x40 = 1`, `+0x88 = 1`, `+0x90`, `+0x9C = 2*cch + 0x52`, `+0xA0 = pdo`), copy GUID `0x150a8` (if `alt_guid != 0`) or `0x15098` into `out[+0x78]`, OR flag bits `0x2`/`0x4`/`0x8` into `out.u32[+0x98]`, copy `2*cch` string bytes to `out[+0xA8]`, and NUL-terminate.
+- **Behavior:** Call `ObfReferenceObjectWithTag(pdo, 'PnPV')`. If `pdo != NULL`, fetch `ext = *(pdo.ptr[+0x138] + 0x28)` (inline `UNICODE_STRING` at `ext + 0x28`: `Length: u16` at **`ext + 0x28`**, `Buffer: *const u16` at **`ext + 0x30`**) and `cch = ext.u16[+0x28] >> 1`. Zero `out[0..out_len]`, populate scalar/pointer fields (`+0x10`, `+0x14`, `+0x18`, `+0x30`, `+0x38`, `+0x40 = 1`, `+0x88 = 1`, `+0x90`, `+0x9C = 2*cch + 0x52`, `+0xA0 = pdo`), copy GUID `0x150a8` (if `alt_guid != 0`) or `0x15098` into `out[+0x78]`, OR flag bits `0x2`/`0x4`/`0x8` into `out.u32[+0x98]`, copy `2*cch` string bytes from `ext.ptr[+0x30]` to `out[+0xA8]`, and NUL-terminate at `out + 0xA8 + 2*cch`.
 
 ### `NT-BATCH87-0022` — `0x47e424` (`sub_14047e424`, `.text`, 343 B `.pdata`, `argc = 5` **`GT4`**)
 - **Purpose:** Box-filters (downscales) a 1-bpp MSB-first monochrome bitmap by factor `(scale_x, scale_y)` into a 32-bpp BGRA bitmap blending `(colors.bg, colors.fg)`.
 - **Signature:** `fn(src: *const SrcBitmap, dst: *mut DstBitmap, scale_x: u32, scale_y: u32, colors: *const ColorPair) -> ()`
-- **Behavior:** Fill `dst` with `colors.bg` via `H11` (`0x47ed58`). For each destination pixel `(x, y)`, count set bits in the `(scale_x × scale_y)` source tile (byte `bit_idx >> 3`, mask `0x80 >> (bit_idx & 7)`). Compute `alpha = (set_bits * 255) / (scale_x * scale_y)`, blend via `H10(colors.bg, colors.fg, alpha)`, and write `(b, g, r, 0xFF)` to `dst`.
+- **Behavior:** Bitmap header layout for both `SrcBitmap` and `DstBitmap`: **`+0x00 u32 height`, `+0x04 u32 width`, `+0x08 u32 bpp` (`24`/`32`), `+0x10 u32 flags`, `+0x18 *mut u8 bits_ptr`**. `ColorPair`: `+0x00 u32 bg`, `+0x04 u32 fg`. Fill `dst` with `colors.bg` via `H11` (`0x47ed58`). For `y in 0..dst.height`, `x in 0..(src.width / scale_y)` *(note: `0022` divides `src.u32[+0x04]` by `scale_y` and writes `dst.bits_ptr + (y * dst.width + x) * 4`)*, count set bits in the `(scale_x × scale_y)` tile starting at `bit_idx = (y * scale_y + dy) * src.width + x * scale_x` (byte `bit_idx >> 3`, mask `0x80 >> (bit_idx & 7)`). Compute `alpha = (set_bits * 255) / (scale_x * scale_y)`, blend via `H10(colors.bg, colors.fg, alpha)`, and write `(b, g, r, 0xFF)` to `dst`.
 
 ### `NT-BATCH87-0023` — `0xaa9f50` (`sub_140aa9f50`, `PAGE`, 337 B `.pdata`, `argc = 3`)
-- **Purpose:** Checks whether all non-null resources in a candidate `IO_RESOURCE_LIST` (`req.u32[0] == 1`) are contained within the device node's assigned `CM_RESOURCE_LIST` (`dev_node.ptr[+0x220]`).
+- **Purpose:** Checks assigned `CM_RESOURCE_LIST` (`dev_node.ptr[+0x220]`) descriptors against a candidate single-list `CM_RESOURCE_LIST` (`req.u32[+0x00] == 1`).
 - **Signature:** `fn(dev_node: *const DeviceNode, req: *const IoResourceReq, out_partial: *mut u32) -> bool`
-- **Behavior:** Zero `*out_partial`. Return `false` if `req.u32[0] != 1` or `dev_node.ptr[+0x220] == NULL`. Walk each list and descriptor (types `0` and `>= 8` skipped; type `5` carries extra `u32[+0x04]` byte size). For each descriptor of type `1..=4, 6, 7`, compare against matching descriptors in `req` using `H38` (`0xaaa0a8`). If at least one type-matched descriptor existed yet none contained it, set `*out_partial = 1` and return `false`. Return `true` only if no candidate descriptor was rejected.
+- **Behavior:** Zero `*out_partial`. Return `false` if `req.u32[+0x00] != 1` or `dev_node.ptr[+0x220] == NULL` or `assigned.u32[+0x00] == 0`. Walk `assigned` (`+0x00 u32 list_count`, full lists starting at `+0x04`, each full list has `u32 desc_count` at `+0x0C` and descriptors at `+0x10`) and `req` (`u32 desc_count` at `+0x10`, descriptors at `+0x14`). Each `CM_PARTIAL_RESOURCE_DESCRIPTOR` has base stride **`20 B` (`0x14`)**: `+0x00 u8 Type`, `+0x01 u8 ShareDisposition`, `+0x02 u16 Flags`; `Type == 5` adds `desc.u32[+0x04]` bytes (`0x14 + extra`). Skip assigned descriptors with `Type == 0`, `Type == 5`, or `Type >= 8`. For `Type in {1, 2, 3, 4, 6, 7}`, compare against every matching-type descriptor in `req` using `H38` (`0xaaa0a8`). If at least one `req` descriptor matched `Type` yet none contained it, set `*out_partial = 1` and return `false`. If **no** `req` descriptor had that `Type`, return **`true`** immediately. If the loop completes with every checked descriptor contained, return **`false`** (`*out_partial = 0`).
 
 ### `NT-BATCH87-0024` — `0x3ff2d4` (`sub_1403ff2d4`, `.text`, 337 B `.pdata`, `argc = 3`)
 - **Purpose:** Remaps a source `KAFFINITY_EX` mask into a destination `KAFFINITY_EX` using global index table `g_f22ad8` and `(group, bit)` pair table `g_fcd2a0`.
@@ -395,7 +395,7 @@
 ### `NT-BATCH87-0025` — `0x483b38` (`sub_140483b38`, `.text`, 322 B `.pdata`, `argc = 5` **`GT4`**)
 - **Purpose:** Selects up to `capacity` pointers to the smallest-key (`word & 0x1FFF`) entries matching `class_mask` and `<= max_key` from `table`.
 - **Signature:** `fn(table: *const EntryTable, out_ptrs: *mut *const u16, capacity: u32, max_key: u32, class_mask: u32) -> u32`
-- **Behavior:** Fill `out_ptrs[0..capacity]` with pointer to a local sentinel `u16 = 0x1FFF` via `rep stosq`. For each `i in 0..table.u32[+0x314]`, read `key = entry & 0x1FFF` (skip `0` or `> max_key`), compute `cls = (table.u8[+0x308] != 0) ? 0 : (entry >> 13)`. Require `(class_mask & (1 << cls)) != 0` and `i != table.u32[+0x658 + 16*cls]`. Insertion-sort `&entry` into `out_ptrs` via `memmove`; once full, tighten `max_key = (out_ptrs[capacity - 1] & 0x1FFF) - 1`. Return count of inserted entries.
+- **Behavior:** Fill `out_ptrs[0..capacity]` with pointer to a local sentinel `u16 = 0x1FFF` via `rep stosq` (skipped if `out_ptrs > out_ptrs.wrapping_add(capacity * 8)`). For each `i in 0..table.u32[+0x314]`, read `entry = table.ptr[+0x578][i]` (`*const u16` pointer at **`table + 0x578`**), compute `key = entry & 0x1FFF` (skip `0` or `> max_key`), compute `cls = (table.u8[+0x308] != 0) ? 0 : (entry >> 13)`. Require `(class_mask & (1 << cls)) != 0` and `i != table.u32[+0x658 + 16*cls]`. Insertion-sort `&entry` into `out_ptrs` via `memmove`; once full, tighten `max_key = (*out_ptrs[capacity - 1] & 0x1FFF) - 1`. Return count of inserted entries.
 
 ### `NT-BATCH87-0026` — `0xab2608` (`sub_140ab2608`, `PAGE`, 321 B `.pdata`, `argc = 2`)
 - **Purpose:** Deep inequality comparator between two device/driver identity descriptors (`returns true if different`).
@@ -410,7 +410,10 @@
 ### `NT-BATCH87-0028` — `0x376420` (`sub_140376420`, `.text`, 321 B `.pdata`, `argc = 3`)
 - **Purpose:** Returns `true` if available headroom or aggregated tier capacity meets or exceeds `threshold`.
 - **Signature:** `fn(ctx: *const CapCtx, skip_diff: u32, threshold: u64) -> bool`
-- **Behavior:** If `skip_diff == 0`, compute saturating difference `max(ctx.u64[+0x4BC0] - ctx.u64[+0x4CA0], 0)`; if `>= threshold`, return `true`. Otherwise iterate `ctx.u32[+0x4858]` tier pointers at `ctx + 0x4860`, capping each entry's `u32[+0x0C]` by its indexed `0x58`-byte bucket at `ctx + (0x30 + (flags & 0xF)) * 0x58` (and skipping `flags & 0x40` entries when `ctx.u32[+0x4C4] != 0 || H12(ctx) != 0`). Return `true` as soon as running sum `>= threshold`, else `false`.
+- **Behavior:** If `skip_diff == 0`, compute saturating difference `max(ctx.u64[+0x4BC0] - ctx.u64[+0x4CA0], 0)`; if `>= threshold`, return `true`. Otherwise iterate `i in 0..ctx.u32[+0x4858]` over tier pointers `entry = ctx.ptr[+0x4860 + 8*i]` (`TierEntry`: `+0x00 u32 floor`, `+0x04 u32 limit`, `+0x0C u32 amount`, `+0xAC u16 flags`). Bucket `k = flags & 0xF` supplies `bucket_cap = ctx.u64[(0x30 + k) * 0x58]` (`ctx + 0x1080 + 0x58 * k`).
+  - If `flags & 0x40`: skip if `ctx.u32[+0x4C4] != 0 || H12(ctx) != 0`; else let `clamped = min((ctx.u64[+0x41C8] + 0x3FFFF) & !0x3FFFF, ctx.u32[+0x4BC] as u64)`, `amt = amount.wrapping_add(if clamped > floor { clamped - floor } else { 0 })` (`u32`), capped by `ctx.u64[+0x1000] + bucket_cap`.
+  - Else: `amt = amount as u64`, capped by `bucket_cap` when `flags & 0x10`.
+  - Add `amt` to running sum and return `true` as soon as sum `>= threshold`, else `false`.
 
 ### `NT-BATCH87-0029` — `0x9253c8` (`sub_1409253c8`, `PAGE`, 316 B `.pdata`, `argc = 1`)
 - **Purpose:** Allocates four Cache Manager pool buffers (`'CcPh'`, `'CcPh'`, `'CcPM'`, `'CcPW'`) for `ctx`.
@@ -432,18 +435,18 @@
 
 | ID / RVA | `.pdata` | `argc` | Contract |
 |---|---:|---:|---|
-| `H01` `0x26c3b0` | 198 B | **6 (`GT4`)** | Extracts 3-tier masked bitmask triple from `ctx.ptr[+0xC0]` for `(grp, row, sub)`; falls back to `ctx.u64[+0x80] & mask` (returning `1`) if tier-2 empty, else `0`. |
+| `H01` `0x26c3b0` | 198 B | **6 (`GT4`)** | Indexes `ctx.ptr[+0xC0]` by `idx = (2*row + sub)*ctx.u8[+0xB9] + grp` with **stride `24 B`** (`[u64; 3]` at `+0x00, +0x08, +0x10`). Computes `c2=t2, c1=t1&c2, c0=t0&c1`, masks by `active_mask`; if `m2==0` fills `[ctx.u64[+0x80]&mask; 3]` and returns `1`, else propagates non-zero fallback (`m1==0 -> [m2,m2,m2]`, `m0==0 -> [m1,m1,m2]`) and returns `0`. |
 | `H02` `0x26c600` | 92 B | 2 | Returns bitmask of all set bits in `mask: u64` achieving the **minimum** byte value in `weights[0..64]`. |
 | `H03` `0x3be258` | 19 B | 2 | Returns `true` iff `range.u32[0] <= *val <= range.u32[1]`. |
-| `H04` `0x41b0d0` | 54 B | 4 | Selects 64-byte weight table at `ctx.ptr[+0xD0]` (for `mode in {3, 4}`) or `ctx.ptr[+0xC8]` (otherwise), then calls `H05`. |
+| `H04` `0x41b0d0` | 54 B | 4 | Selects 64-byte weight table at `(ctx.ptr[+0xD0] if mode in {3,4} else ctx.ptr[+0xC8]) + grp*64`, then calls `H05`. |
 | `H05` `0x41b3f0` | 92 B | 2 | Returns bitmask of all set bits in `mask: u64` achieving the **maximum** byte value in `weights[0..64]`. |
-| `H06` `0x421130` | 57 B | 2 | Reads 12-byte `{ptr, len}` SID entry at `token.u32[+0xD0]`; falls back to `{g_f04de0, 0x60}` if index is `-1` or base `NULL`. |
+| `H06` `0x421130` | 57 B | 2 | Indexes 16-byte `SID_AND_ATTRIBUTES` array at `token.ptr[+0x98]` by `token.u32[+0xD0]`, copying 12 B (`+0x00 u64 ptr`, `+0x08 u32 attrs/len`); falls back to `{g_f04de0, 0x60}` if index is `-1` or entry address is `NULL`. |
 | `H07` `0x4415f0` | 41 B | 3 | Checked `u64` multiply `(a, b, out) -> NTSTATUS` (`0` or `0xC0000095`, writes `!0` on overflow). |
 | `H08` `0x44f448` | 92 B | 1 | Returns `true` if `token.u64[+0x40] & 0x1120160684 != 0` or any of `token.u32[+0x7C]` group SIDs passes `RtlIsElevatedRid` (`0x9d43c0`). |
 | `H09` `0x47a004` | 35 B | 1 | Maps `token.ptr[+0xD8].u32[+0x28]` flags to `3` (`& 4`), `2` (`& 2`), else `1`. |
 | `H10` `0x47e584` | 228 B | 3 | Per-channel RGB alpha blend `(dst_rgb, src_rgb, alpha_u8) -> rgb` using exact magic multiply `0x80808081 >> 39` (truncating `/ 255`). |
-| `H11` `0x47ed58` | 88 B | 2 | Fills `w * h` pixels of `dst` (24-bpp or 32-bpp) with `color` and clears flag bit `0x10` at `dst.u32[+0x10]`. |
-| `H12` `0x4af74c` | 110 B | 1 | Checks if `ctx.u32[+0x4B4]` sentinel entry has `u32[+0x0C] == 0`, `u32[0] >= u32[+4]`, and aligned cap vs `ctx.u32[+0x4D0]`. |
+| `H11` `0x47ed58` | 88 B | 2 | Fills `h * w` pixels of `dst` (`+0x00 h`, `+0x04 w`, `+0x08 bpp` `24`/`32`, `+0x18 bits_ptr`) with `color` and clears flag bit `0x10` at `dst.u32[+0x10]`. |
+| `H12` `0x4af74c` | 110 B | 1 | If `ctx.i32[+0x4B4] == -1`, returns `0`. Loads `entry = ctx.ptr[+0x4860 + 8*idx]`; requires `entry.u32[+0x0C] == 0` and `entry.u32[+0x00] >= entry.u32[+0x04]`. Computes `clamped = min((ctx.u64[+0x41C8] + 0x3FFFF) & !0x3FFFF, ctx.u32[+0x4BC] as u64)`; returns `1` if `clamped <= entry.u32[+0x04]`, else `ctx.u32[+0x4D0] != 0`. |
 | `H13` `0x4f87f4` | 8 B | 0 | Returns `g_fc53e0: u32` (`1`). |
 | `H14` `0x4f93e0` | 46 B | 3 | Reads 2 bytes via `NT-BATCH86-H08` (`0x470b8c`) and byte-swaps big-endian `u16` to host order. |
 | `H15` `0x5257f4` | 15 B | 1 | Wrapper forwarding `n` to `H16`. |
@@ -453,13 +456,13 @@
 | `H19` `0x559a5c` | 72 B | 3 | Searches `block.u32[+0x20..]` (`count = block.u32[+0x0C]`) for `id`, outputting index; else `0xC0000225`. |
 | `H20` `0x559aac` | 79 B | 3 | Searches `block.u32[+0x20 + 4*cnt_a..]` (`count = block.u32[+0x10]`) for `id`, outputting index; else `0xC0000225`. |
 | `H21` `0x559b04` | 100 B | 2 | Mode-to-type compatibility predicate: `mode 6->true; 4->t<=2; 5->t in 3..=5; 0->t<2; 1->t in {3,4}; 2->t in {0,2}; 3->t in {1,3}; else false`. |
-| `H22` `0x593ee0` | 219 B | **5 (`GT4`)** | Calls `RtlSetBitsEx` (`0x3e44d0`) on `bitmap`, then applies `op_flags` bits `0x10..0x800` across secondary bitmaps in `ctx` (using `RtlSetBitsEx`/`RtlClearBitsEx`). |
+| `H22` `0x593ee0` | 219 B | **5 (`GT4`)** | Calls `RtlSetBitsEx(bitmap, start_bit, bit_count)`. If `ctx != NULL && (op_flags & 0xFF0) != 0`: `stride = (((ctx.u64[+0x30] + 7) >> 3) + 7) & !7`, `limit = ctx.u64[+0x20] - 0x2000`, `bits = (op_flags >> 4) & 0xFF`, `off = 0x38`. While `bits != 0`: `off += stride`; break if `off + stride > limit`; `sec_buf = ctx + off`. If `bits & 1` (`0x010<<i`) -> `RtlSetBitsEx`; else if `bits & 0x10` (`0x100<<i`) -> `RtlClearBitsEx` and `bits &= !0x10`; `bits >>= 1`. |
 | `H23` `0x5eb544` | 42 B | 2 | Scans UTF-16LE slice backwards for `'@'`; returns `idx + 1` if found, else `cch`. |
 | `H24` `0x6626a8` | 218 B | 3 | Parses `"-<digits>-<digits>"` suffix (1-byte or 2-byte stride from `desc.u8[+0x0A]`) into two `u8` values; returns `bool` (`false` if trailing segment empty). |
-| `H25` `0x662c78` | 78 B | 3 | Allocates next namespace slot (`u16[+0xAC]`), calls `NT-BATCH86-0009` with `key2_flags = 1`, increments header count. |
-| `H26` `0x662ccc` | 76 B | 2 | Allocates next primary slot (`u16[+0xDC]`), calls `NT-BATCH86-0009`, increments header count. |
-| `H27` `0x662d20` | 241 B | 3 | Allocates next value slot (`u16[+0xD0]`), inserts via `NT-BATCH86-0009`, copies string payload via `memmove` (`0x80000005` if out of space). |
-| `H28` `0x662e18` | 161 B | 3 | Allocates next extension slot (`u16[+0xC4]`), inserts via `NT-BATCH86-0009`, parses version suffix via `H24` (`0xC000000D` on failure). |
+| `H25` `0x662c78` | 78 B | 3 | Allocates next namespace slot (`dst.u16[+0xAC]`), calls `NT-BATCH86-0009` on `pool + 0x2C` (`key2_flags = 1`), increments `pool.u16[+0x30]`. |
+| `H26` `0x662ccc` | 76 B | 2 | Allocates next primary slot (`dst.u16[+0xDC]`), calls `NT-BATCH86-0009` on `pool + 0x50` (`key2_flags = (pool.u8[+0x59] >> 1) & 1`), increments `pool.u16[+0x54]`. |
+| `H27` `0x662d20` | 241 B | 3 | Allocates next value slot (`dst.u16[+0xD0]`), inserts via `NT-BATCH86-0009` on `pool + 0x5C` (`key2_flags = (pool.u8[+0x65] >> 1) & 1`), copies UTF-16 bytes (`cch * 2`) to `pool + pool.u32[+0x24] - pool.u16[+0x12] + dst.u32[+0x58]` (cap `dst.u32[+0xF0]`, else `0x80000005`), stores `(+0x04 u32 off, +0x08 u16 cch)`, increments `pool.u16[+0x60]`. |
+| `H28` `0x662e18` | 161 B | 3 | Allocates next extension slot (`dst.u16[+0xC4]`), inserts via `NT-BATCH86-0009` on `pool + 0x44` (`key2_flags = 0`), parses version suffix into `(+0x08 u8, +0x09 u8)` via `H24` (`0xC000000D` on failure), increments `pool.u16[+0x48]`. |
 | `H29` `0x6a7144` | 130 B | **5 (`GT4`)** | Decodes `0xEB 0xF9` + `0xE9 rel32` hotpatch trampoline target relative to `image_base`; returns slot index (`QUIRK-BATCH87-0002`), `-1` (invalid), or `-2` (2-byte match). |
 | `H30` `0x73ca4c` | 139 B | 3 | Measures both NUL-terminated UTF-16LE strings via `H37`; if lengths match, compares via `RtlCompareUnicodeStrings` (`0x95d240`). |
 | `H31` `0x79886c` | 143 B | 2 | Rewinds chunked stream reader by `dist: u32` bytes across prior `{base, len}` chunks; returns `bool`. |
@@ -469,7 +472,7 @@
 | `H35` `0x8f7304` | 91 B | 2 | Loops `count` `0x30`-byte property descriptors, requiring `u32[+0x14] == 0` and `NT-BATCH86-0011 >= 0`; else `0xC000000D`. |
 | `H36` `0x965b00` | 379 B | 1 | Scans UTF-16LE string for any of the 7 SDDL prefixes (`0x12c14..0x12c44`) preceded by `'('` (ignoring spaces) and followed by `';'` (ignoring spaces). |
 | `H37` `0xa59ee0` | 173 B | 3 | Bounded `wcsnlen` for multi-SZ/UTF-16LE string returning length including terminator (`0`, `0xC000000D`, or `0xC0000095`). |
-| `H38` `0xaaa0a8` | 224 B | 2 | Tests whether resource `a` is contained within resource `b` (matching `ShareDisposition` `+0x01` and `Flags` `+0x02`), decoding memory/IO spans via `RtlCmDecodeMemIoResource`. |
+| `H38` `0xaaa0a8` | 224 B | 2 | Tests whether resource `a` is contained within resource `b` (matching `ShareDisposition` `+0x01` and `Flags` `+0x02`): types `1,3,7` via `RtlCmDecodeMemIoResource` (`start..=start+len-1`), type `2` (`u32[+0x08]` equality), type `4` (`u32[+0x04]` equality), type `6` (`u32[+0x04]..=u32[+0x04]+u32[+0x08]-1`). |
 | `H39` `0xc606f8` | 29 B | 1 | When `node.u64[+0x10] == -1`, clears bit `0x1E` and sets bit `0x1F` in `node.ptr[+0x28].u32[+0x18]`. |
 
 ---
@@ -483,6 +486,7 @@
 - **`QUIRK-BATCH87-0004` (`0x6a6f58`, `0x8d7ee8`):** High/sparse stack arity — `0x6a6f58` skips `arg9..arg13` and reads `out_hit: *mut u8` from `entry_rsp + 0x70` (`arg14`); `0x8d7ee8` takes 13 contiguous arguments (`arg5..arg13` at `entry_rsp + 0x28..0x68`).
 - **`QUIRK-BATCH87-0005` (`0x47e584`):** Channel alpha blend uses magic-multiply division by `255` (`mul 0x80808081 >> 39`) separately on `src * alpha` and `dst * (255 - alpha)` without rounding bias.
 - **`QUIRK-BATCH87-0006` (MSVC inter-block `0xcc` padding):** 14 main functions (`0005`, `0007`, `0008`, `0009`, `0013`, `0014`, `0015`, `0020`, `0021`, `0022`, `0024`, `0025`, `0027`, `0029`) and 18 helpers contain single-byte `0xcc` (`int3`) alignment padding strictly after an unconditional `ret` with zero incoming branch references (verified programmatically).
+- **`QUIRK-BATCH87-0007` (`0x5592b0` Pass 2 search helper mismatch):** When `id_a != 0xFFFFFFFF && id_b == 0xFFFFFFFF`, Pass 1 searches row IDs via `H19` (`0x559a5c`), whereas Pass 2 (`0x55965a`) searches column IDs via `H20` (`0x559aac`).
 
 ### 5.2 Python-Verified Test Vectors
 
@@ -503,3 +507,58 @@
 | `NT-BATCH87-0020` global `0x1a718` | 16-byte GUID | `{e71254e9-c1b9-4940-ab76-909703a4320f}` |
 | `NT-BATCH87-0021` globals `0x15098/0x150a8` | 16-byte GUIDs | `{cb3a400e-46f0-11d0-b08f-00609713053f}` / `{cb3a400f-46f0-11d0-b08f-00609713053f}` |
 | `NT-BATCH87-H36` table `0x12c14..0x12c44` | 7 UTF-16LE tokens | `XA`, `XD`, `RA`, `FL`, `SP`, `ZA`, `XU` |
+
+---
+
+## 6. Verified Internal Struct Layout Addendum (`target-binary-fact`)
+
+All offsets below were spot-checked directly against Win11 26H2 `ntoskrnl.exe` build `10.0.26100.9457` (`ImageBase: 0x140000000`).
+
+### 6.1 `0002` / `0004` / `H25..H28` (`NsInput`, `RedirInput`, `NsBuilder`, `PoolHeader`)
+
+| Struct | Offset | Type / Size | Field / Formula |
+|---|---:|---|---|
+| `NsInput` (`0002`) | `+0x08` | `u32` | Primary header string byte offset (relative to `src`) |
+| `NsInput` (`0002`) | `+0x0C` | `u32` | Namespace entry array byte offset (stride `20 B`) |
+| `NsInput` (`0002`) | `+0x10` | `u16` | Primary header string `cch` (`is_utf16 = 0` in `KeyStruct`) |
+| `NsInput` (`0002`) | `+0x12` | `u16` | Namespace entry count |
+| `NsEntry` (`20 B`) | `+0x00` / `+0x04` / `+0x08` / `+0x0A` / `+0x0C` / `+0x11` | `u32` / `u32` / `u16` / `u16` / `u32` / `u8` | `name_off`, `children_off` (stride `16 B`), `name_cch`, `child_count`, `meta` (`kind==2`), `flags` (`& 4` -> `ext_rec+0x0A |= 4`) |
+| `NsChild` (`16 B`) | `+0x00` / `+0x08` / `+0x0A` | `u32` / `u16` / `u16` | `val_off`, `val_cch` (`is_utf16 = 1`), `has_host` (`!= 0` creates host rec) |
+| `RedirInput` (`0004`) | `+0x0C` / `+0x10` | `u32` / `u32` | `entry_count`, `entries_off` (stride `24 B`) |
+| `RedirEntry` (`24 B`) | `+0x00` / `+0x04` / `+0x08` / `+0x10` / `+0x14` | `u32` × 5 | `flags` (`& 4` = primary), `str_off`, `str_bytes` (`cch = >> 1`), `children_off` (stride `20 B`), `child_count` |
+| `RedirChild` (`20 B`) | `+0x04` / `+0x0C` / `+0x10` | `u32` × 3 | `link_host`, `name_off`, `name_bytes` (`cch = >> 1`) |
+| `NsBuilder` | `+0x10` | `u8` | `has_backref` flag |
+| `NsBuilder` | `+0x20` / `+0x28` | `*mut PoolHeader` / `*mut u8` | `pool`, `backref_base` |
+| `NsBuilder` | `+0x58` / `+0x9C` / `+0xF0` | `u32` × 3 | `str_cursor` (bytes), `host_cursor` (bytes, `+= 0x10`, `idx = >> 4`), `str_capacity` (bytes) |
+| `NsBuilder` | `+0xAC` / `+0xB8` / `+0xC4` / `+0xD0` / `+0xDC` | `u16` × 5 | Next slot indices: `ns` (`H25`), `v2` (`0002`), `ext` (`H28`), `val` (`H27`), `primary` (`H26`) |
+| `PoolHeader` | `+0x02` / `+0x12` / `+0x24` | `u8` / `u16` / `u32` | `hash_flags` (`& 8` skip_ranges, `& 0x10` skip_prefix), `base_adj` (subtracted from table offsets), `str_pool_off` |
+| `PoolHeader` buckets (`12 B` each) | `+0x2C` / `+0x38` / `+0x44` / `+0x50` / `+0x5C` | `BucketHeader` | `ns`, `v2`, `ext`, `primary`, `val` (`+0x00 u32 recs_off`, `+0x04 u16 count`, `+0x08 u8 rec_size`, `+0x09 u8 flags`, `+0x0B u8 hash_mult`; addr = `pool + recs_off - base_adj + idx * rec_size`) |
+| `PoolHeader` host array | `+0x68` / `+0x72` | `u32` / `u16` | `host_arr_off`, `host_stride` (addr = `pool + host_arr_off - base_adj + idx * host_stride`) |
+| `ns_rec` / `v2_rec` / `ext_rec` / `val_rec` / `host_rec` | per-bucket | various | `ns_rec`: `+0x00 h2`, `+0x04 u16 val_idx`, `+0x06 u16 host_head`, `+0x08 u16 host_cnt`, `+0x0A u8 flags`; `v2_rec`: `+0x00 h2`, `+0x04 u16 ns_idx`, `+0x06 u8 flags`, `+0x08 u32 meta`; `ext_rec`: `+0x00 h2`, `+0x04 u16 ns_idx`, `+0x08 u8 maj`, `+0x09 u8 min`, `+0x0A u8 flags`; `val_rec`: `+0x00 h2`, `+0x04 u32 str_off`, `+0x08 u16 str_cch`; `host_rec` (`16 B`): `+0x00 u16 next`, `+0x04 u32 val_off`, `+0x08 u32 ns_val_off`, `+0x0C u16 val_cch`, `+0x0E u16 ns_val_cch` |
+
+### 6.2 `0003` (`MatrixRoot`, `MatrixBlock`, `OutRec`)
+
+| Struct | Offset | Type | Field |
+|---|---:|---|---|
+| `MatrixRoot` | `+0x04` / `+0x10` | `u32` / `u32` | `block_count`, `first_block_off` (relative to `root`) |
+| `MatrixBlock` | `+0x00` / `+0x04` / `+0x08` / `+0x09` / `+0x0A` / `+0x0C` / `+0x10` / `+0x18` | `u32`/`u32`/`u8`/`u8`/`u8`/`u32`/`u32`/`u64` | `block_size`, `block_kind`, `flags`, `block_type`, `tag`, `row_count`, `col_count`, `cell_scale` |
+| `MatrixBlock` arrays | `+0x20` / `+0x20+4*R` / `+0x20+4*(R+C)` | `u32[R]` / `u32[C]` / `u16[R*C]` | `row_ids`, `col_ids`, row-major `cells` |
+| `OutBuf` / `OutRec` (`32 B` at `out_buf + 0x08`) | `hdr+0x00`; rec `+0x00` / `+0x04` / `+0x08` / `+0x0C` / `+0x10` / `+0x11` / `+0x18` | `u32`; `u32`/`u32`/`u32`/`u32`/`u8`/`u8`/`u64` | `count`; `row_ext_id`, `col_ext_id`, `block_kind`, `sub_a`, `flags_b01`, `tag`, `scaled_cell` |
+
+### 6.3 Summary of Other Spot-Checked Offsets
+
+| Item | Verified Layout / Formula |
+|---|---|
+| `0001` (`0x796418`) | `LzWork`: `+0x00 *const u16 hdr_ptr`, `+0x08..+0x17 [u32;4] lru`, `+0x1258` lit table buf, `+0x5258` dist table buf. `BitReader`: `+0x00 u64 bits_rem`, `+0x08 u64 bit_buf`, `+0x10 u32 avail_bits`, `+0x18 ChunkReader`. `arg7` (`out_len`) of `0x797e24` is unused (overwritten inside callee). |
+| `0007` / `H01` / `H04` | `ctx.ptr[+0xC0]` triple stride **`24 B`** (`[u64; 3]` at `+0x00, +0x08, +0x10`), index `(2*row + sub)*ctx.u8[+0xB9] + grp`. `g_f22994 == 3` -> `H05` (max), all others (`0,1,2,>=4`) -> `H02` (min). |
+| `0008` (`0x3bd358`) | `EpochObj`: `+0x50 *const GroupMaskTable` (`+0x00 u16 cnt`, `+0x08+8*g u64 mask`), `+0xB8 *mut EpochState`. `EpochState`: `+0x00 u32 epoch_word`, `+0x04 RangePair8`, `+0x0C u32 flags`, `+0x10+2*g u16 bsf`, `+0x50+2*g u16 start_proc`, `+0xD0 u16 cached_cnt`, `+0xD8+8*g u64 mask`. |
+| `0012` / `H06` / `H08` | `TokenCtx.ptr[+0x98]` = `SID_AND_ATTRIBUTES` array (`16 B` stride); `H06` copies `12 B` (`+0x00 u64`, `+0x08 u32`). |
+| `0016` (`0x69f2d0`) | `base_y = (font.i16[+0x52] as i32) + (font.i16[+0x54] as i32)` (from `font`, NOT `metrics+0x0E`). `GlyphMetrics`: `+0x0A i32 x_max`, `+0x12 i32 x_min`, `+0x18 u16 cursor`, `+0x32 *mut i32 x_out`, `+0x3A *mut i32 y_out`. |
+| `0018` / `H29` | Block header `4 B` (`u32`). `stride_u32 = H27(dir)` (`stride_u32 * 4` bytes). Entry: `+0x00 u32 entry_rva`, `+0x08` optional `expected_2b` when `stride_u32 != 2`. `slot_table` stride `8 B` (low `u32` checked). |
+| `0020` (`0x4850f8`) | Header: `+0x0A u16 count`, `+0x14 u32 total_size`, `+0x80` array. Entry (`0x48 B`): `+0x00 u32 offset`, `+0x04 u32 size`, `+0x10 GUID (16 B)`. |
+| `0021` (`0x8d7ee8`) | `ext = *(pdo.ptr[+0x138] + 0x28)`; inline `UNICODE_STRING` at `ext + 0x28` (`+0x28 u16 Length`, `+0x30 *const u16 Buffer`). |
+| `0022` / `H11` | `SrcBitmap` / `DstBitmap`: **`+0x00 u32 height`, `+0x04 u32 width`**, `+0x08 u32 bpp`, `+0x10 u32 flags`, `+0x18 *mut u8 bits_ptr`. |
+| `0023` / `H38` | `CM_PARTIAL_RESOURCE_DESCRIPTOR` base stride `20 B` (`0x14`; `Type == 5` adds `u32[+0x04]`): `+0x00 u8 Type`, `+0x01 u8 ShareDisposition`, `+0x02 u16 Flags`. Returns `true` if an assigned type has no match in `req`, `false` + `*out_partial=1` if type matched but not contained, `false` + `*out_partial=0` if all matched/empty/invalid. |
+| `0025` (`0x483b38`) | `EntryTable`: `+0x308 u8 flat_class`, `+0x314 u32 count`, **`+0x578 *const u16 entries_ptr`**, `+0x658 + 16*cls u32 skip_idx`. |
+| `0028` / `H12` | `CapCtx`: `+0x4B4 i32 sentinel_idx`, `+0x4BC u32 cap_limit`, `+0x4C4 u32 skip_flag64`, `+0x4D0 u32 allow_over_limit`, `+0x1000 u64 bonus_cap`, `+0x1080 + 0x58*k u64 bucket_cap`, `+0x41C8 u64 raw_align_val`, `+0x4858 u32 tier_count`, `+0x4860 *const TierEntry[]`, `+0x4BC0 u64 avail_hi`, `+0x4CA0 u64 avail_lo`. `TierEntry`: `+0x00 u32 floor`, `+0x04 u32 limit`, `+0x0C u32 amount`, `+0xAC u16 flags`. |
+| `H22` (`0x593ee0`) | `BitCtx`: `+0x20 u64 ctx_size` (limit `ctx_size - 0x2000`), `+0x30 u64 bit_size` (`stride = (((bit_size+7)>>3)+7)&!7`). Secondary bitmap `i` at `ctx + 0x38 + (i+1)*stride`. `op_flags`: `0x010..0x080` SET `i=0..3`; `0x100..0x800` CLEAR `i=0..3` (else-if, clearing `0x10` in shifted mask). |

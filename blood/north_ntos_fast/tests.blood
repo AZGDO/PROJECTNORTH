@@ -9308,3 +9308,49 @@ test "batch87 QUIRK-BATCH87-0003 working-set bounds clamp & GT4 sanity" {
     assert POOL_TAG_PNPV_B87 == 0x5670_6E50u32
     assert B87_ELEVATED_MASK == 0x0000_0011_2016_0684u64
 }
+
+test "batch87 addendum §6 formulas: LZ match len, hist mode 3, matrix sub_a, H22 stride & op_flags" {
+    // 0001 match-length formula
+    assert b87_lz_match_len_pure(1u32, 0xE8u32, 0u32) == (1u32 + 0x0Fu32 + 0xE8u32)
+    assert b87_lz_match_len_pure(0u32, 0x10u32, 0u32) == 0x1Fu32
+    assert b87_lz_match_len_pure(1u32, 0xE9u32, 1u32) == (2u32 + 1u32 + 1u32 + 0xF6u32)
+    assert b87_lz_match_len_pure(0u32, 0xECu32, 5u32) == (16u32 + 5u32 + 0xF6u32)
+
+    // 0007 mode selector: ONLY g_f22994 == 3 uses H05 (max)
+    assert !b87_hist_use_max_pure(0u8)
+    assert !b87_hist_use_max_pure(1u8)
+    assert !b87_hist_use_max_pure(2u8)
+    assert b87_hist_use_max_pure(3u8)
+    assert !b87_hist_use_max_pure(4u8)
+
+    // 0003 block_type -> (repeats, sub0, sub1)
+    let t0 = b87_matrix_sub_a_pure(0u8)
+    assert t0.0 == 2u32 && t0.1 == 0u32 && t0.2 == 2u32
+    let t1 = b87_matrix_sub_a_pure(1u8)
+    assert t1.0 == 1u32 && t1.1 == 0u32
+    let t2 = b87_matrix_sub_a_pure(2u8)
+    assert t2.0 == 1u32 && t2.1 == 2u32
+    let t3 = b87_matrix_sub_a_pure(3u8)
+    assert t3.0 == 2u32 && t3.1 == 1u32 && t3.2 == 3u32
+    let t4 = b87_matrix_sub_a_pure(4u8)
+    assert t4.0 == 1u32 && t4.1 == 1u32
+    let t5 = b87_matrix_sub_a_pure(5u8)
+    assert t5.0 == 1u32 && t5.1 == 3u32
+    let t6 = b87_matrix_sub_a_pure(6u8)
+    assert t6.0 == 0u32
+
+    // H22 stride: (((bit_size + 7) >> 3) + 7) & !7
+    assert b87_h22_stride_pure(1u64) == 8u64
+    assert b87_h22_stride_pure(64u64) == 8u64
+    assert b87_h22_stride_pure(65u64) == 16u64
+
+    // H22 op_flags: 0x010..0x080 SET, 0x100..0x800 CLEAR (else-if, clears 0x10 in shifted mask)
+    // op_flags = 0x120 -> bits = 0x12: i=0 -> clear (0x10 cleared, >>1 -> 0x01); i=1 -> set (>>1 -> 0)
+    let s0 = b87_h22_op_step_pure(0x12u32)
+    assert s0.0 == 2u8 && s0.1 == 0x01u32
+    let s1 = b87_h22_op_step_pure(s0.1)
+    assert s1.0 == 1u8 && s1.1 == 0u32
+    // op_flags = 0x110 -> bits = 0x11: bit 0 SET takes precedence over bit 4 CLEAR
+    let p0 = b87_h22_op_step_pure(0x11u32)
+    assert p0.0 == 1u8 && p0.1 == 0x08u32
+}
