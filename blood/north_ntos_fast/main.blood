@@ -515,6 +515,7 @@ pub fn main() {
     nb_fast_sub_14051c79c(0u64, 0u64, 0u64, 0u64)
     nb_fast_sub_140521d04(0u64, 0u64, 0u64, 0u64)
     let _ = nb_fast_sub_140907eb0(0u32, 0u64, 0u64, 0u64, 0u64, 0u64, 0u32, 0u32, 0u64, 0u64)
+    let _ = nb_fast_sub_14051f420(0u64, 0u64, 0u64, 0u64)
     }
     }
 }

@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-55 (per analysis/specs/NT-BATCH55-0001.md):
+//   - sub_14051f420 (0x51f420 — .text, 8,861 B nat vs 10,963 B ours, +2,102 B excess):
+//       4-block-batched SSSE3+BMI2 FIPS 180-4 SHA-256 (sibling of 0x51c79c inside 0x51c6f0).
+//       Zero SEH, zero /GS, zero DVRT, zero relocs, zero callees, zero RW globals.
+//       Delegates directly to batch54's shared scalar SHA-256 helper and returns 0.
+
+namespace north_ntos_fast
+
+@export("nb_fast_sub_14051f420")
+@overflow(wrap)
+pub fn nb_fast_sub_14051f420(state_ptr: u64, data_ptr: u64, len: u64, out_rem_ptr: u64) -> u64 needs { Hal } {
+    nb_fast_sub_14051c79c(state_ptr, data_ptr, len, out_rem_ptr)
+    0u64
+}
