@@ -1074,3 +1074,734 @@ test "batch57 G10 Marvin32 vectors" {
     let (r0_8, r1_8) = marvin32_hash_slice_b57(s0, s1, buf, 8u64)
     assert r0_8 == 0x0735c87au32 && r1_8 == 0xc92045bdu32
 }
+
+// ============================================================================
+// Batch-58 Unit Tests (NT-BATCH58-0001 .. NT-BATCH58-0006)
+// Exercises shared pure helpers + slice mirrors of output_core_b58 and
+// input_s_core_b58 against all 30 spec vectors (§5.1 & §5.2) without Hal.
+// ============================================================================
+
+test "batch58 FSM tables 0x1f0a0 and 0x1f930 exact match" {
+    // Non-ASCII and control chars -> OTHER (0); 'n' -> OTHER (0)
+    assert b58_fmt_class(0x00u16) == 0u32
+    assert b58_fmt_class(0x6Eu16) == 0u32 // 'n' unreachable in printf
+    assert b58_fmt_class(0x7Bu16) == 0u32
+    assert b58_fmt_class(0x00A0u16) == 0u32
+    assert b58_fmt_class(0x25u16) == 1u32 // '%'
+    assert b58_fmt_class(0x2Eu16) == 2u32 // '.'
+    assert b58_fmt_class(0x2Au16) == 3u32 // '*'
+    assert b58_fmt_class(0x30u16) == 4u32 // '0'
+    assert b58_fmt_class(0x35u16) == 5u32 // '5'
+    assert b58_fmt_class(0x2Bu16) == 6u32 // '+'
+    assert b58_fmt_class(0x49u16) == 7u32 // 'I'
+    assert b58_fmt_class(0x5Au16) == 8u32 // 'Z'
+    assert b58_fmt_class(0x70u16) == 8u32 // 'p'
+
+    // Non-_s (0x1f0a0, 9 classes x 8 states)
+    let tbl_ns: [u32; 72] = [
+        0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, // OTHER
+        1u32, 0u32, 0u32, 0u32, 0u32, 0u32, 0u32, 1u32, // PERCENT
+        0u32, 4u32, 4u32, 4u32, 0u32, 0u32, 0u32, 0u32, // DOT
+        0u32, 3u32, 3u32, 0u32, 5u32, 0u32, 0u32, 0u32, // STAR
+        0u32, 2u32, 2u32, 3u32, 5u32, 5u32, 0u32, 0u32, // ZERO
+        0u32, 3u32, 3u32, 3u32, 5u32, 5u32, 0u32, 0u32, // DIGIT
+        0u32, 2u32, 2u32, 0u32, 0u32, 0u32, 0u32, 0u32, // FLAG
+        0u32, 6u32, 6u32, 6u32, 6u32, 6u32, 6u32, 0u32, // SIZE
+        0u32, 7u32, 7u32, 7u32, 7u32, 7u32, 7u32, 0u32, // TYPE
+    ]
+    let c: u32 = 0u32
+    while c < 9u32 {
+        let s: u32 = 0u32
+        while s < 8u32 {
+            assert b58_fsm_next(s, c, false) == tbl_ns[(c * 8u32 + s).to_u64()]
+            s = s + 1u32
+        }
+        c = c + 1u32
+    }
+
+    // _s (0x1f930, 9 classes x 9 states)
+    let tbl_s: [u32; 81] = [
+        0u32, 8u32, 8u32, 8u32, 8u32, 8u32, 8u32, 0u32, 0u32, // OTHER
+        1u32, 0u32, 8u32, 8u32, 8u32, 8u32, 8u32, 1u32, 0u32, // PERCENT
+        0u32, 4u32, 4u32, 4u32, 8u32, 8u32, 8u32, 0u32, 0u32, // DOT
+        0u32, 3u32, 3u32, 8u32, 5u32, 8u32, 8u32, 0u32, 0u32, // STAR
+        0u32, 2u32, 2u32, 3u32, 5u32, 5u32, 8u32, 0u32, 0u32, // ZERO
+        0u32, 3u32, 3u32, 3u32, 5u32, 5u32, 8u32, 0u32, 0u32, // DIGIT
+        0u32, 2u32, 2u32, 8u32, 8u32, 8u32, 8u32, 0u32, 0u32, // FLAG
+        0u32, 6u32, 6u32, 6u32, 6u32, 6u32, 6u32, 0u32, 0u32, // SIZE
+        0u32, 7u32, 7u32, 7u32, 7u32, 7u32, 7u32, 0u32, 0u32, // TYPE
+    ]
+    c = 0u32
+    while c < 9u32 {
+        let s: u32 = 0u32
+        while s < 9u32 {
+            assert b58_fsm_next(s, c, true) == tbl_s[(c * 9u32 + s).to_u64()]
+            s = s + 1u32
+        }
+        c = c + 1u32
+    }
+}
+
+test "batch58 whitespace, digit decode, arg width, and NT string validation" {
+    // Narrow vs wide NBSP (U+00A0)
+    assert b58_is_space(0x20u16, false)
+    assert b58_is_space(0x09u16, false)
+    assert b58_is_space(0x0Du16, false)
+    assert !b58_is_space(0x00A0u16, false)
+    assert b58_is_space(0x00A0u16, true)
+    assert !b58_is_space(0x21u16, true)
+
+    // Digit decode across bases 8, 10, 16
+    assert b58_digit_val(0x37u16, 8u32) == 7i32
+    assert b58_digit_val(0x38u16, 8u32) == -1i32
+    assert b58_digit_val(0x39u16, 10u32) == 9i32
+    assert b58_digit_val(0x61u16, 16u32) == 10i32
+    assert b58_digit_val(0x46u16, 16u32) == 15i32
+    assert b58_digit_val(0x67u16, 16u32) == -1i32
+
+    // NT %Z / %wZ / %hZ validation
+    assert b58_validate_nt_str(10u16, 12u16, 0x1000u64, true) == 5i32
+    assert b58_validate_nt_str(10u16, 13u16, 0x1000u64, true) == 5i32 // odd MaxLen allowed
+    assert b58_validate_nt_str(5u16, 8u16, 0x1000u64, true) == -1i32  // odd Len rejected
+    assert b58_validate_nt_str(10u16, 12u16, 0x1001u64, true) == -1i32 // unaligned buf rejected
+    assert b58_validate_nt_str(10u16, 8u16, 0x1000u64, true) == -1i32  // MaxLen < Len rejected
+    assert b58_validate_nt_str(0u16, 0u16, 0u64, true) == -2i32        // NULL buf -> "(null)"
+    assert b58_validate_nt_str(5u16, 8u16, 0x1001u64, false) == 5i32   // narrow odd len+buf ok
+    assert b58_validate_nt_str(9u16, 8u16, 0x1000u64, false) == -1i32  // narrow MaxLen < Len rejected
+
+    // Width rules for narrow vs wide output
+    assert !b58_arg_is_wide(0x63u16, 0u32, false)     // narrow %c
+    assert b58_arg_is_wide(0x43u16, 0u32, false)      // narrow %C -> wide
+    assert !b58_arg_is_wide(0x43u16, 0x10u32, false)  // narrow %hC -> narrow
+    assert b58_arg_is_wide(0x5Au16, 0x100u32, false)  // narrow %wZ -> wide
+    assert !b58_arg_is_wide(0x5Au16, 0u32, false)     // narrow %Z -> narrow
+    assert b58_arg_is_wide(0x5Au16, 0u32, true)       // wide %Z -> wide
+    assert !b58_arg_is_wide(0x5Au16, 0x10u32, true)   // wide %hZ -> narrow
+    assert !b58_arg_is_wide(0x53u16, 0u32, true)      // wide %S -> narrow
+}
+
+@overflow(wrap)
+fn b58_t_out_eq(buf: [u16], len: i32, expected: [u8], elen: i32) -> bool {
+    if len != elen { return false }
+    let i: i32 = 0i32
+    while i < elen {
+        if buf[i.to_u64()] != expected[i.to_u64()].to_u16() { return false }
+        i = i + 1i32
+    }
+    true
+}
+
+@overflow(wrap)
+fn b58_t_put(mut out: [u16], mut pos: [i32], cap: i32, count_only: bool, mut flag: [u32], unit: u16) -> bool {
+    if count_only { return true }
+    let p = pos[0]
+    if p >= cap {
+        flag[0] = flag[0] | 0x20u32
+        return false
+    }
+    out[p.to_u64()] = unit
+    pos[0] = p + 1i32
+    true
+}
+
+// Pure-Blood test harness mirroring output_core_b58 using shared helpers.
+// `str_arg` / `nt_str` support ASCII cross-width and %Z vectors cleanly.
+@overflow(wrap)
+fn b58_t_output(
+    fmt: [u16],
+    fmt_len: i32,
+    args: [u64],
+    str_arg: [u16],
+    str_len: i32,
+    str_is_null: bool,
+    nt_len: u16,
+    nt_max: u16,
+    nt_buf_ptr: u64,
+    out_wide: bool,
+    secure: bool,
+    mut out: [u16],
+    cap: i32,
+    count_only: bool,
+    mut flag: [u32],
+) -> i32 {
+    let pos: [i32; 1] = [0i32; 1]
+    let fp: i32 = 0i32
+    let ap: u64 = 0u64
+    let charsout: i32 = 0i32
+    let state: u32 = 0u32
+    let flags: u32 = 0u32
+    let fldwidth: i32 = 0i32
+    let precision: i32 = -1i32
+
+    while fp < fmt_len {
+        let ch = fmt[fp.to_u64()]
+        if ch == 0u16 { break }
+        fp = fp + 1i32
+        let cls = b58_fmt_class(ch)
+        state = b58_fsm_next(state, cls, secure)
+
+        if state == 8u32 { return -1i32 }
+        else if state == 0u32 {
+            if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, ch) { return -1i32 }
+            charsout = charsout + 1i32
+        } else if state == 1u32 {
+            flags = 0u32; fldwidth = 0i32; precision = -1i32
+        } else if state == 2u32 {
+            flags = flags | b58_flag_bit(ch)
+        } else if state == 3u32 {
+            if ch == 0x2Au16 {
+                let w = args[ap].to_u32().to_i32()
+                ap = ap + 1u64
+                if w < 0i32 { flags = flags | 0x04u32; fldwidth = (0u32 - w.to_u32()).to_i32() }
+                else { fldwidth = w }
+            } else {
+                fldwidth = fldwidth * 10i32 + (ch - 0x30u16).to_i32()
+            }
+        } else if state == 4u32 {
+            precision = 0i32
+        } else if state == 5u32 {
+            if ch == 0x2Au16 {
+                let p = args[ap].to_u32().to_i32()
+                ap = ap + 1u64
+                precision = if p < 0i32 { -1i32 } else { p }
+            } else {
+                precision = precision * 10i32 + (ch - 0x30u16).to_i32()
+            }
+        } else if state == 6u32 {
+            if ch == 0x49u16 {
+                flags = flags | 0x8000u32
+                if fp + 1i32 < fmt_len && fmt[fp.to_u64()] == 0x36u16 && fmt[(fp + 1i32).to_u64()] == 0x34u16 {
+                    fp = fp + 2i32
+                } else if fp + 1i32 < fmt_len && fmt[fp.to_u64()] == 0x33u16 && fmt[(fp + 1i32).to_u64()] == 0x32u16 {
+                    fp = fp + 2i32
+                    flags = flags & (0x8000u32 ^ 0xFFFF_FFFFu32)
+                }
+            } else if ch == 0x6Au16 || ch == 0x74u16 || ch == 0x7Au16 {
+                flags = flags | 0x8000u32
+            } else if ch == 0x6Cu16 {
+                if fp < fmt_len && fmt[fp.to_u64()] == 0x6Cu16 {
+                    fp = fp + 1i32; flags = flags | 0x1000u32
+                } else { flags = flags | 0x20u32 }
+            } else if ch == 0x68u16 {
+                flags = flags | 0x10u32
+            } else if ch == 0x77u16 {
+                flags = flags | 0x100u32
+            }
+        } else if state == 7u32 {
+            let left = (flags & 0x04u32) != 0u32
+            if ch == 0x73u16 || ch == 0x53u16 || ch == 0x5Au16 {
+                let arg_wide = b58_arg_is_wide(ch, flags, out_wide)
+                let use_null = str_is_null
+                let slen: i32 = str_len
+                if ch == 0x5Au16 {
+                    let p_str = args[ap]; ap = ap + 1u64
+                    if p_str == 0u64 {
+                        use_null = true
+                    } else {
+                        let v = b58_validate_nt_str(nt_len, nt_max, nt_buf_ptr, arg_wide)
+                        if v == -1i32 { return -1i32 }
+                        if v == -2i32 { use_null = true } else { slen = v }
+                    }
+                } else {
+                    let s_ptr = args[ap]; ap = ap + 1u64
+                    if s_ptr == 0u64 { use_null = true }
+                }
+                let tlen: i32 = if use_null {
+                    if precision >= 0i32 && precision < 6i32 { precision } else { 6i32 }
+                } else {
+                    if precision >= 0i32 && precision < slen { precision } else { slen }
+                }
+                let pad: i32 = if fldwidth > tlen { fldwidth - tlen } else { 0i32 }
+                if !left {
+                    let k: i32 = 0i32
+                    while k < pad { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, 0x20u16) { return -1i32 }; charsout = charsout + 1i32; k = k + 1i32 }
+                }
+                let k: i32 = 0i32
+                while k < tlen {
+                    let uc = if use_null { b58_null_str_char(k) } else { str_arg[k.to_u64()] }
+                    if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, uc) { return -1i32 }
+                    charsout = charsout + 1i32
+                    k = k + 1i32
+                }
+                if left {
+                    let k: i32 = 0i32
+                    while k < pad { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, 0x20u16) { return -1i32 }; charsout = charsout + 1i32; k = k + 1i32 }
+                }
+            } else if ch == 0x63u16 || ch == 0x43u16 {
+                let raw = args[ap]; ap = ap + 1u64
+                if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, (raw & 0xFFFFu64).to_u16()) { return -1i32 }
+                charsout = charsout + 1i32
+            } else {
+                let radix: u64 = 10u64
+                let upper = false
+                if ch == 0x64u16 || ch == 0x69u16 { flags = flags | 0x40u32 }
+                else if ch == 0x6Fu16 { radix = 8u64 }
+                else if ch == 0x78u16 { radix = 16u64 }
+                else if ch == 0x58u16 { radix = 16u64; upper = true }
+                else if ch == 0x70u16 { flags = flags | 0x8000u32; precision = 16i32; radix = 16u64; upper = true }
+                let raw = args[ap]; ap = ap + 1u64
+                let signed = (flags & 0x40u32) != 0u32
+                let uval: u64 = if (flags & 0x9000u32) != 0u32 { raw }
+                else if (flags & 0x10u32) != 0u32 {
+                    if signed { raw.to_u16().to_i16().to_i64().to_u64() } else { raw & 0xFFFFu64 }
+                } else {
+                    if signed { raw.to_u32().to_i32().to_i64().to_u64() } else { raw & 0xFFFF_FFFFu64 }
+                }
+                if signed && uval.to_i64() < 0i64 { flags = flags | 0x200u32; uval = 0u64 - uval }
+                if precision < 0i32 { precision = 1i32 } else { flags = flags & (0x02u32 ^ 0xFFFF_FFFFu32) }
+                let pfx0: u16 = 0u16
+                let pfx1: u16 = 0u16
+                let pfx_len: i32 = 0i32
+                if signed {
+                    if (flags & 0x200u32) != 0u32 { pfx0 = 0x2Du16; pfx_len = 1i32 }
+                    else if (flags & 0x01u32) != 0u32 { pfx0 = 0x2Bu16; pfx_len = 1i32 }
+                    else if (flags & 0x08u32) != 0u32 { pfx0 = 0x20u16; pfx_len = 1i32 }
+                } else if radix == 16u64 && (flags & 0x80u32) != 0u32 && uval != 0u64 {
+                    pfx0 = 0x30u16; pfx1 = if upper { 0x58u16 } else { 0x78u16 }; pfx_len = 2i32
+                }
+                let digits: [u8; 24] = [0u8; 24]
+                let sig_len = b58_u64_digits_rev(uval, radix, upper, mut digits)
+                let zero_prec: i32 = if precision > sig_len { precision - sig_len } else { 0i32 }
+                if radix == 8u64 && (flags & 0x80u32) != 0u32 {
+                    if zero_prec == 0i32 && (sig_len == 0i32 || digits[(sig_len - 1i32).to_u64()] != 0x30u8) {
+                        zero_prec = 1i32
+                    }
+                }
+                let pad: i32 = if fldwidth > pfx_len + sig_len + zero_prec { fldwidth - (pfx_len + sig_len + zero_prec) } else { 0i32 }
+                let lz = (flags & 0x02u32) != 0u32
+                if !left && !lz {
+                    let k: i32 = 0i32
+                    while k < pad { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, 0x20u16) { return -1i32 }; charsout = charsout + 1i32; k = k + 1i32 }
+                }
+                if pfx_len >= 1i32 { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, pfx0) { return -1i32 }; charsout = charsout + 1i32 }
+                if pfx_len == 2i32 { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, pfx1) { return -1i32 }; charsout = charsout + 1i32 }
+                if !left && lz {
+                    let k: i32 = 0i32
+                    while k < pad { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, 0x30u16) { return -1i32 }; charsout = charsout + 1i32; k = k + 1i32 }
+                }
+                let k: i32 = 0i32
+                while k < zero_prec { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, 0x30u16) { return -1i32 }; charsout = charsout + 1i32; k = k + 1i32 }
+                let d_idx = sig_len
+                while d_idx > 0i32 {
+                    d_idx = d_idx - 1i32
+                    if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, digits[d_idx.to_u64()].to_u16()) { return -1i32 }
+                    charsout = charsout + 1i32
+                }
+                if left {
+                    let k: i32 = 0i32
+                    while k < pad { if !b58_t_put(mut out, mut pos, cap, count_only, mut flag, 0x20u16) { return -1i32 }; charsout = charsout + 1i32; k = k + 1i32 }
+                }
+            }
+        }
+    }
+    if secure && state != 0u32 && state != 7u32 { return -1i32 }
+    charsout
+}
+
+test "batch58 CRT-OUT all 20 spec vectors (§5.1)" {
+    let out: [u16; 80] = [0u16; 80]
+    let fl: [u32; 1] = [0x42u32; 1]
+    let dummy_s: [u16; 1] = [0u16; 1]
+
+    // 1. Basic mix: "%d %u %x %X"
+    let f1: [u16; 11] = [0x25u16, 0x64u16, 0x20u16, 0x25u16, 0x75u16, 0x20u16, 0x25u16, 0x78u16, 0x20u16, 0x25u16, 0x58u16]
+    let a1: [u64; 4] = [0xFFFF_FFFF_FFFF_FFD6u64, 42u64, 0xDEADBEEFu64, 0xCAFEu64]
+    let e1: [u8; 20] = [45u8,52u8,50u8,32u8,52u8,50u8,32u8,100u8,101u8,97u8,100u8,98u8,101u8,101u8,102u8,32u8,67u8,65u8,70u8,69u8]
+    assert b58_t_output(f1, 11i32, a1, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 20i32
+    assert b58_t_out_eq(out, 20i32, e1, 20i32)
+
+    // 2. Flags + width + prec: "%+08d|%-6.3s|%#06x|%#o|%#o"
+    let f2: [u16; 26] = [
+        0x25u16,0x2Bu16,0x30u16,0x38u16,0x64u16,0x7Cu16,
+        0x25u16,0x2Du16,0x36u16,0x2Eu16,0x33u16,0x73u16,0x7Cu16,
+        0x25u16,0x23u16,0x30u16,0x36u16,0x78u16,0x7Cu16,
+        0x25u16,0x23u16,0x6Fu16,0x7Cu16,
+        0x25u16,0x23u16,0x6Fu16,
+    ]
+    let a2: [u64; 5] = [7u64, 1u64, 0x2Au64, 0u64, 0o17u64]
+    let s2: [u16; 6] = [97u16, 98u16, 99u16, 100u16, 101u16, 102u16] // "abcdef"
+    let e2: [u8; 28] = [
+        43u8,48u8,48u8,48u8,48u8,48u8,48u8,55u8,124u8,
+        97u8,98u8,99u8,32u8,32u8,32u8,124u8,
+        48u8,120u8,48u8,48u8,50u8,97u8,124u8,
+        48u8,124u8,
+        48u8,49u8,55u8,
+    ]
+    assert b58_t_output(f2, 26i32, a2, s2, 6i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 28i32
+    assert b58_t_out_eq(out, 28i32, e2, 28i32)
+
+    // 3. Dynamic * neg width: "%*.*d" [-6, 4, 12] -> "0012  "
+    let f3: [u16; 5] = [0x25u16, 0x2Au16, 0x2Eu16, 0x2Au16, 0x64u16]
+    let a3: [u64; 3] = [0xFFFF_FFFF_FFFF_FFFAu64, 4u64, 12u64]
+    let e3: [u8; 6] = [48u8, 48u8, 49u8, 50u8, 32u8, 32u8]
+    assert b58_t_output(f3, 5i32, a3, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 6i32
+    assert b58_t_out_eq(out, 6i32, e3, 6i32)
+
+    // 4. 64-bit I64/ll/z: "%I64d|%llx|%zu"
+    let f4: [u16; 14] = [0x25u16,0x49u16,0x36u16,0x34u16,0x64u16,0x7Cu16,0x25u16,0x6Cu16,0x6Cu16,0x78u16,0x7Cu16,0x25u16,0x7Au16,0x75u16]
+    let a4: [u64; 3] = [0x8000_0000_0000_0000u64, 0x0123_4567_89AB_CDEFu64, 0xFFFF_FFFF_FFFF_FFFFu64]
+    assert b58_t_output(f4, 14i32, a4, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 57i32
+    assert out[0] == 0x2Du16 && out[1] == 0x39u16 && out[19] == 0x38u16 && out[20] == 0x7Cu16
+
+    // 5. I32 truncation: "%I32u" [0x1_0000_0005] -> "5"
+    let f5: [u16; 5] = [0x25u16, 0x49u16, 0x33u16, 0x32u16, 0x75u16]
+    let a5: [u64; 1] = [0x1_0000_0005u64]
+    assert b58_t_output(f5, 5i32, a5, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 1i32
+    assert out[0] == 0x35u16
+
+    // 6. Pointer %p
+    let f6: [u16; 2] = [0x25u16, 0x70u16]
+    let a6: [u64; 1] = [0xFFFF_F800_1234_5678u64]
+    let e6: [u8; 16] = [70u8,70u8,70u8,70u8,70u8,56u8,48u8,48u8,49u8,50u8,51u8,52u8,53u8,54u8,55u8,56u8]
+    assert b58_t_output(f6, 2i32, a6, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 16i32
+    assert b58_t_out_eq(out, 16i32, e6, 16i32)
+
+    // 7. NULL %s -> "(null)"
+    let f7: [u16; 2] = [0x25u16, 0x73u16]
+    let a7: [u64; 1] = [0u64]
+    let e_null: [u8; 6] = [40u8, 110u8, 117u8, 108u8, 108u8, 41u8]
+    assert b58_t_output(f7, 2i32, a7, dummy_s, 0i32, true, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 6i32
+    assert b58_t_out_eq(out, 6i32, e_null, 6i32)
+
+    // 8-12. NT %wZ / %hZ valid + odd len + max < len + NULL
+    let fwz: [u16; 3] = [0x25u16, 0x77u16, 0x5Au16]
+    let fhz: [u16; 3] = [0x25u16, 0x68u16, 0x5Au16]
+    let hello: [u16; 5] = [72u16, 101u16, 108u16, 108u16, 111u16]
+    let e_hello: [u8; 5] = [72u8, 101u8, 108u8, 108u8, 111u8]
+    let ap1: [u64; 1] = [0x1000u64]
+    assert b58_t_output(fwz, 3i32, ap1, hello, 5i32, false, 10u16, 12u16, 0x2000u64, false, false, mut out, 80i32, false, mut fl) == 5i32
+    assert b58_t_out_eq(out, 5i32, e_hello, 5i32)
+    assert b58_t_output(fhz, 3i32, ap1, hello, 5i32, false, 5u16, 8u16, 0x2001u64, false, false, mut out, 80i32, false, mut fl) == 5i32
+    assert b58_t_out_eq(out, 5i32, e_hello, 5i32)
+    assert b58_t_output(fwz, 3i32, ap1, hello, 5i32, false, 5u16, 8u16, 0x2000u64, false, false, mut out, 80i32, false, mut fl) == -1i32
+    assert b58_t_output(fwz, 3i32, ap1, hello, 5i32, false, 10u16, 8u16, 0x2000u64, false, false, mut out, 80i32, false, mut fl) == -1i32
+    assert b58_t_output(fwz, 3i32, a7, hello, 5i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 6i32
+    assert b58_t_out_eq(out, 6i32, e_null, 6i32)
+
+    // 13-14. %% and %n: literal 'n' in non-_s vs -1 in _s
+    let fn_fmt: [u16; 8] = [49u16, 48u16, 48u16, 0x25u16, 0x25u16, 32u16, 0x25u16, 0x6Eu16]
+    let e_fn: [u8; 6] = [49u8, 48u8, 48u8, 37u8, 32u8, 110u8]
+    assert b58_t_output(fn_fmt, 8i32, a7, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 6i32
+    assert b58_t_out_eq(out, 6i32, e_fn, 6i32)
+    assert b58_t_output(fn_fmt, 8i32, a7, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, true, mut out, 80i32, false, mut fl) == -1i32
+
+    // 15-16. Invalid %q: literal in non-_s vs -1 in _s
+    let fq: [u16; 4] = [65u16, 0x25u16, 113u16, 66u16]
+    let e_q: [u8; 3] = [65u8, 113u8, 66u8]
+    assert b58_t_output(fq, 4i32, a7, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 3i32
+    assert b58_t_out_eq(out, 3i32, e_q, 3i32)
+    assert b58_t_output(fq, 4i32, a7, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, true, mut out, 80i32, false, mut fl) == -1i32
+
+    // 17-18. Trailing '%': ok in non-_s vs -1 in _s
+    let ft: [u16; 3] = [111u16, 107u16, 0x25u16]
+    assert b58_t_output(ft, 3i32, a7, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 2i32
+    assert b58_t_output(ft, 3i32, a7, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, true, mut out, 80i32, false, mut fl) == -1i32
+
+    // 19. Truncation (_cnt = 4) sets _flag |= 0x20 and returns -1
+    let fab: [u16; 6] = [97u16, 98u16, 99u16, 100u16, 101u16, 102u16]
+    fl[0] = 0x42u32
+    assert b58_t_output(fab, 6i32, a7, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 4i32, false, mut fl) == -1i32
+    assert (fl[0] & 0x20u32) != 0u32
+    assert out[0] == 97u16 && out[3] == 100u16
+
+    // 20. Count-only mode (_base = 0): returns 9 without touching out
+    let fh: [u16; 8] = [104u16, 101u16, 108u16, 108u16, 111u16, 32u16, 0x25u16, 0x64u16]
+    let ah: [u64; 1] = [123u64]
+    out[0] = 0xAAu16
+    assert b58_t_output(fh, 8i32, ah, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 0i32, true, mut fl) == 9i32
+    assert out[0] == 0xAAu16
+
+    // Extra: %.0o vs %#.0o with 0
+    let fpo: [u16; 4] = [0x25u16, 0x2Eu16, 0x30u16, 0x6Fu16]
+    let fapo: [u16; 5] = [0x25u16, 0x23u16, 0x2Eu16, 0x30u16, 0x6Fu16]
+    let az: [u64; 1] = [0u64]
+    assert b58_t_output(fpo, 4i32, az, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 0i32
+    assert b58_t_output(fapo, 5i32, az, dummy_s, 0i32, false, 0u16, 0u16, 0u64, false, false, mut out, 80i32, false, mut fl) == 1i32
+    assert out[0] == 0x30u16
+}
+
+@overflow(wrap)
+fn b58_t_scanset(fmt: [u16], s_start: i32, s_end: i32, ch: u16) -> bool {
+    let p = s_start
+    let neg = false
+    if p < s_end && fmt[p.to_u64()] == 0x5Eu16 { neg = true; p = p + 1i32 }
+    let matched = false
+    if p < s_end && fmt[p.to_u64()] == 0x5Du16 {
+        if ch == 0x5Du16 { matched = true }
+        p = p + 1i32
+    }
+    while p < s_end {
+        let a = fmt[p.to_u64()]
+        if p + 2i32 < s_end && fmt[(p + 1i32).to_u64()] == 0x2Du16 {
+            let b = fmt[(p + 2i32).to_u64()]
+            let lo = if a <= b { a } else { b }
+            let hi = if a <= b { b } else { a }
+            if ch >= lo && ch <= hi { matched = true }
+            p = p + 3i32
+        } else {
+            if ch == a { matched = true }
+            p = p + 1i32
+        }
+    }
+    if neg { !matched } else { matched }
+}
+
+@overflow(wrap)
+fn b58_t_input_s(
+    inp: [u16],
+    inp_len: i32,
+    fmt: [u16],
+    fmt_len: i32,
+    wide: bool,
+    sizes: [u32],
+    mut out_ints: [u64],
+    mut out_str: [u16],
+    mut out_n: [i32],
+) -> i32 {
+    let ip: i32 = 0i32
+    let fp: i32 = 0i32
+    let sz_i: u64 = 0u64
+    let int_i: u64 = 0u64
+    let assigned: i32 = 0i32
+    let matched_any = false
+    let charcount: i32 = 0i32
+
+    while fp < fmt_len {
+        let fch = fmt[fp.to_u64()]
+        if fch == 0u16 { break }
+        if b58_is_space(fch, wide) {
+            fp = fp + 1i32
+            while fp < fmt_len && b58_is_space(fmt[fp.to_u64()], wide) { fp = fp + 1i32 }
+            while ip < inp_len {
+                let c = inp[ip.to_u64()]
+                if !b58_is_space(c, wide) { break }
+                ip = ip + 1i32; charcount = charcount + 1i32
+            }
+            continue
+        }
+        fp = fp + 1i32
+        if fch != 0x25u16 {
+            if ip >= inp_len {
+                if !matched_any && assigned == 0i32 { return -1i32 }
+                break
+            }
+            let c = inp[ip.to_u64()]
+            if c != fch { break }
+            ip = ip + 1i32; charcount = charcount + 1i32; matched_any = true
+            continue
+        }
+        if fp >= fmt_len { break }
+        let spec = fmt[fp.to_u64()]; fp = fp + 1i32
+        let suppress = false
+        if spec == 0x2Au16 {
+            suppress = true
+            if fp >= fmt_len { break }
+            spec = fmt[fp.to_u64()]; fp = fp + 1i32
+        }
+        let has_width = false
+        let width: u32 = 0u32
+        while spec >= 0x30u16 && spec <= 0x39u16 {
+            has_width = true
+            width = width * 10u32 + (spec - 0x30u16).to_u32()
+            if fp >= fmt_len { break }
+            spec = fmt[fp.to_u64()]; fp = fp + 1i32
+        }
+        let is_i64 = false
+        while true {
+            if spec == 0x49u16 && fp + 1i32 < fmt_len && fmt[fp.to_u64()] == 0x36u16 && fmt[(fp + 1i32).to_u64()] == 0x34u16 {
+                fp = fp + 2i32; is_i64 = true
+            } else if spec == 0x6Cu16 && fp < fmt_len && fmt[fp.to_u64()] == 0x6Cu16 {
+                fp = fp + 1i32; is_i64 = true
+            } else { break }
+            if fp >= fmt_len { break }
+            spec = fmt[fp.to_u64()]; fp = fp + 1i32
+        }
+        if spec == 0x6Eu16 {
+            if !suppress { out_n[0] = charcount }
+            continue
+        }
+        if spec == 0x63u16 {
+            let max_w: u32 = if has_width { width } else { 1u32 }
+            let cap: u32 = if suppress { max_w } else { let s = sizes[sz_i]; sz_i = sz_i + 1u64; s }
+            if !suppress && cap < max_w { break }
+            let n: u32 = 0u32
+            while n < max_w {
+                if ip >= inp_len { if n == 0u32 && !matched_any && assigned == 0i32 { return -1i32 } else { return assigned } }
+                if !suppress { out_ints[int_i] = inp[ip.to_u64()].to_u64(); int_i = int_i + 1u64 }
+                ip = ip + 1i32; charcount = charcount + 1i32; n = n + 1u32
+            }
+            matched_any = true; if !suppress { assigned = assigned + 1i32 }
+        } else if spec == 0x73u16 {
+            let max_w: u32 = if has_width { width } else { 0x7FFF_FFFFu32 }
+            let cap: u32 = if suppress { max_w + 1u32 } else { let s = sizes[sz_i]; sz_i = sz_i + 1u64; s }
+            if !suppress && cap < 1u32 { break }
+            while ip < inp_len && b58_is_space(inp[ip.to_u64()], wide) { ip = ip + 1i32; charcount = charcount + 1i32 }
+            if ip >= inp_len { if !matched_any && assigned == 0i32 { return -1i32 }; break }
+            let n: u32 = 0u32
+            let ov = false
+            while n < max_w && ip < inp_len && !b58_is_space(inp[ip.to_u64()], wide) {
+                if !suppress {
+                    if n + 1u32 >= cap { ov = true; break }
+                    out_str[n.to_u64()] = inp[ip.to_u64()]
+                }
+                ip = ip + 1i32; charcount = charcount + 1i32; n = n + 1u32
+            }
+            if ov { out_str[0] = 0u16; break }
+            if !suppress { out_str[n.to_u64()] = 0u16; assigned = assigned + 1i32 }
+            matched_any = true
+        } else if spec == 0x5Bu16 {
+            let s_start = fp
+            let p = fp
+            if p < fmt_len && fmt[p.to_u64()] == 0x5Eu16 { p = p + 1i32 }
+            if p < fmt_len && fmt[p.to_u64()] == 0x5Du16 { p = p + 1i32 }
+            while p < fmt_len && fmt[p.to_u64()] != 0x5Du16 { p = p + 1i32 }
+            let s_end = p
+            fp = if p < fmt_len { p + 1i32 } else { p }
+            let cap: u32 = if suppress { 0x7FFF_FFFFu32 } else { let s = sizes[sz_i]; sz_i = sz_i + 1u64; s }
+            if !suppress && cap < 1u32 { break }
+            let n: u32 = 0u32
+            let ov = false
+            while ip < inp_len && b58_t_scanset(fmt, s_start, s_end, inp[ip.to_u64()]) {
+                if !suppress {
+                    if n + 1u32 >= cap { ov = true; break }
+                    out_str[n.to_u64()] = inp[ip.to_u64()]
+                }
+                ip = ip + 1i32; charcount = charcount + 1i32; n = n + 1u32
+            }
+            if ov { out_str[0] = 0u16; break }
+            if n == 0u32 { if ip >= inp_len && !matched_any && assigned == 0i32 { return -1i32 }; break }
+            if !suppress { out_str[n.to_u64()] = 0u16; assigned = assigned + 1i32 }
+            matched_any = true
+        } else {
+            let base: u32 = if spec == 0x70u16 { is_i64 = true; 16u32 }
+                else if spec == 0x69u16 { 0u32 }
+                else if spec == 0x78u16 || spec == 0x58u16 { 16u32 }
+                else if spec == 0x6Fu16 { 8u32 }
+                else { 10u32 }
+            while ip < inp_len && b58_is_space(inp[ip.to_u64()], wide) { ip = ip + 1i32; charcount = charcount + 1i32 }
+            if ip >= inp_len { if !matched_any && assigned == 0i32 { return -1i32 }; break }
+            let rem: u32 = if has_width { width } else { 0x7FFF_FFFFu32 }
+            let neg = false
+            if rem > 0u32 && (inp[ip.to_u64()] == 0x2Du16 || inp[ip.to_u64()] == 0x2Bu16) {
+                neg = inp[ip.to_u64()] == 0x2Du16
+                ip = ip + 1i32; charcount = charcount + 1i32; rem = rem - 1u32
+            }
+            let seen = false
+            if (base == 0u32 || base == 16u32) && rem > 0u32 && ip < inp_len && inp[ip.to_u64()] == 0x30u16 {
+                seen = true; ip = ip + 1i32; charcount = charcount + 1i32; rem = rem - 1u32
+                if rem > 0u32 && ip < inp_len && (inp[ip.to_u64()] == 0x78u16 || inp[ip.to_u64()] == 0x58u16) {
+                    base = 16u32; ip = ip + 1i32; charcount = charcount + 1i32; rem = rem - 1u32
+                } else if base == 0u32 { base = 8u32 }
+            } else if base == 0u32 { base = 10u32 }
+            let val: u64 = 0u64
+            while rem > 0u32 && ip < inp_len {
+                let d = b58_digit_val(inp[ip.to_u64()], base)
+                if d < 0i32 { break }
+                val = val * base.to_u64() + d.to_u64()
+                seen = true; ip = ip + 1i32; charcount = charcount + 1i32; rem = rem - 1u32
+            }
+            if !seen { break }
+            if neg { val = 0u64 - val }
+            matched_any = true
+            if !suppress {
+                out_ints[int_i] = if is_i64 { val } else { val & 0xFFFF_FFFFu64 }
+                int_i = int_i + 1u64; assigned = assigned + 1i32
+            }
+        }
+    }
+    assigned
+}
+
+test "batch58 CRT-IN all 10 spec vectors (§5.2) and _s size check" {
+    let sz_none: [u32; 1] = [0u32; 1]
+    let ints: [u64; 8] = [0u64; 8]
+    let sbuf: [u16; 16] = [0u16; 16]
+    let nbuf: [i32; 1] = [-1i32; 1]
+
+    // 1. "  -42 0xCAFE 077 0xfffff80012345678" with "%d %i %i %p"
+    let i1: [u16; 35] = [
+        32u16,32u16,45u16,52u16,50u16,32u16,
+        48u16,120u16,67u16,65u16,70u16,69u16,32u16,
+        48u16,55u16,55u16,32u16,
+        48u16,120u16,102u16,102u16,102u16,102u16,102u16,56u16,48u16,48u16,
+        49u16,50u16,51u16,52u16,53u16,54u16,55u16,56u16,
+    ]
+    let f1: [u16; 11] = [0x25u16,0x64u16,32u16,0x25u16,0x69u16,32u16,0x25u16,0x69u16,32u16,0x25u16,0x70u16]
+    assert b58_t_input_s(i1, 35i32, f1, 11i32, false, sz_none, mut ints, mut sbuf, mut nbuf) == 4i32
+    assert ints[0] == 0xFFFF_FFD6u64
+    assert ints[1] == 51966u64
+    assert ints[2] == 63u64
+    assert ints[3] == 0xFFFF_F800_1234_5678u64
+
+    // 2. Suppression + width: "123456 abcdef" with "%*3d%3d %s" [16]
+    let i2: [u16; 13] = [49u16,50u16,51u16,52u16,53u16,54u16,32u16,97u16,98u16,99u16,100u16,101u16,102u16]
+    let f2: [u16; 10] = [0x25u16,0x2Au16,51u16,0x64u16,0x25u16,51u16,0x64u16,32u16,0x25u16,0x73u16]
+    let sz2: [u32; 1] = [16u32]
+    assert b58_t_input_s(i2, 13i32, f2, 10i32, false, sz2, mut ints, mut sbuf, mut nbuf) == 2i32
+    assert ints[0] == 456u64
+    assert sbuf[0] == 97u16 && sbuf[5] == 102u16 && sbuf[6] == 0u16
+
+    // 3. String + char + %n: "hi!X" with "%2s%c%n" [8, 1]
+    let i3: [u16; 4] = [104u16, 105u16, 33u16, 88u16]
+    let f3: [u16; 7] = [0x25u16, 50u16, 0x73u16, 0x25u16, 0x63u16, 0x25u16, 0x6Eu16]
+    let sz3: [u32; 2] = [8u32, 1u32]
+    assert b58_t_input_s(i3, 4i32, f3, 7i32, false, sz3, mut ints, mut sbuf, mut nbuf) == 2i32
+    assert sbuf[0] == 104u16 && sbuf[1] == 105u16 && sbuf[2] == 0u16
+    assert ints[0] == 33u64
+    assert nbuf[0] == 3i32
+
+    // 4. Scanset range: "abcz99" with "%[a-z]%d" [8]
+    let i4: [u16; 6] = [97u16, 98u16, 99u16, 122u16, 57u16, 57u16]
+    let f4: [u16; 8] = [0x25u16, 0x5Bu16, 97u16, 45u16, 122u16, 0x5Du16, 0x25u16, 0x64u16]
+    let sz4: [u32; 1] = [8u32]
+    assert b58_t_input_s(i4, 6i32, f4, 8i32, false, sz4, mut ints, mut sbuf, mut nbuf) == 2i32
+    assert sbuf[0] == 97u16 && sbuf[3] == 122u16 && sbuf[4] == 0u16
+    assert ints[0] == 99u64
+
+    // 5. Scanset negated: "hello,123" with "%[^,],%d" [8]
+    let i5: [u16; 9] = [104u16,101u16,108u16,108u16,111u16,44u16,49u16,50u16,51u16]
+    let f5: [u16; 8] = [0x25u16,0x5Bu16,0x5Eu16,44u16,0x5Du16,44u16,0x25u16,0x64u16]
+    assert b58_t_input_s(i5, 9i32, f5, 8i32, false, sz4, mut ints, mut sbuf, mut nbuf) == 2i32
+    assert sbuf[0] == 104u16 && sbuf[4] == 111u16 && sbuf[5] == 0u16
+    assert ints[0] == 123u64
+
+    // 6. Scanset leading ']': "a]b!" with "%[]a-z]" [8]
+    let i6: [u16; 4] = [97u16, 0x5Du16, 98u16, 33u16]
+    let f6: [u16; 7] = [0x25u16, 0x5Bu16, 0x5Du16, 97u16, 45u16, 122u16, 0x5Du16]
+    assert b58_t_input_s(i6, 4i32, f6, 7i32, false, sz4, mut ints, mut sbuf, mut nbuf) == 1i32
+    assert sbuf[0] == 97u16 && sbuf[1] == 0x5Du16 && sbuf[2] == 98u16 && sbuf[3] == 0u16
+
+    // 7. Early EOF: "   " with "%d" -> -1
+    let i7: [u16; 3] = [32u16, 32u16, 32u16]
+    let fd: [u16; 2] = [0x25u16, 0x64u16]
+    assert b58_t_input_s(i7, 3i32, fd, 2i32, false, sz_none, mut ints, mut sbuf, mut nbuf) == -1i32
+
+    // 8. Mismatch after 1: "7 xyz" with "%d %d" -> 1
+    let i8: [u16; 5] = [55u16, 32u16, 120u16, 121u16, 122u16]
+    let f8: [u16; 5] = [0x25u16, 0x64u16, 32u16, 0x25u16, 0x64u16]
+    assert b58_t_input_s(i8, 5i32, f8, 5i32, false, sz_none, mut ints, mut sbuf, mut nbuf) == 1i32
+    assert ints[0] == 7u64
+
+    // 9. Wide NBSP whitespace: "\u00a0\u00a042" with "%d" -> 1, [42] (wide only!)
+    let i9: [u16; 4] = [0x00A0u16, 0x00A0u16, 52u16, 50u16]
+    assert b58_t_input_s(i9, 4i32, fd, 2i32, true, sz_none, mut ints, mut sbuf, mut nbuf) == 1i32
+    assert ints[0] == 42u64
+    assert b58_t_input_s(i9, 4i32, fd, 2i32, false, sz_none, mut ints, mut sbuf, mut nbuf) == 0i32
+
+    // 10. I64 min signed: "-9223372036854775808" with "%I64d"
+    let i10: [u16; 20] = [
+        45u16,57u16,50u16,50u16,51u16,51u16,55u16,50u16,48u16,51u16,
+        54u16,56u16,53u16,52u16,55u16,55u16,53u16,56u16,48u16,56u16,
+    ]
+    let f10: [u16; 5] = [0x25u16, 0x49u16, 0x36u16, 0x34u16, 0x64u16]
+    assert b58_t_input_s(i10, 20i32, f10, 5i32, false, sz_none, mut ints, mut sbuf, mut nbuf) == 1i32
+    assert ints[0] == 0x8000_0000_0000_0000u64
+
+    // Extra: _s buffer-size failure writes NUL at dst[0] and stops
+    let i_ov: [u16; 4] = [97u16, 98u16, 99u16, 100u16]
+    let f_s: [u16; 2] = [0x25u16, 0x73u16]
+    let sz_small: [u32; 1] = [4u32] // needs 5 for "abcd\0"
+    sbuf[0] = 0x5Au16
+    assert b58_t_input_s(i_ov, 4i32, f_s, 2i32, false, sz_small, mut ints, mut sbuf, mut nbuf) == 0i32
+    assert sbuf[0] == 0u16
+}

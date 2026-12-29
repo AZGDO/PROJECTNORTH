@@ -546,6 +546,12 @@ pub fn main() {
     let _ = nb_fast_sub_140536040(0u64, 0u64, 0u64, 0u32)
     nb_fast_sub_1405360a0(0u64, 0u64, 0u32, 0u32)
     nb_fast_sub_14051edd8(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_140502e38(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_14050240c(0u64, 0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_140506324(0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_140506e7c(0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_140507b60(0u64, 0u64, 0u64)
+    let _ = nb_fast_sub_140508948(0u64, 0u64, 0u64)
     }
     }
 }

@@ -1,0 +1,1293 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-58 (per analysis/specs/NT-BATCH58-0001.md):
+//   6 zero-SEH, zero-GS, zero-DVRT, zero-reloc, argc <= 4 MSVC kernel CRT
+//   printf / scanf engines (13,643 B native .pdata / 16,051 B payload.map):
+//     NT-BATCH58-0001: sub_140502e38 (0x502e38 — 2,159 B, _output_l,   argc=4)
+//     NT-BATCH58-0002: sub_14050240c (0x50240c — 2,310 B, _woutput_l,  argc=4)
+//     NT-BATCH58-0003: sub_140506324 (0x506324 — 2,125 B, _output_s_l, argc=3)
+//     NT-BATCH58-0004: sub_140506e7c (0x506e7c — 2,373 B, _woutput_s_l,argc=3)
+//     NT-BATCH58-0005: sub_140507b60 (0x507b60 — 2,207 B, _input_s_l,  argc=3)
+//     NT-BATCH58-0006: sub_140508948 (0x508948 — 2,469 B, _winput_s_l, argc=3)
+//
+// Architecture:
+//   - Shared pure helpers (FSM classifier/transitions, C-locale whitespace,
+//     integer digit extraction, scanset range evaluation, %Z validation).
+//   - 2 shared PE engines (`output_core_b58`, `input_s_core_b58`) + 6 thin
+//     @export wrappers. Zero /GS cookie, zero 8192 B scanset stack buffer
+//     (zero __chkstk), zero floating point.
+//   - Non-ASCII (>= 0x80) cross-width output conversions delegate to exported
+//     kernel routines `RtlUnicodeToMultiByteN` (0x899f70) and `mbtowc` (0x5003b0).
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B58_RTL_UNICODE_TO_MB_N: u64 = 0x0089_9F70u64
+pub const NT_RVA_B58_MBTOWC: u64 = 0x0050_03B0u64
+
+// Output format flags (mirrors NT-BATCH58-0001 §4.1)
+const B58_FL_SIGN: u32 = 0x0001u32
+const B58_FL_LEADZERO: u32 = 0x0002u32
+const B58_FL_LEFT: u32 = 0x0004u32
+const B58_FL_SIGNSP: u32 = 0x0008u32
+const B58_FL_SHORT: u32 = 0x0010u32
+const B58_FL_LONG: u32 = 0x0020u32
+const B58_FL_SIGNED: u32 = 0x0040u32
+const B58_FL_ALTERNATE: u32 = 0x0080u32
+const B58_FL_WIDECHAR: u32 = 0x0100u32
+const B58_FL_NEGATIVE: u32 = 0x0200u32
+const B58_FL_LONGLONG: u32 = 0x1000u32
+const B58_FL_I64: u32 = 0x8000u32
+const B58_FL_I64_MASK: u32 = 0x9000u32
+
+// FILE._flag bits (NT-BATCH58-0001 §3.1)
+const B58_IOERR: u32 = 0x20u32
+const B58_IOSTRG: u32 = 0x40u32
+
+// FSM states
+const B58_ST_NORMAL: u32 = 0u32
+const B58_ST_PERCENT: u32 = 1u32
+const B58_ST_FLAG: u32 = 2u32
+const B58_ST_WIDTH: u32 = 3u32
+const B58_ST_DOT: u32 = 4u32
+const B58_ST_PRECIS: u32 = 5u32
+const B58_ST_SIZE: u32 = 6u32
+const B58_ST_TYPE: u32 = 7u32
+const B58_ST_INVALID: u32 = 8u32
+
+// ============================================================================
+// Shared pure behavioral helpers (zero Hal, unit-testable directly)
+// ============================================================================
+
+@overflow(wrap)
+pub fn b58_fmt_class(ch: u16) -> u32 {
+    if ch < 0x20u16 || ch > 0x7Au16 {
+        return 0u32
+    }
+    if ch == 0x25u16 { return 1u32 } // '%'
+    if ch == 0x2Eu16 { return 2u32 } // '.'
+    if ch == 0x2Au16 { return 3u32 } // '*'
+    if ch == 0x30u16 { return 4u32 } // '0'
+    if ch >= 0x31u16 && ch <= 0x39u16 { return 5u32 } // '1'..'9'
+    if ch == 0x20u16 || ch == 0x23u16 || ch == 0x2Bu16 || ch == 0x2Du16 {
+        return 6u32 // ' ', '#', '+', '-'
+    }
+    // SIZE: F, I, L, N, h, j, l, t, w, z
+    if ch == 0x46u16 || ch == 0x49u16 || ch == 0x4Cu16 || ch == 0x4Eu16 ||
+       ch == 0x68u16 || ch == 0x6Au16 || ch == 0x6Cu16 || ch == 0x74u16 ||
+       ch == 0x77u16 || ch == 0x7Au16 {
+        return 7u32
+    }
+    // TYPE: C, S, X, Z, c, d, i, o, p, s, u, x  (note: 'n' is class 0 = OTHER)
+    if ch == 0x43u16 || ch == 0x53u16 || ch == 0x58u16 || ch == 0x5Au16 ||
+       ch == 0x63u16 || ch == 0x64u16 || ch == 0x69u16 || ch == 0x6Fu16 ||
+       ch == 0x70u16 || ch == 0x73u16 || ch == 0x75u16 || ch == 0x78u16 {
+        return 8u32
+    }
+    0u32
+}
+
+// Exact FSM transition matching 0x1f0a0 (secure=false, 8 states) and
+// 0x1f930 (secure=true, 9 states) from NT-BATCH58-0001 §4.1.
+@overflow(wrap)
+pub fn b58_fsm_next(state: u32, cls: u32, secure: bool) -> u32 {
+    if state == B58_ST_NORMAL || state == B58_ST_TYPE {
+        if cls == 1u32 { return B58_ST_PERCENT }
+        return B58_ST_NORMAL
+    }
+    if secure && state == B58_ST_INVALID {
+        return B58_ST_NORMAL
+    }
+    if cls == 1u32 {
+        if state == B58_ST_PERCENT { return B58_ST_NORMAL }
+    } else if cls == 2u32 {
+        if state >= B58_ST_PERCENT && state <= B58_ST_WIDTH { return B58_ST_DOT }
+    } else if cls == 3u32 {
+        if state == B58_ST_PERCENT || state == B58_ST_FLAG { return B58_ST_WIDTH }
+        if state == B58_ST_DOT { return B58_ST_PRECIS }
+    } else if cls == 4u32 {
+        if state == B58_ST_PERCENT || state == B58_ST_FLAG { return B58_ST_FLAG }
+        if state == B58_ST_WIDTH { return B58_ST_WIDTH }
+        if state == B58_ST_DOT || state == B58_ST_PRECIS { return B58_ST_PRECIS }
+    } else if cls == 5u32 {
+        if state >= B58_ST_PERCENT && state <= B58_ST_WIDTH { return B58_ST_WIDTH }
+        if state == B58_ST_DOT || state == B58_ST_PRECIS { return B58_ST_PRECIS }
+    } else if cls == 6u32 {
+        if state == B58_ST_PERCENT || state == B58_ST_FLAG { return B58_ST_FLAG }
+    } else if cls == 7u32 {
+        if state >= B58_ST_PERCENT && state <= B58_ST_SIZE { return B58_ST_SIZE }
+    } else if cls == 8u32 {
+        if state >= B58_ST_PERCENT && state <= B58_ST_SIZE { return B58_ST_TYPE }
+    }
+    if secure { B58_ST_INVALID } else { B58_ST_NORMAL }
+}
+
+// C-locale whitespace: narrow = \t\n\v\f\r ' '; wide adds U+00A0 (NBSP).
+@overflow(wrap)
+pub fn b58_is_space(ch: u16, wide: bool) -> bool {
+    if ch == 0x20u16 || (ch >= 0x09u16 && ch <= 0x0Du16) {
+        return true
+    }
+    wide && ch == 0x00A0u16
+}
+
+@overflow(wrap)
+pub fn b58_digit_val(ch: u16, base: u32) -> i32 {
+    let v: u32 = if ch >= 0x30u16 && ch <= 0x39u16 {
+        (ch - 0x30u16).to_u32()
+    } else if ch >= 0x41u16 && ch <= 0x46u16 {
+        (ch - 0x41u16).to_u32() + 10u32
+    } else if ch >= 0x61u16 && ch <= 0x66u16 {
+        (ch - 0x61u16).to_u32() + 10u32
+    } else {
+        return -1i32
+    }
+    if v < base { v.to_i32() } else { -1i32 }
+}
+
+@overflow(wrap)
+fn b58_is_z_int_spec(ch: u16) -> bool {
+    ch == 0x58u16 || ch == 0x64u16 || ch == 0x69u16 ||
+    ch == 0x6Fu16 || ch == 0x75u16 || ch == 0x78u16
+}
+
+@overflow(wrap)
+fn b58_arg_is_wide(spec: u16, flags: u32, out_wide: bool) -> bool {
+    if (flags & B58_FL_SHORT) != 0u32 {
+        return false
+    }
+    if (flags & (B58_FL_WIDECHAR | B58_FL_LONG)) != 0u32 {
+        return true
+    }
+    if out_wide {
+        spec == 0x63u16 || spec == 0x73u16 || spec == 0x5Au16 // 'c', 's', 'Z'
+    } else {
+        spec == 0x43u16 || spec == 0x53u16 // 'C', 'S'
+    }
+}
+
+@overflow(wrap)
+fn b58_null_str_char(idx: i32) -> u16 {
+    // "(null)"
+    if idx == 0i32 { return 0x28u16 }
+    if idx == 1i32 { return 0x6Eu16 }
+    if idx == 2i32 { return 0x75u16 }
+    if idx == 3i32 { return 0x6Cu16 }
+    if idx == 4i32 { return 0x6Cu16 }
+    0x29u16
+}
+
+@overflow(wrap)
+fn b58_digit_char(d: u64, upper: bool) -> u16 {
+    if d < 10u64 {
+        (0x30u64 + d).to_u16()
+    } else if upper {
+        (0x41u64 + (d - 10u64)).to_u16()
+    } else {
+        (0x61u64 + (d - 10u64)).to_u16()
+    }
+}
+
+// Extract significant digits (reversed) into `out` (len >= 24 for u64 base 8).
+@overflow(wrap)
+fn b58_u64_digits_rev(val: u64, radix: u64, upper: bool, mut out: [u8]) -> i32 {
+    let n: i32 = 0i32
+    let v = val
+    while v != 0u64 {
+        let rem = v % radix
+        v = v / radix
+        out[n.to_u64()] = b58_digit_char(rem, upper).to_u8()
+        n = n + 1i32
+    }
+    n
+}
+
+@overflow(wrap)
+fn b58_validate_nt_str(s_len: u16, s_max: u16, s_buf: u64, arg_wide: bool) -> i32 {
+    if s_max < s_len {
+        return -1i32
+    }
+    if s_buf == 0u64 {
+        return -2i32 // sentinel: valid NULL buffer -> "(null)"
+    }
+    if arg_wide {
+        if (s_len & 1u16) != 0u16 || (s_buf & 1u64) != 0u64 {
+            return -1i32
+        }
+        return (s_len >> 1u16).to_i32()
+    }
+    s_len.to_i32()
+}
+
+@overflow(wrap)
+fn b58_flag_bit(ch: u16) -> u32 {
+    if ch == 0x20u16 { return B58_FL_SIGNSP }
+    if ch == 0x2Bu16 { return B58_FL_SIGN }
+    if ch == 0x2Du16 { return B58_FL_LEFT }
+    if ch == 0x23u16 { return B58_FL_ALTERNATE }
+    if ch == 0x30u16 { return B58_FL_LEADZERO }
+    0u32
+}
+
+// ============================================================================
+// Hal low-level stream & cross-width codepage helpers
+// ============================================================================
+
+@overflow(wrap)
+fn b58_load_ch(ptr: u64, wide: bool) -> u16 needs { Hal } {
+    if wide { Hal.raw_load_u16(ptr) } else { Hal.raw_load_u8(ptr).to_u16() }
+}
+
+@overflow(wrap)
+fn b58_put_unit(stream: u64, unit: u16, wide: bool) -> bool needs { Hal } {
+    let flag = Hal.raw_load_u32(stream + 0x18u64)
+    let base = Hal.raw_load_u64(stream + 0x10u64)
+    if (flag & B58_IOSTRG) != 0u32 && base == 0u64 {
+        return true
+    }
+    let cnt = Hal.raw_load_u32(stream + 0x08u64).to_i32()
+    let unit_sz: i32 = if wide { 2i32 } else { 1i32 }
+    if cnt < unit_sz {
+        Hal.raw_store_u32(stream + 0x18u64, flag | B58_IOERR)
+        return false
+    }
+    let ptr = Hal.raw_load_u64(stream)
+    if wide {
+        Hal.raw_store_u16(ptr, unit)
+    } else {
+        Hal.raw_store_u8(ptr, (unit & 0xFFu16).to_u8())
+    }
+    Hal.raw_store_u64(stream, ptr + unit_sz.to_u64())
+    Hal.raw_store_u32(stream + 0x08u64, (cnt - unit_sz).to_u32())
+    true
+}
+
+@overflow(wrap)
+fn b58_put_repeat(stream: u64, unit: u16, count: i32, wide: bool) -> i32 needs { Hal } {
+    let i: i32 = 0i32
+    while i < count {
+        if !b58_put_unit(stream, unit, wide) {
+            return -1i32
+        }
+        i = i + 1i32
+    }
+    i
+}
+
+// Non-ASCII UTF-16 -> MBCS via exported RtlUnicodeToMultiByteN (0x899f70).
+// Writes up to 4 bytes into mb_out_ptr; returns byte count (0..=4) or -1 on error.
+@overflow(wrap)
+fn b58_unicode_to_mb(wc: u16, mb_out_ptr: u64) -> i32 needs { Hal } {
+    let wc_buf: [u64; 1] = [wc.to_u64(); 1]
+    let len_buf: [u64; 1] = [0u64; 1]
+    let wc_ptr = Hal.buf_ptr(mut wc_buf)
+    let len_ptr = Hal.buf_ptr(mut len_buf)
+    let st = Hal.call_va5(
+        Hal.image_base() + NT_RVA_B58_RTL_UNICODE_TO_MB_N,
+        mb_out_ptr,
+        4u64,
+        len_ptr,
+        wc_ptr,
+        2u64,
+    ).to_u32().to_i32()
+    if st < 0i32 {
+        return -1i32
+    }
+    let n = Hal.raw_load_u32(len_ptr)
+    if n > 4u32 { 4i32 } else { n.to_i32() }
+}
+
+// Non-ASCII MBCS -> UTF-16 via exported mbtowc (0x5003b0).
+// Writes 1 u16 into wc_out_ptr; returns consumed byte count (>0) or -1 on error.
+@overflow(wrap)
+fn b58_mb_to_unicode(src_ptr: u64, max_bytes: u64, wc_out_ptr: u64) -> i32 needs { Hal } {
+    let rc = Hal.call_va3(
+        Hal.image_base() + NT_RVA_B58_MBTOWC,
+        wc_out_ptr,
+        src_ptr,
+        max_bytes,
+    ).to_u32().to_i32()
+    if rc <= 0i32 { -1i32 } else { rc }
+}
+
+// Emit or measure a string argument (NUL-terminated if has_len=false, counted %Z if has_len=true).
+// Returns units emitted (>= 0), or -1 on write/conversion failure.
+@overflow(wrap)
+fn b58_emit_str_arg(
+    stream: u64,
+    src_ptr: u64,
+    has_len: bool,
+    unit_count: i32,
+    arg_wide: bool,
+    out_wide: bool,
+    prec: i32,
+    fldwidth: i32,
+    left: bool,
+) -> i32 needs { Hal } {
+    let chars: i32 = 0i32
+    let mb_buf: [u64; 1] = [0u64; 1]
+    let wc_buf: [u64; 1] = [0u64; 1]
+    let mb_ptr = Hal.buf_ptr(mut mb_buf)
+    let wc_ptr = Hal.buf_ptr(mut wc_buf)
+
+    // Measure emitted unit count (exact for same-width & cross-width padding).
+    let text_len: i32 = 0i32
+    if src_ptr == 0u64 {
+        text_len = if prec >= 0i32 && prec < 6i32 { prec } else { 6i32 }
+    } else if arg_wide == out_wide {
+        let i: i32 = 0i32
+        let step: u64 = if arg_wide { 2u64 } else { 1u64 }
+        while (!has_len || i < unit_count) && (prec < 0i32 || i < prec) {
+            if !has_len && b58_load_ch(src_ptr + i.to_u64() * step, arg_wide) == 0u16 {
+                break
+            }
+            i = i + 1i32
+        }
+        text_len = i
+    } else if !left && fldwidth > 0i32 {
+        // Cross-width measure pass only when right-padding is requested.
+        if arg_wide && !out_wide {
+            let i: i32 = 0i32
+            while !has_len || i < unit_count {
+                let wc = Hal.raw_load_u16(src_ptr + i.to_u64() * 2u64)
+                if !has_len && wc == 0u16 { break }
+                if prec >= 0i32 && text_len >= prec { break }
+                let n: i32 = if wc <= 0x7Fu16 {
+                    1i32
+                } else {
+                    let r = b58_unicode_to_mb(wc, mb_ptr)
+                    if r < 0i32 { return -1i32 }
+                    r
+                }
+                if prec >= 0i32 && text_len + n > prec { break }
+                text_len = text_len + n
+                i = i + 1i32
+            }
+        } else {
+            let i: i32 = 0i32
+            while (!has_len || i < unit_count) && (prec < 0i32 || text_len < prec) {
+                let b = Hal.raw_load_u8(src_ptr + i.to_u64())
+                if !has_len && b == 0u8 { break }
+                if b <= 0x7Fu8 {
+                    text_len = text_len + 1i32
+                    i = i + 1i32
+                } else {
+                    let rem: u64 = if has_len {
+                        let d = (unit_count - i).to_u64()
+                        if d > 2u64 { 2u64 } else { d }
+                    } else {
+                        if Hal.raw_load_u8(src_ptr + i.to_u64() + 1u64) == 0u8 { 1u64 } else { 2u64 }
+                    }
+                    let rc = b58_mb_to_unicode(src_ptr + i.to_u64(), rem, wc_ptr)
+                    if rc < 0i32 { return -1i32 }
+                    text_len = text_len + 1i32
+                    i = i + rc
+                }
+            }
+        }
+    }
+
+    let need_pad = fldwidth > 0i32 && (arg_wide == out_wide || src_ptr == 0u64 || !left)
+    let pad: i32 = if need_pad && fldwidth > text_len { fldwidth - text_len } else { 0i32 }
+    if !left && pad > 0i32 {
+        if b58_put_repeat(stream, 0x20u16, pad, out_wide) < 0i32 { return -1i32 }
+        chars = chars + pad
+    }
+
+    let emitted: i32 = 0i32
+    if src_ptr == 0u64 {
+        let k: i32 = 0i32
+        while k < text_len {
+            if !b58_put_unit(stream, b58_null_str_char(k), out_wide) { return -1i32 }
+            k = k + 1i32
+        }
+        emitted = text_len
+    } else if arg_wide == out_wide {
+        let step: u64 = if arg_wide { 2u64 } else { 1u64 }
+        let k: i32 = 0i32
+        while k < text_len {
+            if !b58_put_unit(stream, b58_load_ch(src_ptr + k.to_u64() * step, arg_wide), out_wide) {
+                return -1i32
+            }
+            k = k + 1i32
+        }
+        emitted = text_len
+    } else if arg_wide && !out_wide {
+        let i: i32 = 0i32
+        while !has_len || i < unit_count {
+            let wc = Hal.raw_load_u16(src_ptr + i.to_u64() * 2u64)
+            if !has_len && wc == 0u16 { break }
+            if prec >= 0i32 && emitted >= prec { break }
+            if wc <= 0x7Fu16 {
+                if !b58_put_unit(stream, wc, false) { return -1i32 }
+                emitted = emitted + 1i32
+            } else {
+                let n = b58_unicode_to_mb(wc, mb_ptr)
+                if n < 0i32 { return -1i32 }
+                if prec >= 0i32 && emitted + n > prec { break }
+                let j: i32 = 0i32
+                while j < n {
+                    if !b58_put_unit(stream, Hal.raw_load_u8(mb_ptr + j.to_u64()).to_u16(), false) {
+                        return -1i32
+                    }
+                    j = j + 1i32
+                }
+                emitted = emitted + n
+            }
+            i = i + 1i32
+        }
+    } else {
+        let i: i32 = 0i32
+        while (!has_len || i < unit_count) && (prec < 0i32 || emitted < prec) {
+            let b = Hal.raw_load_u8(src_ptr + i.to_u64())
+            if !has_len && b == 0u8 { break }
+            if b <= 0x7Fu8 {
+                if !b58_put_unit(stream, b.to_u16(), true) { return -1i32 }
+                emitted = emitted + 1i32
+                i = i + 1i32
+            } else {
+                let rem: u64 = if has_len {
+                    let d = (unit_count - i).to_u64()
+                    if d > 2u64 { 2u64 } else { d }
+                } else {
+                    if Hal.raw_load_u8(src_ptr + i.to_u64() + 1u64) == 0u8 { 1u64 } else { 2u64 }
+                }
+                let rc = b58_mb_to_unicode(src_ptr + i.to_u64(), rem, wc_ptr)
+                if rc < 0i32 { return -1i32 }
+                if !b58_put_unit(stream, Hal.raw_load_u16(wc_ptr), true) { return -1i32 }
+                emitted = emitted + 1i32
+                i = i + rc
+            }
+        }
+    }
+    chars = chars + emitted
+
+    if left {
+        let lpad: i32 = if fldwidth > emitted { fldwidth - emitted } else { 0i32 }
+        if lpad > 0i32 {
+            if b58_put_repeat(stream, 0x20u16, lpad, out_wide) < 0i32 { return -1i32 }
+            chars = chars + lpad
+        }
+    }
+    chars
+}
+
+// ============================================================================
+// Group CRT-OUT: Shared _output_l / _woutput_l / _output_s_l / _woutput_s_l
+// ============================================================================
+
+@overflow(wrap)
+fn output_core_b58(stream: u64, fmt: u64, va_start: u64, wide: bool, secure: bool) -> i32 needs { Hal } {
+    if stream == 0u64 || fmt == 0u64 {
+        return -1i32
+    }
+    let step: u64 = if wide { 2u64 } else { 1u64 }
+    let fp = fmt
+    let ap = va_start
+    let charsout: i32 = 0i32
+    let state: u32 = B58_ST_NORMAL
+    let flags: u32 = 0u32
+    let fldwidth: i32 = 0i32
+    let precision: i32 = -1i32
+
+    while true {
+        let ch = b58_load_ch(fp, wide)
+        if ch == 0u16 { break }
+        fp = fp + step
+
+        let cls = b58_fmt_class(ch)
+        state = b58_fsm_next(state, cls, secure)
+
+        if state == B58_ST_INVALID {
+            return -1i32
+        } else if state == B58_ST_NORMAL {
+            if !b58_put_unit(stream, ch, wide) { return -1i32 }
+            charsout = charsout + 1i32
+        } else if state == B58_ST_PERCENT {
+            flags = 0u32
+            fldwidth = 0i32
+            precision = -1i32
+        } else if state == B58_ST_FLAG {
+            flags = flags | b58_flag_bit(ch)
+        } else if state == B58_ST_WIDTH {
+            if ch == 0x2Au16 { // '*'
+                let w = Hal.raw_load_u32(ap).to_i32()
+                ap = ap + 8u64
+                if w < 0i32 {
+                    flags = flags | B58_FL_LEFT
+                    fldwidth = (0u32 - w.to_u32()).to_i32()
+                } else {
+                    fldwidth = w
+                }
+            } else {
+                fldwidth = fldwidth * 10i32 + (ch - 0x30u16).to_i32()
+            }
+        } else if state == B58_ST_DOT {
+            precision = 0i32
+        } else if state == B58_ST_PRECIS {
+            if ch == 0x2Au16 { // '*'
+                let p = Hal.raw_load_u32(ap).to_i32()
+                ap = ap + 8u64
+                precision = if p < 0i32 { -1i32 } else { p }
+            } else {
+                precision = precision * 10i32 + (ch - 0x30u16).to_i32()
+            }
+        } else if state == B58_ST_SIZE {
+            if ch == 0x49u16 { // 'I', 'I64', 'I32'
+                flags = flags | B58_FL_I64
+                let n0 = b58_load_ch(fp, wide)
+                let n1 = b58_load_ch(fp + step, wide)
+                if n0 == 0x36u16 && n1 == 0x34u16 {
+                    fp = fp + step + step
+                } else if n0 == 0x33u16 && n1 == 0x32u16 {
+                    fp = fp + step + step
+                    flags = flags & (B58_FL_I64 ^ 0xFFFF_FFFFu32)
+                }
+            } else if ch == 0x6Au16 || ch == 0x74u16 || ch == 0x7Au16 { // j, t, z
+                flags = flags | B58_FL_I64
+            } else if ch == 0x6Cu16 { // l, ll
+                if b58_load_ch(fp, wide) == 0x6Cu16 {
+                    fp = fp + step
+                    flags = flags | B58_FL_LONGLONG
+                } else {
+                    flags = flags | B58_FL_LONG
+                }
+            } else if ch == 0x68u16 { // h (hh treated same per spec)
+                flags = flags | B58_FL_SHORT
+            } else if ch == 0x77u16 { // w
+                flags = flags | B58_FL_WIDECHAR
+            }
+            // F, L, N ignored
+        } else if state == B58_ST_TYPE {
+            let left = (flags & B58_FL_LEFT) != 0u32
+            if ch == 0x63u16 || ch == 0x43u16 { // 'c', 'C'
+                let raw = Hal.raw_load_u64(ap)
+                ap = ap + 8u64
+                let arg_wide = b58_arg_is_wide(ch, flags, wide)
+                let mb_buf: [u64; 1] = [0u64; 1]
+                let wc_buf: [u64; 1] = [0u64; 1]
+                let mb_ptr = Hal.buf_ptr(mut mb_buf)
+                let wc_ptr = Hal.buf_ptr(mut wc_buf)
+                let out_n: i32 = 1i32
+                let c_out: u16 = 0u16
+                if arg_wide == wide {
+                    c_out = if wide { (raw & 0xFFFFu64).to_u16() } else { (raw & 0xFFu64).to_u16() }
+                } else if arg_wide && !wide {
+                    let wc = (raw & 0xFFFFu64).to_u16()
+                    if wc <= 0x7Fu16 {
+                        c_out = wc
+                    } else {
+                        out_n = b58_unicode_to_mb(wc, mb_ptr)
+                        if out_n < 0i32 { return -1i32 }
+                    }
+                } else {
+                    let b = (raw & 0xFFu64).to_u8()
+                    if b <= 0x7Fu8 {
+                        c_out = b.to_u16()
+                    } else {
+                        Hal.raw_store_u8(mb_ptr, b)
+                        Hal.raw_store_u8(mb_ptr + 1u64, 0u8)
+                        let rc = b58_mb_to_unicode(mb_ptr, 1u64, wc_ptr)
+                        if rc < 0i32 { return -1i32 }
+                        c_out = Hal.raw_load_u16(wc_ptr)
+                    }
+                }
+                let pad: i32 = if fldwidth > out_n { fldwidth - out_n } else { 0i32 }
+                if !left && pad > 0i32 {
+                    if b58_put_repeat(stream, 0x20u16, pad, wide) < 0i32 { return -1i32 }
+                    charsout = charsout + pad
+                }
+                if arg_wide && !wide && out_n > 1i32 {
+                    let j: i32 = 0i32
+                    while j < out_n {
+                        if !b58_put_unit(stream, Hal.raw_load_u8(mb_ptr + j.to_u64()).to_u16(), false) {
+                            return -1i32
+                        }
+                        j = j + 1i32
+                    }
+                } else if out_n > 0i32 {
+                    if !b58_put_unit(stream, c_out, wide) { return -1i32 }
+                }
+                charsout = charsout + out_n
+                if left && pad > 0i32 {
+                    if b58_put_repeat(stream, 0x20u16, pad, wide) < 0i32 { return -1i32 }
+                    charsout = charsout + pad
+                }
+            } else if ch == 0x73u16 || ch == 0x53u16 { // 's', 'S'
+                let s_ptr = Hal.raw_load_u64(ap)
+                ap = ap + 8u64
+                let arg_wide = b58_arg_is_wide(ch, flags, wide)
+                let emitted = b58_emit_str_arg(stream, s_ptr, false, 0i32, arg_wide, wide, precision, fldwidth, left)
+                if emitted < 0i32 { return -1i32 }
+                charsout = charsout + emitted
+            } else if ch == 0x5Au16 { // 'Z' (ANSI_STRING / UNICODE_STRING)
+                let p_str = Hal.raw_load_u64(ap)
+                ap = ap + 8u64
+                let arg_wide = b58_arg_is_wide(ch, flags, wide)
+                let s_buf: u64 = 0u64
+                let unit_cnt: i32 = 0i32
+                if p_str != 0u64 {
+                    let s_len = Hal.raw_load_u16(p_str)
+                    let s_max = Hal.raw_load_u16(p_str + 2u64)
+                    let raw_buf = Hal.raw_load_u64(p_str + 8u64)
+                    let v = b58_validate_nt_str(s_len, s_max, raw_buf, arg_wide)
+                    if v == -1i32 { return -1i32 }
+                    if v >= 0i32 {
+                        s_buf = raw_buf
+                        unit_cnt = v
+                    }
+                }
+                let emitted = b58_emit_str_arg(stream, s_buf, true, unit_cnt, arg_wide, wide, precision, fldwidth, left)
+                if emitted < 0i32 { return -1i32 }
+                charsout = charsout + emitted
+            } else {
+                // Integer / pointer formatting: d, i, u, o, x, X, p
+                let radix: u64 = 10u64
+                let upper = false
+                if ch == 0x64u16 || ch == 0x69u16 {
+                    flags = flags | B58_FL_SIGNED
+                } else if ch == 0x6Fu16 {
+                    radix = 8u64
+                } else if ch == 0x78u16 {
+                    radix = 16u64
+                } else if ch == 0x58u16 {
+                    radix = 16u64
+                    upper = true
+                } else if ch == 0x70u16 {
+                    flags = flags | B58_FL_I64
+                    precision = 16i32
+                    radix = 16u64
+                    upper = true
+                }
+                let raw = Hal.raw_load_u64(ap)
+                ap = ap + 8u64
+                let signed = (flags & B58_FL_SIGNED) != 0u32
+                let uval: u64 = if (flags & B58_FL_I64_MASK) != 0u32 {
+                    raw
+                } else if (flags & B58_FL_SHORT) != 0u32 {
+                    if signed { raw.to_u16().to_i16().to_i64().to_u64() } else { raw & 0xFFFFu64 }
+                } else {
+                    if signed { raw.to_u32().to_i32().to_i64().to_u64() } else { raw & 0xFFFF_FFFFu64 }
+                }
+                if signed && uval.to_i64() < 0i64 {
+                    flags = flags | B58_FL_NEGATIVE
+                    uval = 0u64 - uval
+                }
+                if precision < 0i32 {
+                    precision = 1i32
+                } else {
+                    flags = flags & (B58_FL_LEADZERO ^ 0xFFFF_FFFFu32)
+                }
+                let pfx0: u16 = 0u16
+                let pfx1: u16 = 0u16
+                let pfx_len: i32 = 0i32
+                if signed {
+                    if (flags & B58_FL_NEGATIVE) != 0u32 {
+                        pfx0 = 0x2Du16; pfx_len = 1i32 // '-'
+                    } else if (flags & B58_FL_SIGN) != 0u32 {
+                        pfx0 = 0x2Bu16; pfx_len = 1i32 // '+'
+                    } else if (flags & B58_FL_SIGNSP) != 0u32 {
+                        pfx0 = 0x20u16; pfx_len = 1i32 // ' '
+                    }
+                } else if radix == 16u64 && (flags & B58_FL_ALTERNATE) != 0u32 && uval != 0u64 {
+                    pfx0 = 0x30u16
+                    pfx1 = if upper { 0x58u16 } else { 0x78u16 }
+                    pfx_len = 2i32
+                }
+                let digits: [u8; 24] = [0u8; 24]
+                let sig_len = b58_u64_digits_rev(uval, radix, upper, mut digits)
+                let zero_prec: i32 = if precision > sig_len { precision - sig_len } else { 0i32 }
+                if radix == 8u64 && (flags & B58_FL_ALTERNATE) != 0u32 {
+                    if zero_prec == 0i32 && (sig_len == 0i32 || digits[(sig_len - 1i32).to_u64()] != 0x30u8) {
+                        zero_prec = 1i32
+                    }
+                }
+                let text_len = sig_len + zero_prec
+                let total_no_pad = pfx_len + text_len
+                let pad: i32 = if fldwidth > total_no_pad { fldwidth - total_no_pad } else { 0i32 }
+                let lead_zero = (flags & B58_FL_LEADZERO) != 0u32
+
+                if !left && !lead_zero && pad > 0i32 {
+                    if b58_put_repeat(stream, 0x20u16, pad, wide) < 0i32 { return -1i32 }
+                    charsout = charsout + pad
+                }
+                if pfx_len >= 1i32 {
+                    if !b58_put_unit(stream, pfx0, wide) { return -1i32 }
+                    charsout = charsout + 1i32
+                }
+                if pfx_len == 2i32 {
+                    if !b58_put_unit(stream, pfx1, wide) { return -1i32 }
+                    charsout = charsout + 1i32
+                }
+                if !left && lead_zero && pad > 0i32 {
+                    if b58_put_repeat(stream, 0x30u16, pad, wide) < 0i32 { return -1i32 }
+                    charsout = charsout + pad
+                }
+                if zero_prec > 0i32 {
+                    if b58_put_repeat(stream, 0x30u16, zero_prec, wide) < 0i32 { return -1i32 }
+                    charsout = charsout + zero_prec
+                }
+                let d_idx = sig_len
+                while d_idx > 0i32 {
+                    d_idx = d_idx - 1i32
+                    if !b58_put_unit(stream, digits[d_idx.to_u64()].to_u16(), wide) { return -1i32 }
+                    charsout = charsout + 1i32
+                }
+                if left && pad > 0i32 {
+                    if b58_put_repeat(stream, 0x20u16, pad, wide) < 0i32 { return -1i32 }
+                    charsout = charsout + pad
+                }
+            }
+        }
+    }
+
+    if secure && state != B58_ST_NORMAL && state != B58_ST_TYPE {
+        return -1i32
+    }
+    charsout
+}
+
+// ============================================================================
+// Group CRT-IN: Shared _input_s_l / _winput_s_l
+// ============================================================================
+
+@overflow(wrap)
+fn b58_get_unit(stream: u64, wide: bool) -> i32 needs { Hal } {
+    let unit_sz: i32 = if wide { 2i32 } else { 1i32 }
+    let cnt = Hal.raw_load_u32(stream + 0x08u64).to_i32()
+    if cnt < unit_sz {
+        return -1i32
+    }
+    let ptr = Hal.raw_load_u64(stream)
+    let ch: i32 = if wide {
+        Hal.raw_load_u16(ptr).to_i32()
+    } else {
+        Hal.raw_load_u8(ptr).to_i32()
+    }
+    Hal.raw_store_u64(stream, ptr + unit_sz.to_u64())
+    Hal.raw_store_u32(stream + 0x08u64, (cnt - unit_sz).to_u32())
+    ch
+}
+
+@overflow(wrap)
+fn b58_unget_unit(stream: u64, ch: i32, wide: bool) -> bool needs { Hal } {
+    if ch < 0i32 {
+        return false
+    }
+    let base = Hal.raw_load_u64(stream + 0x10u64)
+    let ptr = Hal.raw_load_u64(stream)
+    let unit_sz: u64 = if wide { 2u64 } else { 1u64 }
+    if base == 0u64 || ptr <= base || (ptr - base) < unit_sz {
+        return false
+    }
+    let cnt = Hal.raw_load_u32(stream + 0x08u64).to_i32()
+    Hal.raw_store_u64(stream, ptr - unit_sz)
+    Hal.raw_store_u32(stream + 0x08u64, (cnt + unit_sz.to_i32()).to_u32())
+    true
+}
+
+// Zero-stack scanset membership evaluator (handles all 65,536 UTF-16 code units,
+// optional leading '^', literal leading ']', and [min(a,b), max(a,b)] ranges).
+@overflow(wrap)
+fn b58_scanset_match_mem(scan_start: u64, scan_end: u64, wide: bool, ch: u16) -> bool needs { Hal } {
+    let step: u64 = if wide { 2u64 } else { 1u64 }
+    let p = scan_start
+    let neg = false
+    if p < scan_end && b58_load_ch(p, wide) == 0x5Eu16 { // '^'
+        neg = true
+        p = p + step
+    }
+    let matched = false
+    if p < scan_end && b58_load_ch(p, wide) == 0x5Du16 { // literal leading ']'
+        if ch == 0x5Du16 { matched = true }
+        p = p + step
+    }
+    while p < scan_end {
+        let a = b58_load_ch(p, wide)
+        if p + step + step < scan_end && b58_load_ch(p + step, wide) == 0x2Du16 {
+            let b = b58_load_ch(p + step + step, wide)
+            let lo = if a <= b { a } else { b }
+            let hi = if a <= b { b } else { a }
+            if ch >= lo && ch <= hi { matched = true }
+            p = p + step + step + step
+        } else {
+            if ch == a { matched = true }
+            p = p + step
+        }
+    }
+    if neg { !matched } else { matched }
+}
+
+@overflow(wrap)
+fn b58_store_int(dst: u64, val: u64, is_i64: bool, is_short: bool) needs { Hal } {
+    if dst == 0u64 { return }
+    if is_i64 {
+        Hal.raw_store_u64(dst, val)
+    } else if is_short {
+        Hal.raw_store_u16(dst, (val & 0xFFFFu64).to_u16())
+    } else {
+        Hal.raw_store_u32(dst, (val & 0xFFFF_FFFFu64).to_u32())
+    }
+}
+
+@overflow(wrap)
+fn b58_store_char_at(dst: u64, idx: u32, ch: u16, dst_wide: bool) needs { Hal } {
+    if dst_wide {
+        Hal.raw_store_u16(dst + idx.to_u64() * 2u64, ch)
+    } else {
+        Hal.raw_store_u8(dst + idx.to_u64(), (ch & 0xFFu16).to_u8())
+    }
+}
+
+@overflow(wrap)
+fn input_s_core_b58(stream: u64, fmt: u64, va_start: u64, wide: bool) -> i32 needs { Hal } {
+    if stream == 0u64 || fmt == 0u64 {
+        return -1i32
+    }
+    let step: u64 = if wide { 2u64 } else { 1u64 }
+    let fp = fmt
+    let ap = va_start
+    let assigned: i32 = 0i32
+    let matched_any = false
+    let charcount: i32 = 0i32
+
+    while true {
+        let fch = b58_load_ch(fp, wide)
+        if fch == 0u16 { break }
+
+        if b58_is_space(fch, wide) {
+            fp = fp + step
+            while b58_is_space(b58_load_ch(fp, wide), wide) {
+                fp = fp + step
+            }
+            while true {
+                let c = b58_get_unit(stream, wide)
+                if c < 0i32 { break }
+                charcount = charcount + 1i32
+                if !b58_is_space(c.to_u16(), wide) {
+                    if b58_unget_unit(stream, c, wide) { charcount = charcount - 1i32 }
+                    break
+                }
+            }
+            continue
+        }
+
+        fp = fp + step
+        if fch != 0x25u16 { // literal
+            let c = b58_get_unit(stream, wide)
+            if c < 0i32 {
+                if !matched_any && assigned == 0i32 { return -1i32 }
+                break
+            }
+            charcount = charcount + 1i32
+            if c.to_u16() != fch {
+                if b58_unget_unit(stream, c, wide) { charcount = charcount - 1i32 }
+                break
+            }
+            matched_any = true
+            continue
+        }
+
+        // '%' directive
+        let spec = b58_load_ch(fp, wide)
+        if spec == 0u16 { break }
+        fp = fp + step
+
+        if spec == 0x25u16 { // '%%'
+            while true {
+                let c = b58_get_unit(stream, wide)
+                if c < 0i32 {
+                    if !matched_any && assigned == 0i32 { return -1i32 }
+                    return assigned
+                }
+                charcount = charcount + 1i32
+                if !b58_is_space(c.to_u16(), wide) {
+                    if c != 0x25i32 {
+                        if b58_unget_unit(stream, c, wide) { charcount = charcount - 1i32 }
+                        return assigned
+                    }
+                    matched_any = true
+                    break
+                }
+            }
+            continue
+        }
+
+        let suppress = false
+        if spec == 0x2Au16 { // '*'
+            suppress = true
+            spec = b58_load_ch(fp, wide)
+            if spec == 0u16 { break }
+            fp = fp + step
+        }
+
+        let has_width = false
+        let width: u32 = 0u32
+        while spec >= 0x30u16 && spec <= 0x39u16 {
+            has_width = true
+            width = width * 10u32 + (spec - 0x30u16).to_u32()
+            spec = b58_load_ch(fp, wide)
+            if spec == 0u16 { break }
+            fp = fp + step
+        }
+        if spec == 0u16 { break }
+
+        let is_short = false
+        let is_long = false
+        let is_i64 = false
+        let is_wide_mod = false
+        while true {
+            if spec == 0x68u16 { // 'h'
+                is_short = true
+            } else if spec == 0x6Cu16 { // 'l' or 'll'
+                if b58_load_ch(fp, wide) == 0x6Cu16 {
+                    fp = fp + step
+                    is_i64 = true
+                } else {
+                    is_long = true
+                }
+            } else if spec == 0x49u16 { // 'I', 'I64', 'I32'
+                let n0 = b58_load_ch(fp, wide)
+                let n1 = b58_load_ch(fp + step, wide)
+                if n0 == 0x36u16 && n1 == 0x34u16 {
+                    fp = fp + step + step
+                    is_i64 = true
+                } else if n0 == 0x33u16 && n1 == 0x32u16 {
+                    fp = fp + step + step
+                    is_i64 = false
+                } else {
+                    is_i64 = true
+                }
+            } else if spec == 0x6Au16 || spec == 0x74u16 { // 'j', 't'
+                is_i64 = true
+            } else if spec == 0x7Au16 { // 'z' when followed by X/d/i/o/u/x
+                if b58_is_z_int_spec(b58_load_ch(fp, wide)) {
+                    is_i64 = true
+                }
+            } else if spec == 0x77u16 { // 'w'
+                is_wide_mod = true
+            } else if spec == 0x46u16 || spec == 0x4Eu16 || spec == 0x4Cu16 {
+                // ignored / legacy
+            } else {
+                break
+            }
+            spec = b58_load_ch(fp, wide)
+            if spec == 0u16 { break }
+            fp = fp + step
+        }
+        if spec == 0u16 { break }
+
+        if spec == 0x6Eu16 { // '%n'
+            if !suppress {
+                let dst = Hal.raw_load_u64(ap)
+                ap = ap + 8u64
+                b58_store_int(dst, charcount.to_i64().to_u64(), is_i64, is_short)
+            }
+            continue
+        }
+
+        if spec == 0x63u16 || spec == 0x43u16 || spec == 0x73u16 || spec == 0x53u16 || spec == 0x5Bu16 {
+            let dst_wide: bool = if is_short {
+                false
+            } else if is_long || is_wide_mod {
+                true
+            } else if wide {
+                spec == 0x63u16 || spec == 0x73u16 || spec == 0x5Bu16
+            } else {
+                spec == 0x43u16 || spec == 0x53u16
+            }
+            let dst: u64 = 0u64
+            let dst_size: u32 = 0u32
+            if !suppress {
+                dst = Hal.raw_load_u64(ap)
+                dst_size = Hal.raw_load_u32(ap + 8u64)
+                ap = ap + 16u64
+            }
+
+            if spec == 0x63u16 || spec == 0x43u16 { // %c / %C (no ws skip, no NUL term)
+                let max_w: u32 = if has_width { width } else { 1u32 }
+                if !suppress && (dst == 0u64 || dst_size < max_w) {
+                    if dst != 0u64 && dst_size >= 1u32 {
+                        b58_store_char_at(dst, 0u32, 0u16, dst_wide)
+                    }
+                    break
+                }
+                let n: u32 = 0u32
+                while n < max_w {
+                    let c = b58_get_unit(stream, wide)
+                    if c < 0i32 {
+                        if n == 0u32 && !matched_any && assigned == 0i32 { return -1i32 }
+                        return assigned
+                    }
+                    charcount = charcount + 1i32
+                    if !suppress {
+                        b58_store_char_at(dst, n, c.to_u16(), dst_wide)
+                    }
+                    n = n + 1u32
+                }
+                matched_any = true
+                if !suppress { assigned = assigned + 1i32 }
+            } else if spec == 0x73u16 || spec == 0x53u16 { // %s / %S
+                let max_w: u32 = if has_width { width } else { 0x7FFF_FFFFu32 }
+                if !suppress && (dst == 0u64 || dst_size < 1u32) {
+                    if dst != 0u64 {
+                        b58_store_char_at(dst, 0u32, 0u16, dst_wide)
+                    }
+                    break
+                }
+                let first: i32 = -1i32
+                while true {
+                    let c = b58_get_unit(stream, wide)
+                    if c < 0i32 { break }
+                    charcount = charcount + 1i32
+                    if !b58_is_space(c.to_u16(), wide) {
+                        first = c
+                        break
+                    }
+                }
+                if first < 0i32 {
+                    if !matched_any && assigned == 0i32 { return -1i32 }
+                    break
+                }
+                let n: u32 = 0u32
+                let c = first
+                let overflow = false
+                while true {
+                    if !suppress {
+                        if n + 1u32 >= dst_size {
+                            // No room for NUL after this char
+                            overflow = true
+                            break
+                        }
+                        b58_store_char_at(dst, n, c.to_u16(), dst_wide)
+                    }
+                    n = n + 1u32
+                    if n >= max_w { break }
+                    let nxt = b58_get_unit(stream, wide)
+                    if nxt < 0i32 { break }
+                    charcount = charcount + 1i32
+                    if b58_is_space(nxt.to_u16(), wide) {
+                        if b58_unget_unit(stream, nxt, wide) { charcount = charcount - 1i32 }
+                        break
+                    }
+                    c = nxt
+                }
+                if overflow {
+                    b58_store_char_at(dst, 0u32, 0u16, dst_wide)
+                    break
+                }
+                if !suppress {
+                    b58_store_char_at(dst, n, 0u16, dst_wide)
+                    assigned = assigned + 1i32
+                }
+                matched_any = true
+            } else { // %[...] scanset
+                let scan_start = fp
+                let p = fp
+                if b58_load_ch(p, wide) == 0x5Eu16 { p = p + step }
+                if b58_load_ch(p, wide) == 0x5Du16 { p = p + step }
+                while true {
+                    let sc = b58_load_ch(p, wide)
+                    if sc == 0u16 || sc == 0x5Du16 { break }
+                    p = p + step
+                }
+                let scan_end = p
+                fp = if b58_load_ch(p, wide) == 0x5Du16 { p + step } else { p }
+
+                let max_w: u32 = if has_width { width } else { 0x7FFF_FFFFu32 }
+                if !suppress && (dst == 0u64 || dst_size < 1u32) {
+                    if dst != 0u64 {
+                        b58_store_char_at(dst, 0u32, 0u16, dst_wide)
+                    }
+                    break
+                }
+                let n: u32 = 0u32
+                let overflow = false
+                let hit_eof = false
+                while n < max_w {
+                    let c = b58_get_unit(stream, wide)
+                    if c < 0i32 {
+                        hit_eof = true
+                        break
+                    }
+                    charcount = charcount + 1i32
+                    if !b58_scanset_match_mem(scan_start, scan_end, wide, c.to_u16()) {
+                        if b58_unget_unit(stream, c, wide) { charcount = charcount - 1i32 }
+                        break
+                    }
+                    if !suppress {
+                        if n + 1u32 >= dst_size {
+                            overflow = true
+                            break
+                        }
+                        b58_store_char_at(dst, n, c.to_u16(), dst_wide)
+                    }
+                    n = n + 1u32
+                }
+                if overflow {
+                    b58_store_char_at(dst, 0u32, 0u16, dst_wide)
+                    break
+                }
+                if n == 0u32 {
+                    if hit_eof && !matched_any && assigned == 0i32 { return -1i32 }
+                    break
+                }
+                if !suppress {
+                    b58_store_char_at(dst, n, 0u16, dst_wide)
+                    assigned = assigned + 1i32
+                }
+                matched_any = true
+            }
+            continue
+        }
+
+        // Integer / pointer directives: d, u, o, x, X, i, p
+        if spec == 0x64u16 || spec == 0x75u16 || spec == 0x6Fu16 ||
+           spec == 0x78u16 || spec == 0x58u16 || spec == 0x69u16 || spec == 0x70u16 {
+            let base: u32 = if spec == 0x70u16 {
+                is_i64 = true; 16u32
+            } else if spec == 0x78u16 || spec == 0x58u16 {
+                16u32
+            } else if spec == 0x6Fu16 {
+                8u32
+            } else if spec == 0x69u16 {
+                0u32
+            } else {
+                10u32
+            }
+            let c: i32 = -1i32
+            while true {
+                let t = b58_get_unit(stream, wide)
+                if t < 0i32 { break }
+                charcount = charcount + 1i32
+                if !b58_is_space(t.to_u16(), wide) {
+                    c = t
+                    break
+                }
+            }
+            if c < 0i32 {
+                if !matched_any && assigned == 0i32 { return -1i32 }
+                break
+            }
+            let rem: u32 = if has_width { width } else { 0x7FFF_FFFFu32 }
+            if rem == 0u32 {
+                if b58_unget_unit(stream, c, wide) { charcount = charcount - 1i32 }
+                break
+            }
+            let neg = false
+            if c == 0x2Di32 || c == 0x2Bi32 { // '-' or '+'
+                neg = c == 0x2Di32
+                rem = rem - 1u32
+                if rem > 0u32 {
+                    c = b58_get_unit(stream, wide)
+                    if c >= 0i32 { charcount = charcount + 1i32 }
+                } else {
+                    c = -1i32
+                }
+            }
+            let seen_digit = false
+            if (base == 0u32 || base == 16u32) && rem > 0u32 && c == 0x30i32 {
+                seen_digit = true
+                rem = rem - 1u32
+                if rem > 0u32 {
+                    let nx = b58_get_unit(stream, wide)
+                    if nx >= 0i32 { charcount = charcount + 1i32 }
+                    if nx == 0x78i32 || nx == 0x58i32 { // 'x' or 'X'
+                        base = 16u32
+                        rem = rem - 1u32
+                        if rem > 0u32 {
+                            c = b58_get_unit(stream, wide)
+                            if c >= 0i32 { charcount = charcount + 1i32 }
+                        } else {
+                            c = -1i32
+                        }
+                    } else {
+                        if base == 0u32 { base = 8u32 }
+                        c = nx
+                    }
+                } else {
+                    if base == 0u32 { base = 8u32 }
+                    c = -1i32
+                }
+            } else if base == 0u32 {
+                base = 10u32
+            }
+
+            let val: u64 = 0u64
+            let b64 = base.to_u64()
+            while rem > 0u32 && c >= 0i32 {
+                let d = b58_digit_val(c.to_u16(), base)
+                if d < 0i32 {
+                    if b58_unget_unit(stream, c, wide) { charcount = charcount - 1i32 }
+                    break
+                }
+                val = val * b64 + d.to_u64()
+                seen_digit = true
+                rem = rem - 1u32
+                if rem > 0u32 {
+                    c = b58_get_unit(stream, wide)
+                    if c >= 0i32 { charcount = charcount + 1i32 }
+                } else {
+                    break
+                }
+            }
+            if !seen_digit {
+                break
+            }
+            if neg {
+                val = 0u64 - val
+            }
+            matched_any = true
+            if !suppress {
+                let dst = Hal.raw_load_u64(ap)
+                ap = ap + 8u64
+                b58_store_int(dst, val, is_i64, is_short)
+                assigned = assigned + 1i32
+            }
+            continue
+        }
+
+        // Unsupported directive
+        break
+    }
+
+    assigned
+}
+
+// ============================================================================
+// 6 Thin @export Wrappers (exact NT-BATCH58-0001 §2 argc & signatures)
+// ============================================================================
+
+@export("nb_fast_sub_140502e38")
+@overflow(wrap)
+pub fn nb_fast_sub_140502e38(stream: u64, fmt: u64, _locale: u64, va_list: u64) -> i32 needs { Hal } {
+    output_core_b58(stream, fmt, va_list, false, false)
+}
+
+@export("nb_fast_sub_14050240c")
+@overflow(wrap)
+pub fn nb_fast_sub_14050240c(stream: u64, fmt: u64, _locale: u64, va_list: u64) -> i32 needs { Hal } {
+    output_core_b58(stream, fmt, va_list, true, false)
+}
+
+@export("nb_fast_sub_140506324")
+@overflow(wrap)
+pub fn nb_fast_sub_140506324(stream: u64, fmt: u64, va_list: u64) -> i32 needs { Hal } {
+    output_core_b58(stream, fmt, va_list, false, true)
+}
+
+@export("nb_fast_sub_140506e7c")
+@overflow(wrap)
+pub fn nb_fast_sub_140506e7c(stream: u64, fmt: u64, va_list: u64) -> i32 needs { Hal } {
+    output_core_b58(stream, fmt, va_list, true, true)
+}
+
+@export("nb_fast_sub_140507b60")
+@overflow(wrap)
+pub fn nb_fast_sub_140507b60(stream: u64, fmt: u64, va_list: u64) -> i32 needs { Hal } {
+    input_s_core_b58(stream, fmt, va_list, false)
+}
+
+@export("nb_fast_sub_140508948")
+@overflow(wrap)
+pub fn nb_fast_sub_140508948(stream: u64, fmt: u64, va_list: u64) -> i32 needs { Hal } {
+    input_s_core_b58(stream, fmt, va_list, true)
+}
