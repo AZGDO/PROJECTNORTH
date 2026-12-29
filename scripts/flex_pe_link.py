@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v102_seh_unescaped_frame_cni_fin_flt_alloca_div_zerocoal_cca_try_reusesc_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v103_seh_span6_p4b_sysv_unescaped_frame_cni_fin_flt_alloca_div_zerocoal_cca_try_reusesc_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v43_seh_try_cpx_ec"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -195,6 +195,9 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_FsRtlInitializeExtraCreateParameter",
     "nb_fast_IoCsqInitialize",
     "nb_fast_IoCsqInitializeEx",
+    "nb_fast_sub_140796fec",
+    "nb_fast_sub_140797744",
+    "nb_fast_sub_140595a64",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -10490,7 +10493,10 @@ def _lower_seh_except1_ir(
                 s_beg = -1
                 s_kind = ""
                 s_args = []
-        if depth != 0 or not spans:
+        # Measured ROI gate (v128_opt87): `1..6` multi-op spans are net-negative once
+        # `.xdata` + `$ehgcr_*` savings are counted; `7+` multi-op spans cost +103..+1,774 B/fn.
+        # (`_outline_sese_e1_mem_spans` already runs on 100% of functions before this gate.)
+        if depth != 0 or not spans or len(spans) > 6:
             return body_text, 0
 
         # Map entry-block allocas.
@@ -15037,9 +15043,30 @@ def build_payload_dll(
                     ol_txt_in, seh_nops_stripped = _strip_seh_redundant_nops_asm(
                         _rewrite_seh_handler_asm(full_s.read_text(encoding="utf-8"))
                     )
+                    # Compute IR-proven safe <=6-arg x86_64_sysvcc (no stack args, no retaddr)
+                    # set for Pass 4b (`__pn_cca_*`) aligned pair outlining.
+                    p4b_extra_safe: set[str] = set()
+                    _p4b_ir = opt_cg_in.read_text(encoding="utf-8", errors="ignore")
+                    for _pm in re.finditer(
+                        r'^define [^\n]*\bx86_64_sysvcc\b[^\n]*@"?([^\s("]+)"?\(([^)\n]*)\)[^{\n]*\{(.*?)^\}',
+                        _p4b_ir,
+                        re.MULTILINE | re.DOTALL,
+                    ):
+                        _psym, _pargs, _pbody = _pm.group(1), _pm.group(2).strip(), _pm.group(3)
+                        if _psym.startswith(("flex_seh_", "flex_sp", "flex_lkf_", "__pn_", "nb_sysv_", "nb_fast_")):
+                            continue
+                        if "..." in _pargs or re.search(r'\b(?:byval|sret|inalloca|preallocated)\b', _pargs):
+                            continue
+                        if "llvm.returnaddress" in _pbody or "llvm.localaddress" in _pbody:
+                            continue
+                        _nargs = 0 if not _pargs else (_pargs.count(",") + 1)
+                        if _nargs <= 6:
+                            p4b_extra_safe.add(_psym)
+                    del _p4b_ir
                     ol_txt, ol_helpers, ol_saved = _outline_seh_safe_asm(
                         ol_txt_in,
                         clang_exe=clang_exe,
+                        p4b_extra_safe=p4b_extra_safe,
                     )
                     ol_txt, pp_hits, pp_saved = _peephole_push_pop_imm8_asm(ol_txt)
                     full_ol_s.write_text(ol_txt, encoding="utf-8")
@@ -16069,6 +16096,7 @@ def _outline_seh_safe_asm(
     asm_text: str,
     *,
     clang_exe: pathlib.Path | None = None,
+    p4b_extra_safe: frozenset[str] | set[str] | None = None,
 ) -> tuple[str, int, int]:
     """Outline repeated pure-body sequences strictly between `.seh_endprologue` and
     `.seh_startepilogue` into pure Win64 leaf helpers ending in `retq`.
@@ -17158,12 +17186,20 @@ def _outline_seh_safe_asm(
     # `.seh_proc`-backed `subq $8, %rsp; callq A; addq $8, %rsp; jmp B` stub so both
     # `A` and `B` keep exact `%rsp % 16 == 8` alignment (cost: 18 B .text + 20 B .pdata/.xdata).
     p4b_unsafe_sysv = {"nb_sysv_" + s[len("nb_fast_"):] for s in _NB_FAST_UNSAFE_MID}
+    p4b_extra = p4b_extra_safe or ()
+
+    def _p4b_is_base_safe(sym: str) -> bool:
+        if sym.startswith("nb_sysv_"):
+            return sym not in p4b_unsafe_sysv
+        if sym.startswith("nb_fast_"):
+            return sym not in _NB_FAST_UNSAFE_MID
+        return sym in p4b_extra
 
     def _p4b_is_safe_mid(sym: str) -> bool:
         if sym in p4_safe_mid:
             return False
-        if sym.startswith("nb_sysv_"):
-            return sym not in p4b_unsafe_sysv
+        if _p4b_is_base_safe(sym):
+            return True
         if sym.startswith("__pn_ol_t_") or sym.startswith("__pn_sf_"):
             bl = p4_body.get(sym)
             if not bl or len(bl) > 8:
@@ -17171,13 +17207,13 @@ def _outline_seh_safe_asm(
             if any("%rsp" in x or "%esp" in x or "%sp" in x for x in bl[:-1]):
                 return False
             last = bl[-1]
-            # Follow one level of suffix-fold aliasing (`jmp __pn_sf_*`).
+            # Follow suffix-fold / tail-call aliasing (`jmp __pn_sf_*`).
             seen = 0
             while last.startswith("jmp\t") and seen < 4:
                 jt = last.split("\t", 1)[1]
                 jt_c = p4_canon.get(jt, jt)
-                if jt_c.startswith("nb_sysv_"):
-                    return jt_c not in p4b_unsafe_sysv
+                if _p4b_is_base_safe(jt_c):
+                    return True
                 if jt_c.startswith(("__pn_sf_", "__pn_ol_t_")):
                     bl2 = p4_body.get(jt_c)
                     if not bl2 or any("%rsp" in x or "%esp" in x or "%sp" in x for x in bl2[:-1]):
