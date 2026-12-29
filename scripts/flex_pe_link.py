@@ -7102,6 +7102,116 @@ _PRIV_NV_VOL_ST_RE = re.compile(r"^(\s*store\s+)volatile\s+(([^\s,]+)[^\n]*?,\s+
 _PRIV_NV_LBL_RE = re.compile(r'^([A-Za-z0-9_.$"]+):(?:\s*;.*)?$')
 
 
+_DEDUP_CS_ALLOCA_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*alloca\s+\{\s*ptr,\s*i64\s*\},\s*align\s+8\s*$")
+_DEDUP_CS_ST_PTR_RE = re.compile(r"^\s*store\s+ptr\s+(%[\w.$-]+),\s*ptr\s+(%[\w.$-]+)(?:,\s*align\s+\d+)?\s*$")
+_DEDUP_CS_GEP_RE = re.compile(r"^\s*(%[\w.$-]+)\s*=\s*getelementptr(?:\s+\w+)*\s+i8,\s*ptr\s+(%[\w.$-]+),\s*i64\s+8\s*$")
+_DEDUP_CS_ST_LEN_RE = re.compile(r"^\s*store\s+i64\s+(\d+),\s*ptr\s+(%[\w.$-]+)(?:,\s*align\s+\d+)?\s*$")
+
+
+def _dedup_chunk_slice_allocas_ir(text: str) -> tuple[str, int, int]:
+    """Deduplicate identical `{ ptr, i64 }` fat-pointer allocas created per `__cN` chunk call
+    in large state-machine functions (`0xa06df8`, `0x9329b0`, `0x9bb2e0`).
+
+    Keeps the per-call-site `(base_ptr, const_len)` stores intact and reuses one canonical
+    `{ ptr, i64 }` alloca per distinct `(base_ptr, const_len)` pair, saving ~1 KB of stack
+    per chunked function without changing call-site semantics.
+    Returns `(new_text, n_fns, n_removed)`.
+    """
+    if " = alloca { ptr, i64 }" not in text or "__c" not in text:
+        return text, 0, 0
+    lead_nl = not text.startswith("\n")
+    chunks = ("\n" + text if lead_nl else text).split("\ndefine ")
+    out_parts = [chunks[0]]
+    n_fns = 0
+    n_removed = 0
+    for ch in chunks[1:]:
+        if ch.count(" = alloca { ptr, i64 }") < 6 or "__c" not in ch:
+            out_parts.append(ch)
+            continue
+        lines = ch.splitlines()
+        cand: dict[str, int] = {}
+        for i, ln in enumerate(lines):
+            ma = _DEDUP_CS_ALLOCA_RE.match(ln)
+            if ma is not None:
+                cand[ma.group(1)] = i
+        if len(cand) < 6:
+            out_parts.append(ch)
+            continue
+        # Classify each candidate alloca strictly: one `store ptr %base`, one `gep +8` with one `store i64 LEN`,
+        # and otherwise only passed directly as a `ptr %slot` arg to a `call` matching `__c\d+`.
+        gep_to_slot: dict[str, str] = {}
+        for ln in lines:
+            mg = _DEDUP_CS_GEP_RE.match(ln)
+            if mg is not None and mg.group(2) in cand:
+                gep_to_slot[mg.group(1)] = mg.group(2)
+        slot_base: dict[str, str] = {}
+        slot_len: dict[str, str] = {}
+        bad: set[str] = set()
+        for i, ln in enumerate(lines):
+            if "%" not in ln:
+                continue
+            toks = re.findall(r"%[\w.$-]+", ln)
+            hit_s = [t for t in toks if t in cand]
+            hit_g = [t for t in toks if t in gep_to_slot]
+            if not hit_s and not hit_g:
+                continue
+            if i in cand.values():
+                continue
+            mp = _DEDUP_CS_ST_PTR_RE.match(ln)
+            if mp is not None and mp.group(2) in cand and mp.group(1) not in cand:
+                s = mp.group(2)
+                if s in slot_base:
+                    bad.add(s)
+                slot_base[s] = mp.group(1)
+                continue
+            mg = _DEDUP_CS_GEP_RE.match(ln)
+            if mg is not None and mg.group(2) in cand:
+                continue
+            ml = _DEDUP_CS_ST_LEN_RE.match(ln)
+            if ml is not None and ml.group(2) in gep_to_slot:
+                s = gep_to_slot[ml.group(2)]
+                if s in slot_len:
+                    bad.add(s)
+                slot_len[s] = ml.group(1)
+                continue
+            if "call " in ln and "__c" in ln and not hit_g:
+                # Only allow as call argument (each `ptr %slot` appears once per call).
+                continue
+            for s in hit_s:
+                bad.add(s)
+            for g in hit_g:
+                bad.add(gep_to_slot[g])
+        # Group valid slots by (base, const_len).
+        canon: dict[tuple[str, str], str] = {}
+        remap: dict[str, str] = {}
+        drop_lines: set[int] = set()
+        for s, idx in sorted(cand.items(), key=lambda kv: kv[1]):
+            if s in bad or s not in slot_base or s not in slot_len:
+                continue
+            key = (slot_base[s], slot_len[s])
+            if key not in canon:
+                canon[key] = s
+            else:
+                remap[s] = canon[key]
+                drop_lines.add(idx)
+        if not remap:
+            out_parts.append(ch)
+            continue
+        rep_re = re.compile(
+            r"(" + "|".join(re.escape(k) for k in sorted(remap, key=len, reverse=True)) + r")(?![\w.$-])"
+        )
+        new_lines = [
+            rep_re.sub(lambda rm: remap[rm.group(1)], ln)
+            for i, ln in enumerate(lines)
+            if i not in drop_lines
+        ]
+        n_fns += 1
+        n_removed += len(drop_lines)
+        out_parts.append("\n".join(new_lines))
+    res = "\ndefine ".join(out_parts)
+    return (res[1:] if lead_nl and res.startswith("\n") else res), n_fns, n_removed
+
+
 def _strip_private_frame_volatile_ir(text: str) -> tuple[str, int, int, int]:
     """Drop `volatile` only on loads/stores strictly inside a function's own private stack frame.
 
@@ -12445,13 +12555,16 @@ def build_payload_dll(
                         ol_ir_txt, n_post_sp = _eliminate_dead_lkf_sp_pairs(ol_ir_txt, _post_lkf_ok, allow_empty=True)
                         n_post_sp += n_pre_sp
                         ol_ir_txt, n_lkfs_fn, n_lkfs_b = _shrink_post_opt_lkf_allocas_ir(ol_ir_txt)
+                        ol_ir_txt, n_cs_fn, n_cs_rm = _dedup_chunk_slice_allocas_ir(ol_ir_txt)
                         n_rc_d = n_rc_c = 0
                         if regcall_internal:
                             ol_ir_txt, n_rc_d, n_rc_c = _convert_internal_sysv_to_regcall_ir(ol_ir_txt)
                         ol_ir_txt, n_zc_h, n_zc_s, n_zc_st = _coalesce_zero_stores_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_rc_d or n_rc_c or n_zc_s:
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
+                            if n_cs_rm:
+                                print(f"  chunk-slice alloca dedup: fns={n_cs_fn} removed={n_cs_rm} (-{n_cs_rm * 16:,} B stack)")
                             if n_zc_s:
                                 print(f"  zero-store coalesce pass: helpers={n_zc_h} sites={n_zc_s:,} stores={n_zc_st:,}")
                             if n_ol_sv:

@@ -4812,6 +4812,34 @@ entry_alloca:
         self.assertIn("store i64 %a0, ptr %p_in, align 1", out_ir)
         self.assertIn("load volatile i64, ptr %p_oob, align 1", out_ir)
 
+    def test_dedup_chunk_slice_allocas_ir(self) -> None:
+        lines = [
+            "define dso_local x86_64_sysvcc void @flex_nx_0_a06df8(ptr %arg_0, i64 %c) {",
+            "entry:",
+            "  %b0 = alloca [3 x i64], align 8",
+            "  %b1 = alloca [50 x i64], align 8",
+        ]
+        for k in range(3):
+            lines.append(f"  %s0_{k} = alloca {{ ptr, i64 }}, align 8")
+            lines.append(f"  %s1_{k} = alloca {{ ptr, i64 }}, align 8")
+        for k in range(3):
+            lines.extend([
+                f"bb_{k}:",
+                f"  store ptr %b0, ptr %s0_{k}, align 8",
+                f"  %g0_{k} = getelementptr inbounds nuw i8, ptr %s0_{k}, i64 8",
+                f"  store i64 3, ptr %g0_{k}, align 8",
+                f"  store ptr %b1, ptr %s1_{k}, align 8",
+                f"  %g1_{k} = getelementptr inbounds nuw i8, ptr %s1_{k}, i64 8",
+                f"  store i64 50, ptr %g1_{k}, align 8",
+                f"  call fastcc void @f_x__c{k}(ptr %arg_0, ptr %s0_{k}, ptr %s1_{k})",
+                "  ret void",
+            ])
+        lines.append("}")
+        out_ir, nf, nrm = fpl._dedup_chunk_slice_allocas_ir("\n".join(lines) + "\n")
+        self.assertEqual((nf, nrm), (1, 4))
+        self.assertEqual(out_ir.count(" = alloca { ptr, i64 }, align 8"), 2)
+        self.assertIn("call fastcc void @f_x__c2(ptr %arg_0, ptr %s0_0, ptr %s1_0)", out_ir)
+
 
 
 
