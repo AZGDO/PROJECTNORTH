@@ -6928,7 +6928,7 @@ def _build_nb_fast_sysv_obj(
             return m.group(0)
         if re.match(r"^(external|private|internal|available_externally)\b", rest):
             return m.group(0)
-        rest = re.sub(r"\b(weak|linkonce_odr|dso_local|hidden|external|common)\b\s*", "", rest)
+        rest = re.sub(r"\b(weak|linkonce_odr|linkonce|dso_local|hidden|external|common)\b\s*", "", rest)
         return f"{nm} = internal {rest}"
 
     t2 = re.sub(r"^(@\"?[A-Za-z0-9_.$]+\"?)\s*=\s*([^\n]+)", _fix_glb, t2, flags=re.MULTILINE)
