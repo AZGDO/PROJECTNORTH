@@ -384,7 +384,7 @@ pub fn nb_fast_sub_14023e630(pfn: u64) needs { Hal } {
     let wait_blk = (Hal.buf_ptr(mut raw_buf) + 0x3Fu64) & 0xFFFF_FFFF_FFFF_FFC0u64
     let pfn_parent = Hal.raw_load_u64(pfn + 0x08u64) | 0x8000_0000_0000_0000u64
 
-    while (Hal.raw_load_u8(pfn + 0x22u64) & 0x20u8) != 0u8 {
+    if (Hal.raw_load_u8(pfn + 0x22u64) & 0x20u8) != 0u8 {
         Hal.raw_store_u32(wait_blk + 0x10u64, 0u32)
         let tail = Hal.call_va3(base + NT_RVA_B52_PFN_GET_WAIT_TAIL, pfn, 1u64, 0u64)
         if tail != 0u64 {
@@ -405,9 +405,10 @@ pub fn nb_fast_sub_14023e630(pfn: u64) needs { Hal } {
         clear_pfn_bit63_b48(pfn)
         let _ = Hal.call_va1(base + NT_RVA_B52_PFN_WAIT_EVENT, wait_blk)
         spin_acquire_pfn_bit63_b48(base, pfn)
+        // Ownership of PFN bit 0x20 is handed off directly upon wake (do not re-loop).
+    } else {
+        Hal.raw_store_u8(pfn + 0x22u64, Hal.raw_load_u8(pfn + 0x22u64) | 0x20u8)
     }
-
-    Hal.raw_store_u8(pfn + 0x22u64, Hal.raw_load_u8(pfn + 0x22u64) | 0x20u8)
     if (Hal.raw_load_u64(pfn + 0x18u64) & 0x4000_0000_0000_0000u64) == 0u64
         && (Hal.raw_load_u8(pfn_parent) & 0x20u8) == 0u8
     {
