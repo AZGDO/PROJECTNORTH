@@ -106,6 +106,7 @@ analysis/              local evidence/specification workspace; binaries are not 
 
 - [docs/win11-blood-evidence.md](docs/win11-blood-evidence.md) — verified Win11 26H2 Blood `ntoskrnl.exe` Desktop boot, KVM matrix, SHA-256s, and open frontier
 - [ROADMAP.md](ROADMAP.md) — full phased implementation and validation plan
+- [docs/kernel-status.md](docs/kernel-status.md) — current kernel status snapshot and parallel subsystem ownership map
 - [AGENTS.md](AGENTS.md) — mandatory working rules for humans and AI agents
 - [docs/research.md](docs/research.md) — research base and source evaluation
 - [docs/architecture.md](docs/architecture.md) — target decomposition and crate boundaries

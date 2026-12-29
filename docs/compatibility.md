@@ -13,7 +13,7 @@
 | L4 | Component parity | an entire manager passes the definition in `AGENTS.md` |
 | L5 | Target kernel parity | every in-scope component for a named build/config passes simultaneously |
 
-The repository is currently below L0.
+The repository's live level is determined by the machine-readable matrix in `analysis/compatibility-matrix.toml`; see `docs/kernel-status.md` for the current coordination snapshot. As of the 2026-12-06 snapshot it is in a partial L0 / early L1 transition rather than below L0, but no component satisfies the parity definition.
 
 ## Functional surface inventory
 
@@ -159,6 +159,8 @@ A behavior is a compatibility quirk when it is externally visible, not officiall
 5. the quirk is not confused with an invariant.
 
 ## Initial component matrix
+
+This table is the original scope seed, retained to explain the decomposition. It is not the live status view; the machine-readable matrix and `docs/kernel-status.md` carry current states.
 
 | Component | Scope | State | Notes |
 |---|---|---|---|
