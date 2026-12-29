@@ -132,6 +132,7 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_14096d5e0",
     "nb_fast_sub_14094f200",
     "nb_fast_sub_140278ed0",
+    "nb_fast_sub_140644c00",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -145,6 +146,7 @@ _NB_FAST_RETADDR = frozenset({
     "nb_fast_sub_14031fff0",
     "nb_fast_sub_140b800f0",
     "nb_fast_sub_1402add40",
+    "nb_fast_sub_140644c00",
 })
 
 _NB_FAST_UNSAFE_MID = _NB_FAST_ARGC_GT4 | _NB_FAST_RETADDR

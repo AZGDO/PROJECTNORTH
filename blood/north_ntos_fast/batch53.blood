@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood Batch-53: `v98_opt57` `smp=2` `BugCheck 0x7f(8)` stack-bloat rewrite
+// (see analysis/specs/NT-STACK-HOT-0001.md §2; zero SEH, zero DVRT movabs, zero gs/cr8/lock):
+//   - sub_140644c00 (0x644c00 — .text, 467 B, argc = 9, _NB_FAST_ARGC_GT4 + _NB_FAST_RETADDR,
+//                    Dif hook 0x35 pre/post wrapper for ZwQueryEaFile; native=200 B, flex=504 B, +304 B)
+
+namespace north_ntos_fast
+
+pub const NT_RVA_B53_DIF_LOCK: u64 = 0x00F0_3CC0u64
+pub const NT_RVA_B53_DIF_LOCK_FLAG: u64 = 0x00F0_41A0u64
+pub const NT_RVA_B53_DIF_LOCK_FLAGS_D: u64 = 0x00F0_47B0u64
+pub const NT_RVA_B53_DIF_GET_ALT_RET: u64 = 0x004D_819Cu64
+pub const NT_RVA_B53_DIF_LOCK_ACQUIRE: u64 = 0x0021_FE20u64
+pub const NT_RVA_B53_DIF_LOCK_RELEASE: u64 = 0x003C_B2F0u64
+pub const NT_RVA_B53_ZW_QUERY_EA_FILE: u64 = 0x006A_C810u64
+pub const NT_RVA_B53_CFG_DISPATCH_ICALL: u64 = 0x006B_77F0u64
+
+pub const DIF_HOOK_QUERY_EA_FILE_B53: u32 = 0x35u32
+pub const DIF_FLAGS_LOCK_BIT_B53: u32 = 0x800u32
+
+// ============================================================================
+// Pure unit-testable helper
+// ============================================================================
+
+pub fn dif_needs_lock_b53(flag_b: u8, flags_d: u32) -> bool {
+    flag_b != 0u8 || (flags_d & DIF_FLAGS_LOCK_BIT_B53) != 0u32
+}
+
+// ============================================================================
+// Helper: run Dif pre/post hook list under optional hook lock
+// ============================================================================
+
+@overflow(wrap)
+fn run_dif_hook_list_b53(base: u64, head: u64, ctx_ptr: u64) needs { Hal } {
+    let need_lock = dif_needs_lock_b53(
+        Hal.raw_load_u8(base + NT_RVA_B53_DIF_LOCK_FLAG),
+        Hal.raw_load_u32(base + NT_RVA_B53_DIF_LOCK_FLAGS_D),
+    )
+    let lock_addr = base + NT_RVA_B53_DIF_LOCK
+    let locked = false
+    if need_lock {
+        locked = (Hal.call_va1(base + NT_RVA_B53_DIF_LOCK_ACQUIRE, lock_addr) & 0xFFu64) != 0u64
+        if !locked {
+            return
+        }
+    }
+    let cfg_disp = base + NT_RVA_B53_CFG_DISPATCH_ICALL
+    let node = Hal.raw_load_u64(head)
+    while node != head {
+        let entry = node - 0x10u64
+        if entry != 0u64 {
+            let cb = Hal.raw_load_u64(entry + 0x08u64)
+            let _ = Hal.call_icall4(cfg_disp, cb, ctx_ptr, 0u64, 0u64, 0u64)
+        }
+        node = Hal.raw_load_u64(node)
+    }
+    if locked {
+        let _ = Hal.call_va1(base + NT_RVA_B53_DIF_LOCK_RELEASE, lock_addr)
+    }
+}
+
+// ============================================================================
+// Target: sub_140644c00 (NT-STK-0004 — Dif hook 0x35 wrapper for ZwQueryEaFile)
+// ============================================================================
+
+@export("nb_fast_sub_140644c00")
+@overflow(wrap)
+pub fn nb_fast_sub_140644c00(
+    file_handle: u64,
+    iosb: u64,
+    buf: u64,
+    length: u32,
+    return_single: u8,
+    ea_list: u64,
+    ea_list_len: u32,
+    ea_index: u64,
+    restart_scan: u8,
+) -> i32 needs { Hal } {
+    let base = Hal.image_base()
+    let retaddr = Hal.retaddr()
+    let ctx: [u64; 10] = [
+        0u64, 0u64, 0u64, 0u64, 0u64,
+        0u64, 0u64, 0u64, 0u64, 0u64,
+    ]
+    let ctx_ptr = Hal.buf_ptr(mut ctx)
+
+    let hook_obj = nb_fast_sub_140496c24(DIF_HOOK_QUERY_EA_FILE_B53)
+    if hook_obj != 0u64 {
+        let hflags = Hal.raw_load_u32(hook_obj + 0x0Cu64)
+        if (hflags & 0x18u32) != 0u32 {
+            Hal.raw_store_u64(ctx_ptr, retaddr)
+        } else if (hflags & 0x04u32) != 0u32 {
+            Hal.raw_store_u64(ctx_ptr, Hal.call_va0(base + NT_RVA_B53_DIF_GET_ALT_RET))
+        }
+        Hal.raw_store_u8(ctx_ptr + 0x08u64, restart_scan)
+        Hal.raw_store_u64(ctx_ptr + 0x10u64, ea_index)
+        Hal.raw_store_u32(ctx_ptr + 0x18u64, ea_list_len)
+        Hal.raw_store_u64(ctx_ptr + 0x20u64, ea_list)
+        Hal.raw_store_u8(ctx_ptr + 0x28u64, return_single)
+        Hal.raw_store_u32(ctx_ptr + 0x2Cu64, length)
+        Hal.raw_store_u64(ctx_ptr + 0x30u64, buf)
+        Hal.raw_store_u64(ctx_ptr + 0x38u64, iosb)
+        Hal.raw_store_u64(ctx_ptr + 0x40u64, file_handle)
+
+        run_dif_hook_list_b53(base, hook_obj + 0x20u64, ctx_ptr)
+    }
+
+    let status = Hal.call_va9(
+        base + NT_RVA_B53_ZW_QUERY_EA_FILE,
+        file_handle,
+        iosb,
+        buf,
+        length.to_u64(),
+        return_single.to_u64(),
+        ea_list,
+        ea_list_len.to_u64(),
+        ea_index,
+        restart_scan.to_u64(),
+    ).to_u32()
+    Hal.raw_store_u32(ctx_ptr + 0x48u64, status)
+
+    if hook_obj != 0u64 {
+        run_dif_hook_list_b53(base, hook_obj + 0x30u64, ctx_ptr)
+    }
+
+    Hal.raw_load_u32(ctx_ptr + 0x48u64).to_i32()
+}

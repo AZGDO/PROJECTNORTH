@@ -716,3 +716,11 @@ test "batch52 worker cap, ab slot bit, pfn wait blk insert, and mm_load flags" {
     assert mm_load_flags_invalid_b52(4u32)
     assert mm_load_flags_invalid_b52(0x0001_0000u32)
 }
+
+test "batch53 dif_needs_lock_b53" {
+    assert !dif_needs_lock_b53(0u8, 0u32)
+    assert !dif_needs_lock_b53(0u8, 0xFFFF_F7FFu32)
+    assert dif_needs_lock_b53(1u8, 0u32)
+    assert dif_needs_lock_b53(0u8, 0x800u32)
+    assert dif_needs_lock_b53(1u8, 0x800u32)
+}
