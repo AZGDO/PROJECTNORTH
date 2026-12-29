@@ -51,11 +51,11 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v97_seh_try_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v98_seh_try_cpx_ec_fear_minslot_pc_word_nb13_seh_exc_fin_coalesce_seh_pm_fsrtl_fin_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
-PAYLOAD_CACHE_VERSION = "payload_dll_v42_seh_try_ec_noblame"
+PAYLOAD_CACHE_VERSION = "payload_dll_v43_seh_try_cpx_ec"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v63_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v64_seh_try_cpx_ec_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -10281,6 +10281,15 @@ def _lower_seh_except1_ir(
     _se_fst_re = re.compile(
         r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i8\s+@"?[^\s("]*fear_store_u(8|16|32|64)\$[^\s("]*"?\(\s*ptr\s+[^,]+,\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+),\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+)\s*\)'
     )
+    _se_copy_re = re.compile(
+        r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*\.f_RtlCopyMemory\$[^\s("]*"?\(\s*ptr\s+[^,]+,\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+),\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+),\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+)(?:,\s*i64\s+[^,)]+)*\s*\)'
+    )
+    _se_probew_re = re.compile(
+        r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*\.f_ProbeForWrite\$[^\s("]*"?\(\s*ptr\s+[^,]+,\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+),\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+),\s*i64\s+(?:noundef\s+)?(%[\w.$-]+|-?\d+)(?:,\s*i64\s+[^,)]+)*\s*\)'
+    )
+    _se_exdm_re = re.compile(
+        r'^(\s*)(?:(%[\w.$-]+)\s*=\s*)?call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*\.f_ExRaiseDatatypeMisalignment\$[^\s("]*"?\([^)]*\)'
+    )
     _se_sc_enter_re = re.compile(r'fear_seh_enter\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)')
     _se_sc_hit_re = re.compile(
         r'^(\s*)(%[\w.$-]+)\s*=\s*call\s+(?:(?:fastcc|x86_64_sysvcc)\s+)?i64\s+@"?[^\s("]*fear_seh_hit\$[^\s("]*"?\(i64\s+(?:noundef\s+)?(\d+)\s*\)'
@@ -10342,6 +10351,12 @@ def _lower_seh_except1_ir(
                             mem_idxs.append((j, "fld", mfl))
                         elif "fear_store_u" in sl and (mfs := _se_fst_re.match(sl)) is not None:
                             mem_idxs.append((j, "fst", mfs))
+                        elif "f_RtlCopyMemory$" in sl and (mcpy := _se_copy_re.match(sl)) is not None:
+                            mem_idxs.append((j, "cpy", mcpy))
+                        elif "f_ProbeForWrite$" in sl and (mpw := _se_probew_re.match(sl)) is not None:
+                            mem_idxs.append((j, "pw", mpw))
+                        elif "f_ExRaiseDatatypeMisalignment$" in sl and (med := _se_exdm_re.match(sl)) is not None:
+                            mem_idxs.append((j, "exdm", med))
                         elif "call " in sl:
                             cm = _SEH_ANY_CALL_RE.match(sl)
                             if cm is not None and _is_faulting_call(cm.group(6)):
@@ -10396,6 +10411,36 @@ def _lower_seh_except1_ir(
                                 ]
                                 if lhs_opt:
                                     rep_lines.append(f"{_ind_m}{lhs_opt} = add i8 0, 0")
+                                new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
+                            elif kind == "cpy":
+                                _ind_m, lhs_opt, dst_v, src_v, len_v = mm.groups()
+                                sym = "flex_seh_try_copy_ec"
+                                used_try_ec.add(sym)
+                                rep_lines = [
+                                    f"{_ind_m}{fl_var} = call x86_64_sysvcc i64 @{sym}(i64 {dst_v}, i64 {src_v}, i64 {len_v})"
+                                ]
+                                if lhs_opt:
+                                    rep_lines.append(f"{_ind_m}{lhs_opt} = add i64 {dst_v}, 0")
+                                new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
+                            elif kind == "pw":
+                                _ind_m, lhs_opt, addr_v, len_v, align_v = mm.groups()
+                                sym = "flex_seh_try_probe_w_ec"
+                                used_try_ec.add(sym)
+                                rep_lines = [
+                                    f"{_ind_m}{fl_var} = call x86_64_sysvcc i64 @{sym}(i64 {addr_v}, i64 {len_v}, i64 {align_v})"
+                                ]
+                                if lhs_opt:
+                                    rep_lines.append(f"{_ind_m}{lhs_opt} = add i64 0, 0")
+                                new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
+                            elif kind == "exdm":
+                                _ind_m, lhs_opt = mm.groups()
+                                sym = "flex_seh_try_exdm_ec"
+                                used_try_ec.add(sym)
+                                rep_lines = [
+                                    f"{_ind_m}{fl_var} = call x86_64_sysvcc i64 @{sym}()"
+                                ]
+                                if lhs_opt:
+                                    rep_lines.append(f"{_ind_m}{lhs_opt} = add i64 0, 0")
                                 new_mid = list(blines[i + 1 : mi]) + rep_lines + list(blines[mi + 1 : j])
                             else:
                                 _ind_m, bits, val_v, ptr_v = mm.groups()
@@ -11248,6 +11293,10 @@ def _lower_seh_except1_ir(
             continue
         if "_ldst" in _ts:
             decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, ptr) nounwind")
+        elif _ts in ("flex_seh_try_copy_ec", "flex_seh_try_probe_w_ec"):
+            decls.append(f"declare x86_64_sysvcc i64 @{_ts}(i64, i64, i64) nounwind")
+        elif _ts == "flex_seh_try_exdm_ec":
+            decls.append(f"declare x86_64_sysvcc i64 @{_ts}() nounwind")
         elif "_st" in _ts:
             decls.append(f"declare x86_64_sysvcc i64 @{_ts}(ptr, i64) nounwind")
         else:
@@ -12948,6 +12997,72 @@ def _emit_seh_helpers_asm(cspec_rva: int, *, rip_rel_nt_base: bool = False) -> s
             f"    .long .Lldstec{bits}_end@IMGREL",
             "    .long flex_seh_save_code_filter@IMGREL",
             f"    .long .Lldstec{bits}_exc@IMGREL",
+            "    .text",
+            ".seh_endproc",
+        ])
+    # Shared x86_64_sysvcc `__try { RtlCopyMemory/ProbeForWrite/ExRaiseDatatypeMisalignment } __except(1)`
+    # helpers returning `hit | (ec << 32)` so single-call SESE callers shed `personality`/`eh-asynch`.
+    for nm, tag, rva, arg_moves in (
+        (
+            "flex_seh_try_copy_ec",
+            "cpyec",
+            0x6C3640,
+            ["    movq    %rdi, %rcx", "    movq    %rdx, %r8", "    movq    %rsi, %rdx"],
+        ),
+        (
+            "flex_seh_try_probe_w_ec",
+            "pwec",
+            0x8E8320,
+            ["    movq    %rdi, %rcx", "    movq    %rdx, %r8", "    movq    %rsi, %rdx"],
+        ),
+        (
+            "flex_seh_try_exdm_ec",
+            "exdmec",
+            0x8B66F0,
+            [],
+        ),
+    ):
+        call_ins = (
+            [f"    callq   __nt_rva_{rva:x}"]
+            if rip_rel_nt_base
+            else [
+                "    movq    g_flex_image_base(%rip), %rax",
+                f"    addq    $0x{rva:x}, %rax",
+                "    callq   *%rax",
+            ]
+        )
+        lines.extend([
+            "",
+            ".p2align 1",
+            f".global {nm}",
+            f".def {nm}; .scl 2; .type 32; .endef",
+            f".seh_proc {nm}",
+            f"{nm}:",
+            "    subq    $0x38, %rsp",
+            "    .seh_stackalloc 0x38",
+            "    .seh_endprologue",
+            "    leaq    0x30(%rsp), %rax",
+            "    movq    %rax, 0x28(%rsp)",
+            *arg_moves,
+            f".L{tag}_beg:",
+            *call_ins,
+            "    xorl    %eax, %eax",
+            f".L{tag}_end:",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            f".L{tag}_exc:",
+            "    movl    0x30(%rsp), %eax",
+            "    shlq    $32, %rax",
+            "    orq     $1, %rax",
+            "    addq    $0x38, %rsp",
+            "    retq",
+            "    .seh_handler flex_c_specific_handler_tramp, @except",
+            "    .seh_handlerdata",
+            "    .long 1",
+            f"    .long .L{tag}_beg@IMGREL",
+            f"    .long .L{tag}_end@IMGREL",
+            "    .long flex_seh_save_code_filter@IMGREL",
+            f"    .long .L{tag}_exc@IMGREL",
             "    .text",
             ".seh_endproc",
         ])
