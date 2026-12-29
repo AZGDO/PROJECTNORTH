@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v87_seh_finally_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v89_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -2515,7 +2515,12 @@ def parse_rva_set(path: pathlib.Path | None) -> set[int]:
 # Native RVAs whose exact instruction addresses or raw hardware entry frames cannot be wrapped:
 # - `0x6B7290`: `MmAccessFault` matches `ExpInterlockedPopEntrySListFault` RIPs inside `0x6b7290..0x6b72c4`.
 # - `0x6AF7C0`: `KxStartSystemThread` reads raw `KSTART_FRAME` at `[rsp/rsp+8/rsp+16]` before calling `__guard_dispatch_icall`.
-MUST_STAY_NATIVE_RVAS = frozenset({0x6B7290, 0x6AF7C0})
+# - `_local_unwind` + `__finally` callers (`0x7C7458`, `0xBED260`, `0xC7C2E4`, `0xC7C30D`, `0xC7D1FE`):
+#   pass virtual `mem.sp` frame pointers and native `TargetIp`s to `nt!_local_unwind`, which expects a real hardware frame.
+MUST_STAY_NATIVE_RVAS = frozenset({
+    0x6B7290, 0x6AF7C0,
+    0x7C7458, 0xBED260, 0xC7C2E4, 0xC7C30D, 0xC7D1FE,
+})
 
 
 def select_manifest_entries(
@@ -5779,6 +5784,7 @@ _DE_EXT_MEM_MASKS: dict[str, tuple[int, int]] = {
     "flex_icall_rax_sp0": (0, 0x04),
     "flex_icall_rax_sp8": (0, 0x05),
     "flex_icall_rax_sp14": (0, 0x05),
+    "flex_icall_rax_sp": (0, 0x05),
     "flex_sysv_call_x64_sp_mem": (5, 0x4F),
     "flex_sysv_call_x64_sp0_mem": (5, 0x4F),
     "flex_sysv_call_x64_sp8_mem": (5, 0x4F),
@@ -9752,6 +9758,7 @@ def _lower_seh_except1_ir(
         extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
         extra_inits: list[str] = ["  store i64 0, ptr %__seh_hit, align 8", "  store i64 0, ptr %__seh_ec, align 8"]
         active_sids: list[int] = []
+        active_fin_sids: list[int] = []
         call_seq = 0
         for sid, (bi, li, cidxs, has_mem, is_pm, is_fsrtl, is_fin) in enumerate(spans):
             scope_enter_idx[bi] = sid
@@ -9771,10 +9778,7 @@ def _lower_seh_except1_ir(
                     used_fsrtl_flt = True
                 if is_fin:
                     used_fin = True
-                    extra_allocas.append(f"  %__seh_fva_s{sid} = alloca i64, align 8")
-                    extra_allocas.append(f"  %__seh_est_s{sid} = alloca i64, align 8")
-                    extra_inits.append(f"  store i64 0, ptr %__seh_fva_s{sid}, align 8")
-                    extra_inits.append(f"  store i64 0, ptr %__seh_est_s{sid}, align 8")
+                    active_fin_sids.append(sid)
                 active_sids.append(sid)
                 post_text = "\n".join(lines[li + 1 :])
                 for ci in cidxs:
@@ -9804,6 +9808,14 @@ def _lower_seh_except1_ir(
                                 call_seq += 1
         # Disabled: `seh_switch_shared` caused LLVM WinEHPrepare to clone continuations (+1.06 MB .btext).
         coalesce_seh = False
+        # Coalescing disjoint `__finally` cleanuppads is always clone-free because
+        # `cleanupret unwind to caller` never branches back into the parent function.
+        coalesce_fin = len(active_fin_sids) > 0
+        if coalesce_fin:
+            extra_allocas.append("  %__seh_fva_s = alloca i64, align 8")
+            extra_allocas.append("  %__seh_est_s = alloca i64, align 8")
+            extra_inits.append("  store i64 0, ptr %__seh_fva_s, align 8")
+            extra_inits.append("  store i64 0, ptr %__seh_est_s, align 8")
 
         # Second pass: emit rewritten body tracking `bb_tail[orig_bb]`.
         out_l: list[str] = []
@@ -9872,8 +9884,8 @@ def _lower_seh_except1_ir(
                         def _strip_i64_ty(a: str) -> str:
                             a = re.sub(r"^i64\s+(?:noundef\s+)?", "", a.strip())
                             return a
-                        out_l.append(f"{ind}store i64 {_strip_i64_ty(fin_args[1])}, ptr %__seh_fva_s{sid}, align 8")
-                        out_l.append(f"{ind}store i64 {_strip_i64_ty(fin_args[2])}, ptr %__seh_est_s{sid}, align 8")
+                        out_l.append(f"{ind}store i64 {_strip_i64_ty(fin_args[1])}, ptr %__seh_fva_s, align 8")
+                        out_l.append(f"{ind}store i64 {_strip_i64_ty(fin_args[2])}, ptr %__seh_est_s, align 8")
                 out_l.append(f"{ind}store i64 0, ptr %__seh_hit, align 8")
                 if coalesce_seh and scope_has_calls[sid]:
                     out_l.append(f"{ind}store volatile i32 {sid}, ptr %__seh_site, align 4")
@@ -9881,7 +9893,11 @@ def _lower_seh_except1_ir(
                     out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
                 if fn_ea and scope_has_calls[sid]:
                     tb_lbl = f"seh_tb_{sid}"
-                    disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
+                    disp_tgt = (
+                        "seh_disp_fin_shared"
+                        if (coalesce_fin and scope_is_fin.get(sid))
+                        else ("seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}")
+                    )
                     out_l.append(
                         f"{ind}invoke void @llvm.seh.try.begin()\n"
                         f"{ind}        to label %{tb_lbl} unwind label %{disp_tgt}"
@@ -9898,39 +9914,32 @@ def _lower_seh_except1_ir(
                     out_l.append(f"{ind}{cm.group(2)} = add i8 0, 0")
                 if scope_has_calls[sid]:
                     if fn_ea:
-                        disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
+                        disp_tgt = (
+                            "seh_disp_fin_shared"
+                            if (coalesce_fin and scope_is_fin.get(sid))
+                            else ("seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}")
+                        )
                         out_l.append(
                             f"{ind}invoke void @llvm.seh.try.end()\n"
                             f"{ind}        to label %seh_leave_{sid} unwind label %{disp_tgt}"
                         )
                     else:
                         out_l.append(f"{ind}br label %seh_leave_{sid}")
-                    if not coalesce_seh:
+                    if not coalesce_seh and not (coalesce_fin and scope_is_fin.get(sid)):
                         out_l.append(f"seh_disp_{sid}:")
-                        if scope_is_fin.get(sid):
-                            out_l.append(f"  %__seh_cp_{sid} = cleanuppad within none []")
-                            out_l.append(f"  %__seh_fva_{sid} = load i64, ptr %__seh_fva_s{sid}, align 8")
-                            out_l.append(f"  %__seh_est_{sid} = load i64, ptr %__seh_est_s{sid}, align 8")
-                            out_l.append(
-                                f"  %__seh_fr_{sid} = call x86_64_sysvcc i64 @flex_sysv_call_x64_sp0("
-                                f"i64 %__seh_fva_{sid}, i64 1, i64 %__seh_est_{sid}, i64 0, i64 0, i64 undef) "
-                                f'[ "funclet"(token %__seh_cp_{sid}) ]'
-                            )
-                            out_l.append(f"  cleanupret from %__seh_cp_{sid} unwind to caller")
-                        else:
-                            out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind to caller")
-                            out_l.append(f"seh_catch_{sid}:")
-                            flt_sym = (
-                                "@__pn_seh_flt_prevmode"
-                                if scope_is_pm.get(sid)
-                                else ("@__pn_seh_flt_fsrtl" if scope_is_fsrtl.get(sid) else "null")
-                            )
-                            out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr {flt_sym}]")
-                            out_l.append(f"  %__seh_ec_{sid} = call i32 @llvm.eh.exceptioncode(token %__seh_cp_{sid})")
-                            out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
-                            out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
-                            out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
-                            out_l.append(f"  catchret from %__seh_cp_{sid} to label %seh_leave_{sid}")
+                        out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind to caller")
+                        out_l.append(f"seh_catch_{sid}:")
+                        flt_sym = (
+                            "@__pn_seh_flt_prevmode"
+                            if scope_is_pm.get(sid)
+                            else ("@__pn_seh_flt_fsrtl" if scope_is_fsrtl.get(sid) else "null")
+                        )
+                        out_l.append(f"  %__seh_cp_{sid} = catchpad within %__seh_cs_{sid} [ptr {flt_sym}]")
+                        out_l.append(f"  %__seh_ec_{sid} = call i32 @llvm.eh.exceptioncode(token %__seh_cp_{sid})")
+                        out_l.append(f"  %__seh_ec64_{sid} = zext i32 %__seh_ec_{sid} to i64")
+                        out_l.append(f"  store i64 %__seh_ec64_{sid}, ptr %__seh_ec, align 8")
+                        out_l.append(f"  store i64 1, ptr %__seh_hit, align 8")
+                        out_l.append(f"  catchret from %__seh_cp_{sid} to label %seh_leave_{sid}")
                     out_l.append(f"seh_leave_{sid}:")
                     cur_bb = f"seh_leave_{sid}"
                     out_l.extend(pending_after_leave)
@@ -9941,7 +9950,11 @@ def _lower_seh_except1_ir(
 
             if idx in call_to_scope:
                 sid = call_to_scope[idx]
-                disp_tgt = "seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}"
+                disp_tgt = (
+                    "seh_disp_fin_shared"
+                    if (coalesce_fin and scope_is_fin.get(sid))
+                    else ("seh_disp_shared" if coalesce_seh else f"seh_disp_{sid}")
+                )
                 cm = _SEH_ANY_CALL_RE.match(ln)
                 assert cm is not None
                 ind, lhs, cc, ty_attrs, ty, sym, args_s, tail_s = (
@@ -10004,6 +10017,17 @@ def _lower_seh_except1_ir(
             bb_tail[cur_orig_bb] = cur_bb
         if in_entry_allocas and not entry_done:
             out_l.extend(extra_inits)
+        if coalesce_fin:
+            out_l.append("seh_disp_fin_shared:")
+            out_l.append("  %__seh_cp_fin = cleanuppad within none []")
+            out_l.append("  %__seh_fva_fin = load i64, ptr %__seh_fva_s, align 8")
+            out_l.append("  %__seh_est_fin = load i64, ptr %__seh_est_s, align 8")
+            out_l.append(
+                "  %__seh_fr_fin = call x86_64_sysvcc i64 @flex_sysv_call_x64_sp0("
+                "i64 %__seh_fva_fin, i64 1, i64 %__seh_est_fin, i64 0, i64 0, i64 undef) "
+                '[ "funclet"(token %__seh_cp_fin) ]'
+            )
+            out_l.append("  cleanupret from %__seh_cp_fin unwind to caller")
         if coalesce_seh:
             out_l.append("seh_disp_shared:")
             out_l.append("  %__seh_cs_s = catchswitch within none [label %seh_catch_shared] unwind to caller")
@@ -10625,11 +10649,21 @@ def _rewrite_caller_sp_bridges(
         re.DOTALL,
     )
 
+    def _repl_fallback_icall(body: str) -> str:
+        if not dispatch_rax_syms:
+            return body
+        def _repl_d(cm: re.Match[str]) -> str:
+            if cm.group(2) not in dispatch_rax_syms:
+                return cm.group(0)
+            used_icall_rax.add("flex_icall_rax_sp")
+            return f"call x86_64_sysvcc {cm.group(1) or ''}i64 @flex_icall_rax_sp("
+        return call_re.sub(_repl_d, body)
+
     def _repl_fn(m: re.Match[str]) -> str:
         nonlocal icall_seq
         body = m.group(0)
         if "%__lkf_" not in body:
-            return body
+            return _repl_fallback_icall(body)
         if (
             "flex_lkf_enter_s16" in body
             or "flex_lkf_enter_ra_s16" in body
@@ -10644,10 +10678,10 @@ def _rewrite_caller_sp_bridges(
             or "call flex_lkf_enter," in body
             or "call flex_lkf_enter_ra," in body
         ):
-            return body
+            return _repl_fallback_icall(body)
         am = _CALLER_SP_LKF_ALLOCA_RE.search(body)
         if am is None:
-            return body
+            return _repl_fallback_icall(body)
         alloc_sz = int(am.group(1))
         if alloc_sz <= 0x28:
             fixed_tier: int | None = 0
@@ -10709,7 +10743,7 @@ def _rewrite_caller_sp_bridges(
             return body
         proven = _analyze_big_caller_sp_tiers(body, target_syms)
         if not proven:
-            return body
+            return _repl_fallback_icall(body)
         allow_dic = not _has_seh_enter(body)
         fn_lines = body.splitlines()
         for lidx, p_tier in proven.items():
@@ -10754,7 +10788,7 @@ def _rewrite_caller_sp_bridges(
                             f"i64 {dm.group('a2')}, i64 {dm.group('a3')}, i64 {sp_v})"
                         )
             fn_lines[lidx] = new_ln
-        return "\n".join(fn_lines)
+        return _repl_fallback_icall("\n".join(fn_lines))
 
     out = fn_re.sub(_repl_fn, text)
     if not used and not used_icall_rax and not used_sysv_sp:

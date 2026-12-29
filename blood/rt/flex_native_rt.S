@@ -1704,6 +1704,17 @@ flex_icall_rax_sp14:
     movq    %r10, %rdi
     jmp     flex_sysv_call_x64_sp14
 
+/* Direct zero-hop indirect dispatch via `mem.rax` for `s2`/`s16`/`s24`/`lkf_big` callers
+ * that cannot use fixed `sp0`/`sp8`/`sp14` tiers (replaces `f_sub_1406b77f0 -> fear_dispatch`).
+ */
+.global flex_icall_rax_sp
+.def flex_icall_rax_sp; .scl 2; .type 32; .endef
+flex_icall_rax_sp:
+    movq    0x10(%rdi), %r10
+    movq    0x00(%rdi), %r9
+    movq    %r10, %rdi
+    jmp     flex_sysv_call_x64_sp
+
 /* Zero-shadow-space x86_64_sysvcc shims for Blood trap/gs_base helpers so
  * internal sysvcc callers drop 32 B of dead MS-x64 shadow space per frame.
  */
@@ -1768,3 +1779,14 @@ FLEX_SARG_LD flex_sarg_ld8,  1, "movzbq  (%rdx), %rax", 0xfff
 FLEX_SARG_LD flex_sarg_ld16, 2, "movzwq  (%rdx), %rax", 0xffe
 FLEX_SARG_LD flex_sarg_ld32, 4, "movl    (%rdx), %eax", 0xffc
 FLEX_SARG_LD flex_sarg_ld64, 8, "movq    (%rdx), %rax", 0xff8
+
+/* MSVC x64 ABI float-use marker referenced by LLVM for real SSE2 FP conversions
+ * (cvtps2pd / cvtdq2ps / cvtdq2pd). Read-only to keep .data minimal.
+ */
+.section .rdata,"dr"
+.p2align 2
+.global _fltused
+.def _fltused; .scl 2; .type 0; .endef
+_fltused:
+    .long 0x9875
+.text

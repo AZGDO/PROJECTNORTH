@@ -2133,7 +2133,9 @@ entry_alloca:
         self.assertIn("call x86_64_sysvcc i64 @flex_icall_rax_sp14(", out2)
         self.assertIn("call x86_64_sysvcc i64 @flex_sysv_call_x64_sp14(", out2)
         self.assertIn("declare x86_64_sysvcc i64 @flex_icall_rax_sp14(ptr, i64, i64, i64, i64)\n", out2)
-        self.assertIn(f"@{disp_sym}(", out2)  # `f_big` stays on sp28
+        self.assertIn("call x86_64_sysvcc i64 @flex_icall_rax_sp(", out2)  # `f_big` uses zero-hop sp dispatcher
+        self.assertIn("declare x86_64_sysvcc i64 @flex_icall_rax_sp(ptr, i64, i64, i64, i64)\n", out2)
+        self.assertNotIn(f"@{disp_sym}(", out2)
 
     def test_big_caller_sp_tiers_s2_and_seh_coalesce(self) -> None:
         # 1. `sargs_mode=True` gives 64 B slack for <=a5 and 80 B for a6/a7 or escapes.
@@ -4593,12 +4595,25 @@ entry_alloca:
         )
         out_ir, n = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
         self.assertEqual(n, 1)
+        self.assertIn("seh_disp_fin_shared:", out_ir)
         self.assertIn("cleanuppad within none []", out_ir)
-        self.assertIn("cleanupret from %__seh_cp_0 unwind to caller", out_ir)
-        self.assertIn("@flex_sysv_call_x64_sp0(i64 %__seh_fva_0, i64 1, i64 %__seh_est_0, i64 0, i64 0, i64 undef)", out_ir)
-        self.assertIn("store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 7138832) to i64), ptr %__seh_fva_s0", out_ir)
-        self.assertIn("store i64 %est, ptr %__seh_est_s0", out_ir)
+        self.assertIn("cleanupret from %__seh_cp_fin unwind to caller", out_ir)
+        self.assertIn("@flex_sysv_call_x64_sp0(i64 %__seh_fva_fin, i64 1, i64 %__seh_est_fin, i64 0, i64 0, i64 undef)", out_ir)
+        self.assertIn("store i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 7138832) to i64), ptr %__seh_fva_s", out_ir)
+        self.assertIn("store i64 %est, ptr %__seh_est_s", out_ir)
         self.assertIn("declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp0(i64, i64, i64, i64, i64, i64)", out_ir)
+        # Verify two disjoint __finally scopes coalesce into a single cleanuppad.
+        ir2 = ir.replace(
+            "  ret i64 0\n",
+            '  %e2 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_fin$deadbeef"(i64 2, i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 7138832) to i64), i64 %est)\n'
+            "  call void @risky(i64 %est)\n"
+            '  %l2 = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 2)\n'
+            "  ret i64 0\n",
+        )
+        out_ir2, n2 = fpl._lower_seh_except1_ir(ir2, eh_asynch=False)
+        self.assertEqual(n2, 2)
+        self.assertEqual(out_ir2.count("cleanuppad within none []"), 1)
+        self.assertEqual(out_ir2.count("unwind label %seh_disp_fin_shared"), 2)
 
 
 if __name__ == "__main__":
