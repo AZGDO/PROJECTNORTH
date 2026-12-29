@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v97_seh_try_ec_fear_minslot_pc_word_nb13_se
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v42_seh_try_ec_noblame"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v61_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v62_p4b_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -16013,12 +16013,92 @@ def _outline_seh_safe_asm(
                 p4_used.discard(i0)
                 p4_used.discard(i1)
 
+    # Pass 4b (`__pn_cca_*`, unwind-exact aligned pair outlining):
+    # Fold repeated adjacent `callq A; callq B` where `A` is a safe <=6-arg `nb_sysv_*`
+    # (or an `__pn_ol_t_*` tail-jumping to one, never using `%rsp`/`retaddr`) into a
+    # `.seh_proc`-backed `subq $8, %rsp; callq A; addq $8, %rsp; jmp B` stub so both
+    # `A` and `B` keep exact `%rsp % 16 == 8` alignment (cost: 18 B .text + 20 B .pdata/.xdata).
+    p4b_unsafe_sysv = {"nb_sysv_" + s[len("nb_fast_"):] for s in _NB_FAST_UNSAFE_MID}
+
+    def _p4b_is_safe_mid(sym: str) -> bool:
+        if sym in p4_safe_mid:
+            return False
+        if sym.startswith("nb_sysv_"):
+            return sym not in p4b_unsafe_sysv
+        if sym.startswith("__pn_ol_t_") or sym.startswith("__pn_sf_"):
+            bl = p4_body.get(sym)
+            if not bl or len(bl) > 4:
+                return False
+            if any("%rsp" in x or "%esp" in x or "%sp" in x for x in bl[:-1]):
+                return False
+            last = bl[-1]
+            if last.startswith("jmp\t"):
+                jt = last.split("\t", 1)[1]
+                return jt.startswith("nb_sysv_") and jt not in p4b_unsafe_sysv
+        return False
+
+    p4b_bad_pfx = _OL_FORBID_CALL_PFX + ("__pn_cc_", "__pn_cca_", "__pn_epi_")
+    p4b_occs: dict[tuple[str, str], list[tuple[int, int]]] = {}
+    prev_p4b: tuple[int, str] | None = None
+    for idx, ln in enumerate(out_lines):
+        if ln == "":
+            continue
+        if idx in skip_seh_lines:
+            prev_p4b = None
+            continue
+        cm4b = _OL_CALL_SYM_RE.match(ln.strip())
+        if cm4b is None:
+            prev_p4b = None
+            continue
+        sym4b = cm4b.group(1)
+        if sym4b.startswith(p4b_bad_pfx):
+            prev_p4b = None
+            continue
+        csym4b = p4_canon.get(sym4b, sym4b)
+        if prev_p4b is not None:
+            p_idx, p_csym = prev_p4b
+            if p_idx not in p4_used and idx not in p4_used and _p4b_is_safe_mid(p_csym):
+                p4b_occs.setdefault((p_csym, csym4b), []).append((p_idx, idx))
+        prev_p4b = (idx, csym4b)
+
+    p4b_used: set[int] = set()
+    p4b_helpers: list[tuple[str, str]] = []
+    for (ca, cb), pairs_list in sorted(p4b_occs.items(), key=lambda kv: -len(kv[1])):
+        acc4b: list[tuple[int, int]] = []
+        for i0, i1 in pairs_list:
+            if i0 not in p4b_used and i1 not in p4b_used:
+                p4b_used.add(i0)
+                p4b_used.add(i1)
+                acc4b.append((i0, i1))
+        save4b = len(acc4b) * 5 - 38
+        if len(acc4b) >= 9 and save4b >= 7:
+            aid = len(p4b_helpers)
+            p4b_helpers.append((ca, cb))
+            est_saved += save4b
+            for i0, i1 in acc4b:
+                out_lines[i0] = f"\tcallq\t__pn_cca_{aid}"
+                out_lines[i1] = ""
+        else:
+            for i0, i1 in acc4b:
+                p4b_used.discard(i0)
+                p4b_used.discard(i1)
+
     out_lines.append("\t.text")
     out_lines.extend(folded_lines)
     for cid, (ca, cb) in enumerate(p4_helpers):
         out_lines.append(f"__pn_cc_{cid}:")
         out_lines.append(f"\tcallq\t{ca}")
         out_lines.append(f"\tjmp\t{cb}")
+    for aid, (ca, cb) in enumerate(p4b_helpers):
+        out_lines.append(f".seh_proc __pn_cca_{aid}")
+        out_lines.append(f"__pn_cca_{aid}:")
+        out_lines.append("\tsubq\t$8, %rsp")
+        out_lines.append("\t.seh_stackalloc 8")
+        out_lines.append("\t.seh_endprologue")
+        out_lines.append(f"\tcallq\t{ca}")
+        out_lines.append("\taddq\t$8, %rsp")
+        out_lines.append(f"\tjmp\t{cb}")
+        out_lines.append(".seh_endproc")
     if epi_helpers:
         epi_xdata: list[str] = ['\t.section .xdata,"dr"']
         epi_pdata: list[str] = ['\t.section .pdata,"dr"']
