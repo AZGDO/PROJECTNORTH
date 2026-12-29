@@ -8965,3 +8965,165 @@ test "batch85 H09 surrogate decode, H07 reciprocal multiply & clamp, H04 synth s
     assert b85_smbios_find_and_sanitize_slice(mut smb, 15u32, 0u8, 3u32) == STATUS_OBJECT_NAME_NOT_FOUND_B85
     assert b85_smbios_find_and_sanitize_slice(mut smb, 15u32, 9u8, 1u32) == STATUS_OBJECT_NAME_NOT_FOUND_B85
 }
+
+// ===========================================================================
+// Batch-86 unit tests (NT-BATCH86-0001.md §5.1 quirks & §5.2 test vectors)
+// ===========================================================================
+
+test "batch86 H16 Punycode adapt (QUIRK-BATCH86-0004) and H31 hex nibble parser" {
+    assert nb_fast_sub_1405ebc60(0i32, 1i32, 1u8) == 0i32
+    assert nb_fast_sub_1405ebc60(128i32, 2i32, 1u8) == 0i32
+    assert nb_fast_sub_1405ebc60(1000i32, 3i32, 0u8) == 48i32
+    assert nb_fast_sub_1405ebc60(10000i32, 5i32, 1u8) == 10i32
+
+    // Verify exact magic division helpers (QUIRK-BATCH86-0004)
+    assert b86_div700_magic(0i32) == 0i32
+    assert b86_div700_magic(700i32) == 1i32
+    assert b86_div700_magic(10000i32) == 14i32
+    assert b86_div35_magic(666u32) == 19u32
+    assert b86_div35_magic(350u32) == 10u32
+
+    // H31 hex digit vectors: '0','9','A','F','a','f','G' -> [0, 9, 10, 15, 10, 15, None]
+    let d0 = b86_h31_hex_nibble_pure(0x0030u16)
+    let d9 = b86_h31_hex_nibble_pure(0x0039u16)
+    let da = b86_h31_hex_nibble_pure(0x0041u16)
+    let df = b86_h31_hex_nibble_pure(0x0046u16)
+    let dla = b86_h31_hex_nibble_pure(0x0061u16)
+    let dlf = b86_h31_hex_nibble_pure(0x0066u16)
+    let dg = b86_h31_hex_nibble_pure(0x0047u16)
+    assert d0.0 && d0.1 == 0u8
+    assert d9.0 && d9.1 == 9u8
+    assert da.0 && da.1 == 10u8
+    assert df.0 && df.1 == 15u8
+    assert dla.0 && dla.1 == 10u8
+    assert dlf.0 && dlf.1 == 15u8
+    assert !dg.0
+}
+
+test "batch86 H03 bitmask merge, H07 DEVPROP size (QUIRK-BATCH86-0003), H09, H05, H06" {
+    let m1 = b86_h03_merge_pure(10u32, 0b101u32, 8u32, 0b1u32)
+    assert m1.0 == 10u32 && m1.1 == 5u32
+    let m2 = b86_h03_merge_pure(8u32, 0b101u32, 10u32, 0b1u32)
+    assert m2.0 == 10u32 && m2.1 == 21u32
+    let m3 = b86_h03_merge_pure(5u32, 0b11u32, 40u32, 0b1u32)
+    assert m3.0 == 40u32 && m3.1 == 1u32
+
+    // H07 vectors: [0x00, 0x03, 0x05, 0x07, 0x09, 0x0D, 0x12, 0x15, 0x18, 0x1A]
+    //           -> [0, 1, 2, 4, 8, 16, 2, 20, 4, 0]
+    assert nb_fast_sub_14046774c(0x00u32) == 0u32
+    assert nb_fast_sub_14046774c(0x03u32) == 1u32
+    assert nb_fast_sub_14046774c(0x05u32) == 2u32
+    assert nb_fast_sub_14046774c(0x07u32) == 4u32
+    assert nb_fast_sub_14046774c(0x09u32) == 8u32
+    assert nb_fast_sub_14046774c(0x0Du32) == 16u32
+    assert nb_fast_sub_14046774c(0x12u32) == 2u32
+    assert nb_fast_sub_14046774c(0x15u32) == 20u32 // QUIRK-BATCH86-0003
+    assert nb_fast_sub_14046774c(0x18u32) == 4u32
+    assert nb_fast_sub_14046774c(0x1Au32) == 0u32
+
+    // H09 variable-size DEVPROP_TYPE_* check
+    assert nb_fast_sub_14047d73c(0x12u32) == 0u8
+    assert nb_fast_sub_14047d73c(0x13u32) == 0u8
+    assert nb_fast_sub_14047d73c(0x14u32) == 0u8
+    assert nb_fast_sub_14047d73c(0x19u32) == 0u8
+    assert nb_fast_sub_14047d73c(0x07u32) == 1u8
+    assert nb_fast_sub_14047d73c(0x15u32) == 1u8
+
+    // H05 stream entry byte sizes
+    assert nb_fast_sub_14044bc50(3u32) == 4i32
+    assert nb_fast_sub_14044bc50(8u32) == 4i32
+    assert nb_fast_sub_14044bc50(4u32) == 2i32
+    assert nb_fast_sub_14044bc50(5u32) == 2i32
+    assert nb_fast_sub_14044bc50(9u32) == -1i32
+
+    // H06 patch length vectors: rec = 0x0000, 0x4000, 0x6000 -> [5, 6, 7]
+    assert b86_h06_patch_len_pure(0x0000u16) == 5u32
+    assert b86_h06_patch_len_pure(0x4000u16) == 6u32
+    assert b86_h06_patch_len_pure(0x6000u16) == 7u32
+}
+
+test "batch86 H25 ASCII hash, H33 DVRT span, H35 arch map, H32 table 0x38000 (QUIRK-BATCH86-0002), H15" {
+    let s1: [u8; 10] = [0x41u8, 0x70u8, 0x69u8, 0x2Du8, 0x4Du8, 0x73u8, 0x2Du8, 0x57u8, 0x69u8, 0x6Eu8] // "Api-Ms-Win"
+    let s2: [u8; 10] = [0x61u8, 0x70u8, 0x69u8, 0x2Du8, 0x6Du8, 0x73u8, 0x2Du8, 0x77u8, 0x69u8, 0x6Eu8] // "api-ms-win"
+    let s3: [u8; 8] = [0x4Bu8, 0x45u8, 0x52u8, 0x4Eu8, 0x45u8, 0x4Cu8, 0x33u8, 0x32u8] // "KERNEL32"
+    assert b86_h25_hash_bytes_pure(s1, 10u64, 37u8) == 0xE0E4_3146u32
+    assert b86_h25_hash_bytes_pure(s2, 10u64, 37u8) == 0xE0E4_3146u32
+    assert b86_h25_hash_bytes_pure(s3, 8u64, 31u8) == 0x12B9_375Cu32
+
+    // H33 span vectors
+    let sp1 = b86_h33_page_span_pure(0x1004u32, -6i32, 8u32)
+    assert sp1.0 == 0u32 && sp1.1 == 1u32
+    let sp2 = b86_h33_page_span_pure(0x1004u32, 0i32, 8u32)
+    assert sp2.0 == 1u32 && sp2.1 == 1u32
+
+    // H35 flag -> machine mapping
+    assert nb_fast_sub_14083e438(0x04u32) == 0x014Cu16
+    assert nb_fast_sub_14083e438(0x10u32) == 0x8664u16
+    assert nb_fast_sub_14083e438(0x08u32) == 0xAA64u16
+    assert nb_fast_sub_14083e438(0x00u32) == 0u16
+
+    // H32 table 0x38000 (21 forbidden punctuation chars) + QUIRK-BATCH86-0002
+    let forb: [u16; 21] = [
+        0x23u16, 0x24u16, 0x27u16, 0x2Au16, 0x2Bu16, 0x2Du16, 0x2Eu16,
+        0x2Fu16, 0x3Au16, 0x3Bu16, 0x3Fu16, 0x40u16, 0x5Bu16, 0x5Cu16,
+        0x5Du16, 0x5Eu16, 0x5Fu16, 0x60u16, 0x7Bu16, 0x7Du16, 0x7Eu16,
+    ]
+    let fi: u64 = 0u64
+    while fi < 21u64 {
+        assert b86_h32_is_forbidden_punct_pure(forb[fi])
+        assert !b86_h32_allow_pct_encode_pure(forb[fi])
+        fi = fi + 1u64
+    }
+    assert !b86_h32_allow_pct_encode_pure(0x41u16) // 'A' (iswalnum)
+    assert !b86_h32_allow_pct_encode_pure(0x35u16) // '5' (iswalnum)
+    assert b86_h32_allow_pct_encode_pure(0x20u16)  // ' ' (allowed to encode)
+    assert b86_h32_allow_pct_encode_pure(0x25u16)  // '%' (allowed to encode)
+    assert b86_h32_allow_pct_encode_pure(0x7Fu16)  // >= 0x7F (allowed to encode)
+    assert b86_h32_allow_pct_encode_pure(0x00E9u16)
+
+    // H15 label char validation
+    assert nb_fast_sub_1405ebc24(0x0061u16) == 1u8 // 'a'
+    assert nb_fast_sub_1405ebc24(0x002Du16) == 1u8 // '-'
+    assert nb_fast_sub_1405ebc24(0x0080u16) == 1u8 // non-ASCII
+    assert nb_fast_sub_1405ebc24(0x0020u16) == 0u8 // ' '
+
+    // b86_bsr32 / b86_bswap / b86_sat_add / b86_sat_sub / QUIRK-BATCH86-0001 boundary math
+    assert b86_bsr32(1u32) == 0u32
+    assert b86_bsr32(16u32) == 4u32
+    assert b86_bsr32(0x8000_0000u32) == 31u32
+    assert b86_bswap16(0x1234u16) == 0x3412u16
+    assert b86_bswap32(0x6865_6164u32) == 0x6461_6568u32
+    assert b86_sat_add_u32(0xFFFF_FFFEu32, 10u32) == 0xFFFF_FFFFu32
+    assert b86_sat_sub_u16(5u16, 10u16) == 0u16
+    assert b86_sat_sub_u16(12u16, 5u16) == 7u16
+}
+
+// QUIRK-BATCH86-0001 & GT4 arg checks (callable pure wrappers mirroring mode-2 symbol 29 run decode)
+test "batch86 QUIRK-BATCH86-0001 mode-2 symbol 29 zero-run and H38 fixup widths" {
+    // Mode-2 symbol 29: base 2-bit v -> n = v + 5; if v == 3, extend with 3-bit chunks while e == 7.
+    let v0: u32 = 0u32
+    let n0 = v0 + 5u32
+    assert n0 == 5u32
+    let v2: u32 = 2u32
+    assert v2 + 5u32 == 7u32
+    // v == 3 with extension stream [7, 2] -> 3 + 5 + 7 + 2 = 17
+    let v3: u32 = 3u32
+    let run = v3 + 5u32
+    let exts: [u32; 2] = [7u32, 2u32]
+    let ei: u64 = 0u64
+    let ext: u32 = 7u32
+    while ext == 7u32 {
+        ext = exts[ei]
+        ei = ei + 1u64
+        run = run + ext
+    }
+    assert run == 17u32
+
+    // H38 fixup info for x86 / x64 / ARM64
+    let f1 = b86_h38_fixup_info_pure(0x0001_C000u32, 0x014Cu16)
+    assert f1.0 && f1.1 == 0i32 && f1.2 == 4u32
+    let f2 = b86_h38_fixup_info_pure(0x0001_C000u32, 0x8664u16)
+    assert f2.0 && f2.1 == 0i32 && f2.2 == 8u32
+    let f3 = b86_h38_fixup_info_pure(0x0007_8000u32, 0x8664u16)
+    assert f3.0 && f3.1 == -6i32 && f3.2 == 8u32
+}

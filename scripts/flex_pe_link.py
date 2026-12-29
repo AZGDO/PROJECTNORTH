@@ -55,7 +55,7 @@ NATIVE_IR_POSTPASS_VERSION = "native_v103_seh_span6_p4b_sysv_unescaped_frame_cni
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v43_seh_try_cpx_ec"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
-SUP_OBJ_CACHE_VERSION = "sup_obj_v65_isel_nv_dead_ra_pp_ol_seh_try_cpx_ec_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
+SUP_OBJ_CACHE_VERSION = "sup_obj_v66_drop_da0_movaps_isel_nv_dead_ra_pp_ol_seh_try_cpx_ec_p4b_tight_cca_seh_try_ec_noblame_exdm_nr_lsda_merge_licmlsr_oz_sehdedupfix_wcr8_revert_t_cnt3_cvtps2pd_fix_cvtdq2_vecsse2_partial_at_lock_ol_fix_lea_neg_rsp_zero_coalesce_no_mid_align_shift_dss_bridges_body_sp_bc_nr_fix_sf_fallthru_no_sm_ni_no_iro_inline0_exraise_raise_nr_bugcheck_nr_ea_all_p4cc_lkfsubfix_sehpm_va9_icall4_nbfast6_lkfshrink_tcr8_va8_gsall_flol_gfpuorig_noepix_lkfopt_sp0_bthnk_dfs_rip1_sehnop_ppmem_cr8_ch_gsapp_nocc_gs_p2_p2bridge_nbfai_lkfnv_memset_iro5_pushpop_b21fix_nblkf_ea_strip_nbdef_b20_ssse3_nbfast_noea_gsro_sehleaf_p2skip_dm_undef_riprel_lkfsp_sarg_lkfprom_vecsse2_privnv_inl_sys2_seh1_irout5_ipmask0_ol_lkf_p2t_pop_epi"
 DE_KFRAME_BUCKETS = (0, 128, 144, 160, 176, 192, 208, 224, 240, 256, 272, 288, 304, 320, 336, 384, 512, 640, 1024, 2048, 4096, 8192)
 DE_UNWIND_INFO_SIZE = 28
 TARGET_TRIPLE = "x86_64-pc-windows-msvc"
@@ -224,6 +224,22 @@ _NB_FAST_ARGC_GT4 = frozenset({
     "nb_fast_sub_1407b1704",
     "nb_fast_sub_140c38e68",
     "nb_fast_sub_140c6b698",
+    "nb_fast_sub_140797e24",
+    "nb_fast_sub_140790b3c",
+    "nb_fast_sub_14044b8b4",
+    "nb_fast_sub_1402832e0",
+    "nb_fast_sub_1406638a4",
+    "nb_fast_sub_140382b6c",
+    "nb_fast_sub_140a26790",
+    "nb_fast_sub_14044b61c",
+    "nb_fast_sub_14083e4a0",
+    "nb_fast_sub_14079f0c4",
+    "nb_fast_sub_14044b7e4",
+    "nb_fast_sub_14060d300",
+    "nb_fast_sub_1406625b8",
+    "nb_fast_sub_140798cf4",
+    "nb_fast_sub_14083dff4",
+    "nb_fast_sub_140c7dfc8",
 })
 
 # `nb_fast_*` functions calling `Hal.retaddr()` or with extra stack args (must never sit in a Pass 4 mid slot).
@@ -9912,6 +9928,213 @@ def _shrink_post_opt_lkf_allocas_ir(text: str) -> tuple[str, int, int]:
     return _LKF_ANY_FN_DEF_RE.sub(_proc_fn, text), n_fns, b_saved
 
 
+_DA0_HDR_RE = re.compile(r'^(define [^\n]*\bx86_64_sysvcc\b[^\n]*@("?[^\s("]+"?)\()')
+_DA0_ORIG_RE = re.compile(r"^\s*(%__lkf_orig_\d+)\s*=\s*load i64, ptr %arg_0, align 8(?:, !tbaa !\d+)?\s*$")
+_DA0_ST_RE = re.compile(r"^\s*store i64 (%__lkf_(?:nsp|orig)_\d+), ptr %arg_0, align 8(?:, !tbaa !\d+)?\s*$")
+_DA0_CALL_RE = re.compile(r'^(\s*(?:%[\w.$-]+\s*=\s*)?(?:tail\s+|notail\s+)?call\s+[^\n]*@("?[^\s("]+"?)\()')
+_DA0_REF_RE = re.compile(r'@("?[^\s(,)=]+"?)')
+_DA0_P0_RE = re.compile(r"^ptr(?:\s+[^,]+?)?\s+%arg_0\s*(?:,\s*(.*)|\s*)$")
+
+
+def _drop_dead_arg0_ir(
+    text: str,
+    api_syms: frozenset[str] | set[str] = frozenset(),
+) -> tuple[str, int, int, int]:
+    """Drop unused first `ptr %arg_0` parameter from non-exported, non-address-taken
+    `x86_64_sysvcc` functions (fixed-point across pure pass-through callers and functions
+    whose only `%arg_0` use is saving/restoring `%__lkf_orig`/`%__lkf_nsp`).
+
+    Rewriting `@F(ptr %arg_0, A1, ...)` -> `@F(A1, ...)` eliminates `mov %rbx, %rdi` at
+    every call site, shifts arguments down one SysV register slot (turning 7-arg calls
+    register-only!), and frees `%rbx` + callee-saved push/pop pairs in callers.
+    Returns `(new_text, n_fns, n_calls_rewritten, n_lkf_ops_dropped)`.
+    """
+    if "%arg_0" not in text or "x86_64_sysvcc" not in text:
+        return text, 0, 0, 0
+    lead_nl = not text.startswith("\n")
+    chunks = ("\n" + text if lead_nl else text).split("\ndefine ")
+
+    # Collect protected symbols: explicit api_syms, aliases, declarations, and any non-call ref.
+    protected: set[str] = {s.strip('"') for s in api_syms}
+    for ln in chunks[0].splitlines():
+        if ln.startswith(("declare ", "@")) or " = " in ln:
+            for rm in _DA0_REF_RE.finditer(ln):
+                protected.add(rm.group(1).strip('"'))
+    if len(chunks) > 1:
+        # Check tail after last function's closing brace for globals/aliases/metadata refs.
+        last_ch = chunks[-1]
+        end_last = last_ch.find("\n}")
+        if end_last >= 0:
+            for rm in _DA0_REF_RE.finditer(last_ch[end_last + 2 :]):
+                protected.add(rm.group(1).strip('"'))
+
+    def _hdr_params(hdr_raw: str, open_end: int) -> tuple[str, int] | None:
+        depth = 1
+        k = open_end
+        n_h = len(hdr_raw)
+        while k < n_h:
+            ch_k = hdr_raw[k]
+            if ch_k == "(":
+                depth += 1
+            elif ch_k == ")":
+                depth -= 1
+                if depth == 0:
+                    return hdr_raw[open_end:k], k
+            k += 1
+        return None
+
+    # Parse every `define` taking `ptr ... %arg_0` as param 0.
+    fn_info: dict[str, tuple[int, str, list[str], bool, set[int]]] = {}
+    for ci in range(1, len(chunks)):
+        ch = chunks[ci]
+        nl = ch.find("\n")
+        if nl < 0:
+            continue
+        hdr_raw = "define " + ch[:nl]
+        body = ch[nl + 1 :]
+        end_b = body.find("\n}")
+        body_in = body[:end_b] if end_b >= 0 else body
+        # Track non-call references inside function bodies (address-taken / invoke / musttail).
+        for ln in body_in.splitlines():
+            if "@" not in ln:
+                continue
+            cm = _DA0_CALL_RE.match(ln)
+            if cm is not None and " asm " not in ln:
+                # Only the callee itself is a direct call target; any `@sym` inside args is protected.
+                args_part = ln[cm.end() :]
+                for rm in _DA0_REF_RE.finditer(args_part):
+                    protected.add(rm.group(1).strip('"'))
+                # Check if callee appears as `musttail` or `invoke` via fallback below.
+            else:
+                for rm in _DA0_REF_RE.finditer(ln):
+                    protected.add(rm.group(1).strip('"'))
+        hm = _DA0_HDR_RE.match(hdr_raw)
+        if hm is None:
+            continue
+        nm = hm.group(2).strip('"')
+        parsed = _hdr_params(hdr_raw, hm.end())
+        if parsed is None:
+            continue
+        params_s, _ = parsed
+        if _DA0_P0_RE.match(params_s.strip()) is None:
+            continue
+        if "musttail" in body_in or "invoke " in body_in or "byval" in params_s or "sret" in params_s:
+            protected.add(nm)
+            continue
+        if nm in protected:
+            continue
+        blines = body_in.splitlines()
+        lkf_kill: set[int] = set()
+        orig_vars: set[str] = set()
+        callees: list[str] = []
+        direct_use = False
+        for li, ln in enumerate(blines):
+            if "%arg_0" not in ln:
+                continue
+            om = _DA0_ORIG_RE.match(ln)
+            if om is not None:
+                orig_vars.add(om.group(1))
+                lkf_kill.add(li)
+                continue
+            sm = _DA0_ST_RE.match(ln)
+            if sm is not None:
+                lkf_kill.add(li)
+                continue
+            cm = _DA0_CALL_RE.match(ln)
+            if cm is not None and " asm " not in ln:
+                cp = _split_top_level_call_parens(ln, cm.end())
+                if cp is not None:
+                    args_l, _ = cp
+                    if args_l and re.match(r"^ptr(?:\s+[^,]+?)?\s+%arg_0$", args_l[0].strip()):
+                        if all("%arg_0" not in a for a in args_l[1:]):
+                            callees.append(cm.group(2).strip('"'))
+                            continue
+            direct_use = True
+            break
+        if direct_use:
+            continue
+        # Ensure `%__lkf_orig_*` vars are not referenced outside deleted save/restore lines.
+        if orig_vars:
+            ok_orig = True
+            for li, ln in enumerate(blines):
+                if li in lkf_kill:
+                    continue
+                if any(ov in ln and re.search(rf"{re.escape(ov)}(?![\w.$-])", ln) for ov in orig_vars):
+                    ok_orig = False
+                    break
+            if not ok_orig:
+                continue
+        fn_info[nm] = (ci, hdr_raw, callees, bool(lkf_kill), lkf_kill)
+
+    dead: set[str] = set()
+    for _ in range(32):
+        added = 0
+        for nm, (_ci, _hdr, callees, _hk, _lk) in fn_info.items():
+            if nm in dead or nm in protected:
+                continue
+            if all(c in dead for c in callees):
+                dead.add(nm)
+                added += 1
+        if not added:
+            break
+    if not dead:
+        return text, 0, 0, 0
+
+    n_fns = 0
+    n_calls = 0
+    n_lkf_ops = 0
+    for ci in range(1, len(chunks)):
+        ch = chunks[ci]
+        nl = ch.find("\n")
+        if nl < 0:
+            continue
+        hdr_raw = "define " + ch[:nl]
+        body = ch[nl + 1 :]
+        end_b = body.find("\n}")
+        body_in = body[:end_b] if end_b >= 0 else body
+        body_tail = body[end_b:] if end_b >= 0 else ""
+
+        hm = _DA0_HDR_RE.match(hdr_raw)
+        nm_cur = hm.group(2).strip('"') if hm is not None else ""
+        changed = False
+        lkf_kill_cur: set[int] = set()
+        if nm_cur in dead and hm is not None:
+            parsed = _hdr_params(hdr_raw, hm.end())
+            if parsed is not None:
+                params_s, close_pos = parsed
+                pm = _DA0_P0_RE.match(params_s.strip())
+                if pm is not None:
+                    rest = pm.group(1) or ""
+                    hdr_raw = hdr_raw[: hm.end()] + rest + hdr_raw[close_pos:]
+                    lkf_kill_cur = fn_info[nm_cur][4]
+                    n_fns += 1
+                    n_lkf_ops += len(lkf_kill_cur)
+                    changed = True
+
+        blines = body_in.splitlines()
+        new_blines: list[str] = []
+        for li, ln in enumerate(blines):
+            if li in lkf_kill_cur:
+                continue
+            cm = _DA0_CALL_RE.match(ln)
+            if cm is not None and " asm " not in ln:
+                tgt = cm.group(2).strip('"')
+                if tgt in dead:
+                    cp = _split_top_level_call_parens(ln, cm.end())
+                    if cp is not None:
+                        args_l, tr = cp
+                        if args_l and args_l[0].strip().startswith("ptr "):
+                            new_args = ",".join(args_l[1:]).lstrip()
+                            ln = ln[: cm.end()] + new_args + ")" + tr
+                            n_calls += 1
+                            changed = True
+            new_blines.append(ln)
+        if changed:
+            chunks[ci] = hdr_raw[7:] + "\n" + "\n".join(new_blines) + body_tail
+    res = "\ndefine ".join(chunks)
+    return (res[1:] if lead_nl and res.startswith("\n") else res), n_fns, n_calls, n_lkf_ops
+
+
 _RA_STORE_RE = re.compile(
     r"^\s*store\s+(?:volatile\s+)?i64\s+ptrtoint\s+\(ptr\s+getelementptr\s+\(i8,\s+ptr\s+@__nt_rva_0,\s+i64\s+\d+\)\s+to\s+i64\),\s+ptr\s+(%[\w.$-]+),"
 )
@@ -15342,6 +15565,10 @@ def build_payload_dll(
                             lkf_no_ra_names=_post_lkf_ok,
                             reads_retaddr_keys=local_kf_ra,
                         )
+                        ol_ir_txt, n_da0_fn, n_da0_c, n_da0_lkf = _drop_dead_arg0_ir(
+                            ol_ir_txt,
+                            api_syms=api_set,
+                        )
                         ol_ir_txt, n_lkfs_fn, n_lkfs_b = _shrink_post_opt_lkf_allocas_ir(ol_ir_txt)
                         ol_ir_txt, n_cs_fn, n_cs_rm = _dedup_chunk_slice_allocas_ir(ol_ir_txt)
                         n_rc_d = n_rc_c = 0
@@ -15351,9 +15578,11 @@ def build_payload_dll(
                         ol_ir_txt, n_zc_h, n_zc_s, n_zc_st = _coalesce_zero_stores_ir(ol_ir_txt)
                         ol_ir_txt, n_nbf_sv2 = _rewrite_nb_fast_calls_to_sysv_ir(ol_ir_txt, nb_sysv_set)
                         ol_ir_txt, n_sd_fn, n_sd_mg = _dedup_identical_seh_catchpads_ir(ol_ir_txt)
-                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_nv3_ld or n_nv3_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_ra_st or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s or n_nbf_sv2 or n_sd_mg:
+                        if n_ol_sv or de_renames or n_nv2_ld or n_nv2_st or n_nv3_ld or n_nv3_st or n_sp0_c or n_sp0_ld or n_zp_call or n_erel or n_uorig_op or n_post_sp or n_ra_st or n_da0_fn or n_lkfs_b or n_cs_rm or n_rc_d or n_rc_c or n_zc_s or n_nbf_sv2 or n_sd_mg:
                             full_opt_ll.write_text(ol_ir_txt, encoding="utf-8")
                             opt_cg_in = full_opt_ll
+                            if n_da0_fn:
+                                print(f"  drop-dead-arg0 pass: fns={n_da0_fn:,} calls={n_da0_c:,} lkf_ops={n_da0_lkf:,}")
                             if n_nv3_ld or n_nv3_st:
                                 print(f"  post-opt isel nonvol pass: fns={n_nv3_fn:,} ld={n_nv3_ld:,} st={n_nv3_st:,}")
                             if n_sd_mg:
@@ -15932,7 +16161,8 @@ def _emit_compact_common_trampoline(common_rva: int, anchor_rva: int, *, preserv
 
 _OL_UNSAFE_MN_RE = re.compile(
     r"^(?:j[a-z]+|call|lcall|ret|lret|iret|loop|jecxz|jrcxz|push|pop|enter|leave|"
-    r"int|sys|ud|hlt|nop|endbr|rep|lock|xchg|xadd|cmpxchg|lfence|mfence|sfence|pause|cli|sti|xgetbv|cpuid|rdtsc|rdmsr|wrmsr)"
+    r"int|sys|ud|hlt|nop|endbr|rep|lock|xchg|xadd|cmpxchg|lfence|mfence|sfence|pause|cli|sti|xgetbv|cpuid|rdtsc|rdmsr|wrmsr|"
+    r"movaps|movdqa)"
 )
 _OL_SEH_UNSAFE_MN_RE = re.compile(
     r"^(?:i?div|movs|stos|scas|cmps|lods|ins|outs|xlat|bound|ldmxcsr|stmxcsr|fxsave|fxrstor|xsave|xrstor)"

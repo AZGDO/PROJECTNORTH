@@ -5437,6 +5437,45 @@ entry:
         self.assertIn("%v = load volatile i64, ptr %p", out)
         self.assertIn("store volatile i64 %v, ptr %p", out)
 
+    def test_drop_dead_arg0_ir(self) -> None:
+        ir = """define internal x86_64_sysvcc i64 @leaf_dead(ptr %arg_0, i64 %arg_1, i64 %arg_2) {
+entry_alloca:
+  %__lkf_1 = alloca [32 x i8], align 16
+  %__lkf_orig_1 = load i64, ptr %arg_0, align 8
+  %__lkf_base_1 = ptrtoint ptr %__lkf_1 to i64
+  %__lkf_nsp_1 = add i64 %__lkf_base_1, 24
+  store i64 %__lkf_nsp_1, ptr %arg_0, align 8
+  %sum = add i64 %arg_1, %arg_2
+  store i64 %__lkf_orig_1, ptr %arg_0, align 8
+  ret i64 %sum
+}
+define internal x86_64_sysvcc i64 @mid_dead(ptr %arg_0, i64 %arg_1) {
+entry:
+  %r = call x86_64_sysvcc i64 @leaf_dead(ptr %arg_0, i64 %arg_1, i64 7)
+  ret i64 %r
+}
+define dso_local x86_64_sysvcc i64 @exported_root(ptr %arg_0, i64 %arg_1) {
+entry:
+  %r = call x86_64_sysvcc i64 @mid_dead(ptr %arg_0, i64 %arg_1)
+  ret i64 %r
+}
+define internal x86_64_sysvcc i64 @live_arg0(ptr %arg_0, i64 %arg_1) {
+entry:
+  %v = load i64, ptr %arg_0, align 8
+  %r = add i64 %v, %arg_1
+  ret i64 %r
+}
+"""
+        out, nf, nc, nl = fpl._drop_dead_arg0_ir(ir, api_syms={"exported_root"})
+        self.assertEqual((nf, nc, nl), (2, 2, 3))
+        self.assertIn("define internal x86_64_sysvcc i64 @leaf_dead(i64 %arg_1, i64 %arg_2)", out)
+        self.assertIn("define internal x86_64_sysvcc i64 @mid_dead(i64 %arg_1)", out)
+        self.assertIn("define dso_local x86_64_sysvcc i64 @exported_root(ptr %arg_0, i64 %arg_1)", out)
+        self.assertIn("define internal x86_64_sysvcc i64 @live_arg0(ptr %arg_0, i64 %arg_1)", out)
+        self.assertIn("call x86_64_sysvcc i64 @leaf_dead(i64 %arg_1, i64 7)", out)
+        self.assertIn("call x86_64_sysvcc i64 @mid_dead(i64 %arg_1)", out)
+        self.assertNotIn("%__lkf_orig_1", out)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
