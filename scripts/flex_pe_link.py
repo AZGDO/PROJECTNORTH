@@ -51,7 +51,7 @@ DEFAULT_RT_DIR = ROOT / "blood" / "rt"
 DEFAULT_BUILD_DIR = ROOT / "blood" / "build" / "dropin_link"
 DEFAULT_CACHE_DIR = ROOT / "blood" / "build" / "obj_cache"
 
-NATIVE_IR_POSTPASS_VERSION = "native_v90_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
+NATIVE_IR_POSTPASS_VERSION = "native_v91_seh_fin_e1_seh_chunk_noinline_icall_rax_sp_seh_fin_coalesce_internal_fear_inline_cr2_dr_seh_fsrtl_sys_priv_inline_comdat_any_ea_all_lockbt_ccflags_ea_gated_lkf_dead_shadow_sys"
 # Bump when payload.dll link flags change in ways not captured by object hashes.
 PAYLOAD_CACHE_VERSION = "payload_dll_v40_no_edata"
 # Bump when whole-kernel sup_1 opt/outliner pipeline or helper logic changes.
@@ -9416,6 +9416,7 @@ def _has_seh_enter(text: str) -> bool:
         or "fear_seh_enter_pm$" in text
         or "fear_seh_enter_fsrtl$" in text
         or "fear_seh_enter_fin$" in text
+        or "fear_seh_enter_fin_e1$" in text
     )
 
 
@@ -9719,7 +9720,7 @@ def _lower_seh_except1_ir(
 
         lines = body.splitlines()
         # First pass: locate balanced enter..leave spans and decide faulting calls / mem ops.
-        spans: list[tuple[int, int, list[int], bool, bool, bool, bool]] = []
+        spans: list[tuple[int, int, list[int], bool, bool, bool, bool, bool]] = []
         in_s = False
         s_beg = -1
         s_calls: list[int] = []
@@ -9727,6 +9728,7 @@ def _lower_seh_except1_ir(
         s_pm = False
         s_fsrtl = False
         s_fin = False
+        s_fin_e1 = False
         for idx, ln in enumerate(lines):
             if _has_seh_enter(ln):
                 in_s = True
@@ -9736,8 +9738,9 @@ def _lower_seh_except1_ir(
                 s_pm = "fear_seh_enter_pm$" in ln
                 s_fsrtl = "fear_seh_enter_fsrtl$" in ln
                 s_fin = "fear_seh_enter_fin$" in ln
+                s_fin_e1 = "fear_seh_enter_fin_e1$" in ln
             elif "fear_seh_leave$" in ln and in_s:
-                spans.append((s_beg, idx, s_calls, s_mem, s_pm, s_fsrtl, s_fin))
+                spans.append((s_beg, idx, s_calls, s_mem, s_pm, s_fsrtl, s_fin, s_fin_e1))
                 in_s = False
                 s_beg = -1
                 s_calls = []
@@ -9745,6 +9748,7 @@ def _lower_seh_except1_ir(
                 s_pm = False
                 s_fsrtl = False
                 s_fin = False
+                s_fin_e1 = False
             elif in_s:
                 if fn_ea and ("load volatile " in ln or "store volatile " in ln or "atomicrmw " in ln or "cmpxchg " in ln):
                     s_mem = True
@@ -9760,19 +9764,22 @@ def _lower_seh_except1_ir(
         scope_is_pm: dict[int, bool] = {}
         scope_is_fsrtl: dict[int, bool] = {}
         scope_is_fin: dict[int, bool] = {}
+        scope_is_fin_e1: dict[int, bool] = {}
         spill_calls: dict[int, tuple[str, str, str]] = {}  # cidx -> (lhs, ty, alloca_name)
         spill_loads: dict[int, tuple[str, str, str]] = {}  # lidx -> (lhs, ty, alloca_name)
         extra_allocas: list[str] = ["  %__seh_hit = alloca i64, align 8", "  %__seh_ec = alloca i64, align 8"]
         extra_inits: list[str] = ["  store i64 0, ptr %__seh_hit, align 8", "  store i64 0, ptr %__seh_ec, align 8"]
         active_sids: list[int] = []
         active_fin_sids: list[int] = []
+        has_fin_e1 = False
         call_seq = 0
-        for sid, (bi, li, cidxs, has_mem, is_pm, is_fsrtl, is_fin) in enumerate(spans):
+        for sid, (bi, li, cidxs, has_mem, is_pm, is_fsrtl, is_fin, is_fin_e1) in enumerate(spans):
             scope_enter_idx[bi] = sid
             scope_leave_idx[li] = sid
             scope_is_pm[sid] = is_pm
             scope_is_fsrtl[sid] = is_fsrtl
             scope_is_fin[sid] = is_fin
+            scope_is_fin_e1[sid] = is_fin_e1
             is_active = len(cidxs) > 0 or (fn_ea and has_mem)
             scope_has_calls[sid] = is_active
             if is_active:
@@ -9786,6 +9793,9 @@ def _lower_seh_except1_ir(
                 if is_fin:
                     used_fin = True
                     active_fin_sids.append(sid)
+                if is_fin_e1:
+                    used_fin = True
+                    has_fin_e1 = True
                 active_sids.append(sid)
                 post_text = "\n".join(lines[li + 1 :])
                 for ci in cidxs:
@@ -9818,7 +9828,7 @@ def _lower_seh_except1_ir(
         # Coalescing disjoint `__finally` cleanuppads is always clone-free because
         # `cleanupret unwind to caller` never branches back into the parent function.
         coalesce_fin = len(active_fin_sids) > 0
-        if coalesce_fin:
+        if coalesce_fin or has_fin_e1:
             extra_allocas.append("  %__seh_fva_s = alloca i64, align 8")
             extra_allocas.append("  %__seh_est_s = alloca i64, align 8")
             extra_inits.append("  store i64 0, ptr %__seh_fva_s, align 8")
@@ -9873,7 +9883,7 @@ def _lower_seh_except1_ir(
                 pending_after_leave = []
                 cm = _SEH_ANY_CALL_RE.match(ln)
                 ind = cm.group(1) if cm else "  "
-                if scope_is_fin.get(sid) and scope_has_calls[sid] and cm is not None:
+                if (scope_is_fin.get(sid) or scope_is_fin_e1.get(sid)) and scope_has_calls[sid] and cm is not None:
                     raw_args = cm.group(7)
                     fin_args: list[str] = []
                     _d, _s = 0, 0
@@ -9933,7 +9943,21 @@ def _lower_seh_except1_ir(
                     else:
                         out_l.append(f"{ind}br label %seh_leave_{sid}")
                     if not coalesce_seh and not (coalesce_fin and scope_is_fin.get(sid)):
-                        out_l.append(f"seh_disp_{sid}:")
+                        if scope_is_fin_e1.get(sid):
+                            # Inner `__finally` cleanup runs on abnormal unwind before outer `__except(1)`.
+                            out_l.append(f"seh_disp_{sid}:")
+                            out_l.append(f"  %__seh_cpf_{sid} = cleanuppad within none []")
+                            out_l.append(f"  %__seh_fva_{sid} = load i64, ptr %__seh_fva_s, align 8")
+                            out_l.append(f"  %__seh_est_{sid} = load i64, ptr %__seh_est_s, align 8")
+                            out_l.append(
+                                f"  %__seh_frf_{sid} = call x86_64_sysvcc i64 @flex_sysv_call_x64_sp0("
+                                f"i64 %__seh_fva_{sid}, i64 1, i64 %__seh_est_{sid}, i64 0, i64 0, i64 undef) "
+                                f'[ "funclet"(token %__seh_cpf_{sid}) ]'
+                            )
+                            out_l.append(f"  cleanupret from %__seh_cpf_{sid} unwind label %seh_disp_fe1c_{sid}")
+                            out_l.append(f"seh_disp_fe1c_{sid}:")
+                        else:
+                            out_l.append(f"seh_disp_{sid}:")
                         out_l.append(f"  %__seh_cs_{sid} = catchswitch within none [label %seh_catch_{sid}] unwind to caller")
                         out_l.append(f"seh_catch_{sid}:")
                         flt_sym = (

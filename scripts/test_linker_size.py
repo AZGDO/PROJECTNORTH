@@ -4632,6 +4632,39 @@ entry_alloca:
         self.assertEqual(nc, 1)
         self.assertIn(" noinline uwtable personality ptr @__C_specific_handler", out_c)
 
+    def test_seh_fin_e1_nested_lowering(self) -> None:
+        ir = (
+            'target triple = "x86_64-pc-windows-msvc"\n'
+            "@__nt_rva_0 = external global i8\n"
+            "declare void @risky(i64)\n"
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_fin_e1$deadbeef"(i64, i64, i64)\n'
+            'declare fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64)\n'
+            'declare fastcc i64 @"blood$fear_out_fear_out.fear_seh_hit$deadbeef"(i64)\n'
+            'declare fastcc i64 @"blood$fear_out_fear_out.fear_seh_code$deadbeef"()\n'
+            "define dso_local x86_64_sysvcc i64 @flex_nx_0_8bac30(ptr %arg_0, i64 %a0) nounwind {\n"
+            "entry:\n"
+            "  %est = sub i64 %a0, 72\n"
+            "  br label %bb_1\n"
+            "bb_1:\n"
+            '  %e = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_enter_fin_e1$deadbeef"(i64 2, i64 ptrtoint (ptr getelementptr (i8, ptr @__nt_rva_0, i64 11558416) to i64), i64 %est)\n'
+            "  call void @risky(i64 %est)\n"
+            '  %l = call fastcc i8 @"blood$fear_out_fear_out.fear_seh_leave$deadbeef"(i64 2)\n'
+            '  %h = call fastcc i64 @"blood$fear_out_fear_out.fear_seh_hit$deadbeef"(i64 2)\n'
+            "  ret i64 %h\n"
+            "}\n"
+        )
+        out_ir, n = fpl._lower_seh_except1_ir(ir, eh_asynch=False)
+        self.assertEqual(n, 1)
+        self.assertNotIn("seh_disp_fin_shared:", out_ir)
+        self.assertIn("cleanuppad within none []", out_ir)
+        self.assertIn("cleanupret from %__seh_cpf_0 unwind label %seh_disp_fe1c_0", out_ir)
+        self.assertIn("seh_disp_fe1c_0:", out_ir)
+        self.assertIn("catchswitch within none [label %seh_catch_0] unwind to caller", out_ir)
+        self.assertIn("catchpad within %__seh_cs_0 [ptr null]", out_ir)
+        self.assertIn("store i64 1, ptr %__seh_hit, align 8", out_ir)
+        self.assertIn("declare x86_64_sysvcc i64 @flex_sysv_call_x64_sp0(i64, i64, i64, i64, i64, i64)", out_ir)
+
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
