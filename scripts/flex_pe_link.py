@@ -6731,11 +6731,15 @@ _NB_FAST_SKIP_INTERNAL_REDIRECT = frozenset({
 })
 
 
+_NB_FAST_SIGNEXT_ARGS: dict[str, set[int]] = {}
+
+
 def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple[str, str, list[str], bool]]:
     """Build `{fear_name_or_sub_rva: (nb_sym, ret_ty, arg_tys, sext_ret)}` from `--fast-dir`
     for `safe=1`, `preserve_rax=0`, `argc <= 6`, scalar `{void,i8,i16,i32,i64}` functions.
     For `argc > 4`, stack args 4..5 are read from `*(mem.sp + 0x28 + (i - 4) * 8)`.
     """
+    _NB_FAST_SIGNEXT_ARGS.clear()
     if fast_dir is None:
         return {}
     man_p = fast_dir / "manifest.tsv"
@@ -6745,8 +6749,18 @@ def _load_nb_fast_redirect_map(fast_dir: pathlib.Path | None) -> dict[str, tuple
     for pp in sorted(fast_dir.glob("pp_*.ll")):
         for m in _NB_FAST_DEF_RE.finditer(pp.read_text(encoding="utf-8", errors="ignore")):
             rty, sym, raw_args = m.groups()
-            atys = [a.strip().split()[0] for a in raw_args.split(",") if a.strip()]
+            atys: list[str] = []
+            sext_idxs: set[int] = set()
+            for a in raw_args.split(","):
+                toks = a.strip().split()
+                if not toks:
+                    continue
+                if "signext" in toks:
+                    sext_idxs.add(len(atys))
+                atys.append(toks[0])
             sigs[sym] = (rty, atys)
+            if sext_idxs:
+                _NB_FAST_SIGNEXT_ARGS[sym] = sext_idxs
             if sym.startswith("nb_fast_") and len(atys) > 4 and sym not in _NB_FAST_ARGC_GT4:
                 raise SystemExit(
                     f"ERROR: {sym} has {len(atys)} args (>4) in {pp.name} but is missing from _NB_FAST_ARGC_GT4"
@@ -6947,8 +6961,9 @@ def _redirect_internal_nb_fast_ir(
             # `Mem.sp` lives at byte offset 0 of `%arg_0`; Win64 stack args 4..5 are at `[rsp+0x28/0x30]`.
             lines.append("  %nbf_sp = load i64, ptr %arg_0, align 8")
         call_args: list[str] = []
+        sext_set = _NB_FAST_SIGNEXT_ARGS.get(nsym, set())
         for i, aty in enumerate(atys):
-            a_attr = " zeroext" if aty in ("i8", "i16") else ""
+            a_attr = " signext" if i in sext_set else (" zeroext" if aty in ("i8", "i16") else "")
             if i < 4:
                 src_a = f"%arg_{i + 1}"
                 if aty == "i64":
