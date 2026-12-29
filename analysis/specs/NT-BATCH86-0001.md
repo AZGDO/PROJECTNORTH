@@ -88,7 +88,7 @@
 | `NT-BATCH86-H21` | `0x5fe8dc` | `.text` | 55 B | 54 B | 3 | 0 | `0003`, `H20` (0 calls) |
 | `NT-BATCH86-H22` | `0x60d2b4` | `.text` | 68 B | 67 B | 4 | 0 | `0024`; `H23` |
 | `NT-BATCH86-H23` | `0x60d300` | `.text` | 83 B | 82 B | **5 (`GT4`)** | 0 | `0024`, `H22` (0 calls) |
-| `NT-BATCH86-H24` | `0x660d88` | `.text` | 68 B | 67 B | 1 | 0 | `0016`; `0x660b18*`, `0x660dd4*` |
+| `NT-BATCH86-H24` | `0x660d88` | `.text` | 68 B | 67 B | 2 | 0 | `0016`; `0x660b18*`, `0x660dd4*` |
 | `NT-BATCH86-H25` | `0x6625b8` | `.text` | 232 B | 231 B | **5 (`GT4`)** | 0 | `0009`, `H26` (0 calls) |
 | `NT-BATCH86-H26` | `0x662834` | `.text` | 278 B | 277 B | 4 | 0 | `0012`, `0021`; `0x662024*`, `H25` |
 | `NT-BATCH86-H27` | `0x6a6f0c` | `.text` | 15 B | 14 B | 1 | 0 | `0023` (0 calls) |
@@ -166,20 +166,20 @@
 | `0x5f0bac` | `sub_1405f0bac` | `(dst, src, len) -> *mut u8`. Unrolled LZ77 match copy returning `dst + len`. | `0003`, `H19`, `H20` |
 | `0x5fee14` | `sub_1405fee14` | `(adler_or_crc: u32, buf: *const u8, len: u32) -> u32`. Checksum update. | `H17` |
 | `0x660b18` | `sub_140660b18` | `(hdr: *const u8) -> NTSTATUS`. Secondary namespace v7 validation. | `H24` |
-| `0x660c28` | `sub_140660c28` | `(hdr: *const u8) -> NTSTATUS`. Alternate namespace v7 validation. | `0016` |
-| `0x660dd4` | `sub_140660dd4` | `(hdr: *const u8) -> NTSTATUS`. Primary namespace v7 header validation. | `H24` |
+| `0x660c28` | `sub_140660c28` | `(base: *const u8, buf_size: u32) -> NTSTATUS` (`argc = 2`, `NT-BATCH81-0011`). Alternate namespace v7 validation. | `0016` |
+| `0x660dd4` | `sub_140660dd4` | `(hdr: *const u8, buf_len: u32) -> NTSTATUS` (`argc = 2`, `NT-BATCH76-0018`). Primary namespace v7 header validation. | `H24` |
 | `0x662024` | `sub_140662024` | `(pool, bucket, h1, h2, out_idx: *mut u16) -> u8`. Hash-table index lookup. | `H26` |
 | `0x662160` | `sub_140662160` | `(ptr, cch, flag, out_desc) -> u8`. Descriptor parser helper. | `0012`, `0021` |
-| `0x663710` | `sub_140663710` | `(pool, bucket, h1, out_start, out_count) -> NTSTATUS`. Bucket range lookup. | `0009` |
+| `0x663710` | `sub_140663710` | `(pool, bucket, target_h1, out_insert_pos: *mut u16, out_first: *mut u16, out_count: *mut u16) -> NTSTATUS` (`argc = 6`, `NT-BATCH77-0019`). Bucket range lookup. | `0009` |
 | `0x6c3640` | `RtlCopyMemory` / `memmove` | Overlap-safe `(dst, src, len)`. | `0005`, `0007`, `0009`, `0015`, `0019`, `H04`, `H08`, `H17`, `H29` |
 | `0x6c3a40` | `memset` (`NT-BATCH85-H01`) | `(dst, val, len) -> *mut u8`. | `0001`, `0005`, `0006`, `0007`, `0009`, `0025` |
 | `0x794688` | `sub_140794688` | `(dst_byte, dst_bit, src_byte, src_bit, bit_count)`. Bit-aligned copy. | `0018` |
-| `0x795650` | `sub_140795650` | `(lens, work_a, order, sym_count, max_bits, min_bits, work_b, out_tbl) -> *mut i16`. Builds two-level Huffman lookup table. | `0001` |
+| `0x795650` | `sub_140795650` | `(lengths, _unused2, sorted_syms, num_syms, root_bits, shift_bits, subtables, _unused8, table) -> *mut u16` (`argc = 9`, `NT-BATCH76-0012`). Builds two-level Huffman lookup table. | `0001` |
 | `0x84f2c0` | `RtlCopySid` | `(dst_len, dst, src) -> NTSTATUS`. | `0025` |
 | `0x880ae0` | `RtlLengthSecurityDescriptor` | `(sd) -> u32`. | `0011` |
 | `0x881810` | `RtlValidRelativeSecurityDescriptor` | `(sd, len, required_info=0) -> u8`. | `0011` |
 | `0x90d6d4` | `sub_14090d6d4` | `(ptr: *mut u8)`. Frees buffer allocated by `0x962c18`. | `0020` |
-| `0x924624` | `sub_140924624` | `(hdr: *const u8, out_bounds: *mut Bounds48) -> u32`. Computes section offset bounds. | `0004` |
+| `0x924624` | `sub_140924624` | `(hdr: *const u8, total_size: u32, out_bounds: *mut Bounds60) -> u32` (`argc = 3`, `NT-BATCH77-0009`). Computes section offset bounds (zeros `0x3C` = 60 B, up to `+0x38`). | `0004` |
 | `0x95d240` | `RtlCompareUnicodeStrings` | `(a, a_cch, b, b_cch, case_insensitive: u8) -> i32`. | `H11` |
 | `0x962c18` | `sub_140962c18` | `(bytes: usize) -> *mut u8`. Allocator paired with `0x90d6d4`. | `0020` |
 | `0xb800f0` | `ExAllocatePool2` | `(flags: u64, bytes: usize, tag: u32) -> *mut u8`. | `0025` |
@@ -248,7 +248,7 @@
   3. **Mode `0` (uniform code lengths):** Let `b = bsr(sym_count)`. Let `low_cnt = (1u32 << (b + 1)) - sym_count`. Fill `work[0x18 .. 0x18 + low_cnt]` with `b` and `work[0x18 + low_cnt .. 0x18 + sym_count]` with `b + 1`. Set `min_len = b`, `max_len = b + 1`.
   4. **Mode `2` (RLE/Huffman-encoded lengths):**
      - Decode 33 (`0x21`) meta-symbol lengths (`0..=8`): each is a 1-bit flag; `0` repeats previous length (initial `4`), `1` reads a 3-bit value `v` (if `v >= prev`, increment `v`; reject `v > 8` with `0xC0000242`).
-     - Order meta-symbols via `H30` (`0x798cf4`) and build an 8-bit/4-bit-subtable Huffman decoder via `sub_140795650` (`0x795650`). Zero `work[0x18..0x2d8]`.
+     - Order meta-symbols via `H30` (`0x798cf4`) and build a `root_bits=8, shift_bits=4` Huffman decoder via `sub_140795650(lengths, _unused2, sorted_syms, num_syms, 8, 4, work + 0x9258, _unused8, work + 0x858)` (`0x795650`, 9 ABI arg slots; `[rsp+0x38]` `_unused8` skipped). Zero `work[0x18..0x2d8]`.
      - Loop while `idx < out_len`: peek 8 bits (refilling from `H29`) and walk the signed `i16` table (`bit 15` = subtable link, low 4 bits = consume bits, `val >> 4` = code):
        - `0..=27`: literal length `code`; track `last_nonzero`, `min_len`, `max_len`.
        - `28`: emit zeros up to next 16-symbol boundary (capped at `out_len`).
@@ -256,7 +256,7 @@
        - `30`: repeat `last_nonzero`.
        - `31`: copy `work[0x18 + idx - 16]` (require `idx >= 16` and non-zero).
        - `32`: copy `work[0x18 + idx - 16] + 1` (require `idx >= 16` and result in `1..=27`); update `last_nonzero`, `min_len`, `max_len`.
-  5. Order final symbols via `H30` (`0x798cf4`), build final table (`root=12, sub=6`) via `sub_140795650` (`0x795650`), store into `*out_tbl`, and return `0`.
+  5. Order final symbols via `H30` (`0x798cf4`), build final table via `sub_140795650(lengths, _unused2, sorted_syms, num_syms, 12, 6, work + 0x9258, _unused8, out_buf)` (`0x795650`, returns `*mut u16`), store into `*out_tbl`, and return `0`.
 
 ### `NT-BATCH86-0002` — `0x790b3c` (`sub_140790b3c`, `PAGE`, 1536 B `.pdata`, `argc = 8` **`GT4`**)
 - **Purpose:** Converts an IDN (ACE/Punycode) UTF-16LE domain name string to Unicode label by label per RFC 3492, validating label lengths, ASCII character rules, and hyphen placement.
@@ -274,14 +274,18 @@
 
 ### `NT-BATCH86-0003` — `0x5fe91c` (`sub_1405fe91c`, `.text`, 1264 B `.pdata`, `argc = 2`)
 - **Purpose:** Fast inner decode loop for DEFLATE/zlib bitstreams (`inflate_fast`), decoding literal/length and distance Huffman symbols directly from a 64-bit bit accumulator and copying matches from output history or sliding window.
-- **Signature:** `fn(strm: *mut ZStream, out_end_hint: u32)`
-- **Behavior:** Reads `state = strm.u64[+0x28]`, bit buffer `hold = state.u32[+0x48]`, `bits = state.u32[+0x4C]`, `lcode = state.u64[+0x60]`, `dcode = state.u64[+0x68]`, masks `(1 << lbits) - 1` and `(1 << dbits) - 1`. While `in_ptr < last` and `out_ptr < end`:
-  - Refills `hold` to `>= 56` bits (`bits |= 56`) from `in_ptr` when needed.
-  - Emits up to 2 direct literals (`op == 0`) before entering the full decode loop.
-  - Resolves subtable links (`(op & 0x50) == 0`), end-of-block (`op & 0x40 && op & 0x20 -> state.u32[+0x08] = 0x3F3F`), invalid literal/distance (`0x6ca330`/`0x6ca350` -> `0x3F51`), or length+distance match (`op & 0x10`).
-  - Rejects `dist > max_dist` (`0x6ca2b0` -> `0x3F51`) when `state.u32[+0x2360] != 0`.
+- **Signature:** `fn(strm: *mut ZStream, start_avail_out: u32)`
+- **Struct layouts:**
+  - `ZStream` (`rcx`): `+0x00 next_in: *const u8`, `+0x08 avail_in: u32`, `+0x10 next_out: *mut u8`, `+0x18 avail_out: u32`, `+0x20 msg: *const u8`, `+0x28 state: *mut InflateState`.
+  - `InflateState` (`strm.u64[+0x28]`): `+0x08 mode: u32` (`0x3F3F` EOB, `0x3F51` error), `+0x34 wsize: u32`, `+0x38 whave: u32`, `+0x3C wnext: u32` (local copy becomes `wsize` if `wnext == 0 && whave >= wsize`), `+0x40 window: *const u8`, `+0x48 hold: u32`, `+0x4C bits: u32`, `+0x60 lencode: *const Code4`, `+0x68 distcode: *const Code4`, `+0x70 lenbits: u32`, `+0x74 distbits: u32`, `+0x2360 sane: u32`.
+  - `Code4` (`4` B): `+0x00 op: u8`, `+0x01 bits: u8`, `+0x02 val: u16`.
+- **Behavior:** Reads `state`, `beg = next_out - (start_avail_out - avail_out)`, `last = next_in + (avail_in - 14)`, `end = next_out + (avail_out - 0x103)`, `lmask = (1 << lenbits) - 1`, and `dmask = (1 << distbits) - 1`. While `in_ptr < last` and `out_ptr < end`:
+  - Refills `hold` from `next_in` (`u64 << bits`, `next_in += 7 - (bits >> 3)`, `bits |= 56`).
+  - Inside each iteration, peels up to 2 direct literal fast-paths (`op == 0`) before entering the general decode dispatch.
+  - For `lcode`: `op == 0` emits literal; `op & 0x10` starts length+distance match; `op & 0x40` yields EOB (`op & 0x20 -> state.u32[+0x08] = 0x3F3F`) or invalid literal/length (`0x6ca330 -> 0x3F51`); otherwise follows subtable link (`(op & 0x50) == 0`). For `dcode`: `op & 0x10` decodes distance; `op & 0x40` yields invalid distance (`0x6ca350 -> 0x3F51`); otherwise follows subtable link.
+  - Rejects `dist > whave` (`0x6ca2b0 -> 0x3F51`) when `state.u32[+0x2360] != 0`.
   - Copies window wrap-around segments via `sub_1405f0bac` (`0x5f0bac`) or inline power-of-2 copies, and overlapping back-references via `H19` (`0x5fe75c`) / `H21` (`0x5fe8dc`).
-  - Writes updated pointers, remaining counts, `hold`, and `bits` back to `strm` and `state`.
+  - On exit, adjusts `next_in -= bits >> 3`, `bits &= 7`, `hold &= (1 << bits) - 1`, and writes updated `next_in`, `avail_in`, `next_out`, `avail_out`, `hold`, and `bits` back to `strm` and `state`.
 
 ### `NT-BATCH86-0004` — `0x9241f0` (`sub_1409241f0`, `PAGE`, 928 B `.pdata`, `argc = 2`)
 - **Purpose:** Validates a version-`0x0D` binary policy/image descriptor buffer, verifying header bounds, section alignments, UTF-16LE NUL-terminated names (`H36`), and page-aligned descriptor arrays (`H37`), returning a distinct diagnostic code per check failure.
@@ -289,15 +293,19 @@
 - **Validation sequence (returns `0` on success):**
   1. `len < 0x80` -> `0x03E8`; `hdr.u32[0] != 0x0D` -> `0x05DC`; `len != hdr.u32[4]` -> `0x07D0`; `buf + len < buf` -> `0x09C4`.
   2. `hdr.u16[0x1C] >= 8` -> `0x0BB8`; `hdr.u16[0x1E] >= 8` -> `0x0C80`; `(hdr.u8[0x50] & 0xC0) != 0` -> `0x0D48`; `hdr.u8[0x51] >= 6` -> `0x0E10`.
-  3. Call `sub_140924624(buf, &bounds)` (`0x924624`, non-zero return propagates verbatim).
+  3. Call `sub_140924624(buf, len, &mut bounds)` (`0x924624`, 3 args; `bounds` is `Bounds60` = `0x3C` B zeroed up to `+0x38`; non-zero return propagates verbatim).
   4. Validate primary table at `hdr.u32[0x20]` (`count = hdr.u32[0x08]`, `stride = 40`, 8-byte aligned end) inside `bounds[0x00..0x04]` (`0x30D4`).
   5. For each of `count` entries: validate name length `1..=0x7FFE` (`0x2710`/`0x2904`), non-zero offset (`0x29FE`), bounds inside `bounds[0x30..0x34]` (`0x2AF8`), NUL terminator (`0x2EE0`); validate child count `= u32[+0x0C] >> 1` (`1..=bounds[0x14]`, `0x32C8`/`0x36B0`) and child array (`stride = 48`, 8-byte aligned) inside `bounds[0x0C..0x10]` (`0x3A98`); for each child validate optional string via `H36` (`0x924598`) and descriptor array via `H37` (`0x925964`, `align = (child.u32[0] & 1) ? 0x200 : 0x1000`).
   6. Validate trailing array at `hdr.u32[0x38]` (`count = hdr.u32[0x14]`, `stride = 40`, 8-byte aligned) inside `bounds[0x1C..0x20]` (`0x9C40`); validate each entry's descriptor via `H37` (`align = 0x1000`).
 
 ### `NT-BATCH86-0005` — `0x44b8b4` (`sub_14044b8b4`, `.text`, 915 B `.pdata`, `argc = 9` **`GT4`**)
-- **Purpose:** Splits up to three typed metadata record streams (kinds `3`, `4`, `5`) into 4,096-byte page packets with 12-byte headers (`{u16 len3, u16 len4, u16 len5, u16 overflow_kind, u32 reserved}`), populating an output page-pointer table.
+- **Purpose:** Splits up to three typed metadata record streams (kinds `3`, `4`, `5`) into 4,096-byte page packets with 12-byte headers, populating an output page-pointer table.
 - **Signature:** `fn(total_span: u32, base_words: u32, s3: *const StreamHdr, s4: *const StreamHdr, s5: *const StreamHdr, out_buf: *mut u8, out_buf_len: u32, out_ptrs: *mut *mut u8, out_ptrs_len: u32) -> NTSTATUS`
-- **Behavior:** Let `pages = total_span >> 12`. Require `out_buf_len >= (pages * 3 + base_words) * 4` and `out_ptrs_len >= pages * 8`, else return `STATUS_BUFFER_TOO_SMALL (0xC0000023)`. Zero both output buffers via `memset`. For each page offset `off = 0, 0x1000, ...` `< total_span`: pull matching-offset chunk headers (`{u32 off, u32 total_size}`) from `s3`, `s4`, `s5`; copy their payloads into the current page via `H04` (`0x44b7e4`) / `H05` (`0x44bc50`); validate cumulative entry sizes fit in `0x1000` bytes (using `H06` `0x44bc84` for kind `4`); if any entry overflows `0x1000`, record `overflow_kind` (`3`, `4`, or `5`) in header `+0x06`; store page pointer into `out_ptrs[off >> 12]`. Returns `0`.
+- **Framing & header layouts:**
+  - **Input `StreamHdr`** (`12` B header, may be `NULL`): `+0x00..+0x07` unused, `+0x08 payload_size: u32`, `+0x0C` inline chunk sequence (ends at `hdr + 0x0C + payload_size`).
+  - **Per-page chunk header** (`8` B): `+0x00 page_off: u32`, `+0x04 chunk_total_size: u32` (includes 8-byte header; payload starts at `chunk + 8`, length `chunk_total_size - 8`).
+  - **Output page packet header** (`12` B): `+0x00 len3: u16`, `+0x02 len4: u16`, `+0x04 len5: u16`, `+0x06 overflow_kind: u16`, `+0x08 overflow_entry: [u8; H05(overflow_kind)]` (`4` B for kind `3`, `2` B for kinds `4`/`5` — copied from the offending entry when `overflow_kind != 0`, NOT `u32 reserved`), `+0x0C` packed records `[kind3: len3 B][kind4: len4 B][kind5: len5 B]`.
+- **Behavior:** Let `pages = total_span >> 12`. Require `out_buf_len >= (pages * 3 + base_words) * 4` and `out_ptrs_len >= pages * 8`, else return `STATUS_BUFFER_TOO_SMALL (0xC0000023)`. Zero both output buffers via `memset`. For each page offset `off = 0, 0x1000, ...` `< total_span`: pull matching-offset chunk headers from `s3`, `s4`, `s5`; copy their payloads into the current page via `H04` (`0x44b7e4`) / `H05` (`0x44bc50`); skip the page (leaving `out_ptrs[off >> 12] = NULL` and not advancing `out_buf`) if `carried_overflow == 0 && len3 == 0 && len4 == 0 && len5 == 0`. Validate entry bounds: kind `3` `(u32[p] & 0xFFF) + 0x0C > 0x1000`, kind `4` `H06(p) + (u16[p] & 0xFFF) > 0x1000`, kind `5` `(u16[p] & 0xFFF) + 0x06 > 0x1000`. Store page pointer into `out_ptrs[off >> 12]`. **Carried-overflow quirk:** when an entry overflows `0x1000`, `(overflow_kind, bad_entry_ptr)` is latched *after* recording the current page's pointer and written into the **next** page packet header (`+0x06`/`+0x08`); if the last page overflows, the latched overflow is dropped on loop exit. Returns `0`.
 
 ### `NT-BATCH86-0006` — `0x3a0610` (`sub_1403a0610`, `.text`, 887 B `.pdata`, `argc = 2`)
 - **Purpose:** Initializes a `0x5C8`-byte security-access evaluation snapshot from token/subject state, building bitmaps for privileges (`2..=36`) and 16-bucket SID-hash tables (low/high nibbles of last sub-authority byte) for up to 64 entries across three SID lists.
@@ -317,7 +325,7 @@
 ### `NT-BATCH86-0009` — `0x6638a4` (`sub_1406638a4`, `.text`, 769 B `.pdata`, `argc = 5` **`GT4`**)
 - **Purpose:** Inserts a new key/value entry into a hash-sorted descriptor pool bucket, checking for duplicate keys (`0xC00000BD`), shifting bucket entries via `memmove`, verifying monotonic hash ordering (`0xC00000E5`), and zero-initializing the new record slot.
 - **Signature:** `fn(pool: *const PoolHdr, bucket: *const BucketHdr, expected_count: u16, key_ctx: *const KeyCtx, key2_flags: u8) -> NTSTATUS`
-- **Behavior:** Reject `expected_count != bucket.u16[+0x04]` with `0xC00000E5`. Compute `h1` and `h2` via `H25` (`0x6625b8`, masked to `u8` when `bucket.u8[+0x09] & 4 != 0`). Query insertion range `(start, insert_pos, run_len)` via `sub_140663710` (`0x663710`); propagate `< 0`. Scan `run_len` entries at `start` for hash collision `entry.u32[0] == h2`; if found return `STATUS_DUPLICATE_NAME (0xC00000BD)`. Shift tail entries up by 8 bytes, write `{h1, new_idx}` at `insert_pos`, shift leading entries down by 8 bytes if needed, verify ascending `h1` order across all `expected_count + 1` entries (`0xC00000E5` on violation), zero the new record of size `bucket.u8[+0x08]` via `memset`, write `h2` into its first `u32`, and return `0`.
+- **Behavior:** Reject `expected_count != bucket.u16[+0x04]` with `0xC00000E5`. Compute `h1` and `h2` via `H25` (`0x6625b8`, masked to `u8` when `bucket.u8[+0x09] & 4 != 0`). Query insertion range via `sub_140663710(pool, bucket, h1, &mut insert_pos, &mut start, &mut run_len)` (`0x663710`, 6 args); propagate `< 0`. Scan `run_len` entries at `start` for hash collision `entry.u32[0] == h2`; if found return `STATUS_DUPLICATE_NAME (0xC00000BD)`. Shift tail entries up by 8 bytes, write `{h1, new_idx}` at `insert_pos`, shift leading entries down by 8 bytes if needed, verify ascending `h1` order across all `expected_count + 1` entries (`0xC00000E5` on violation), zero the new record of size `bucket.u8[+0x08]` via `memset`, write `h2` into its first `u32`, and return `0`.
 
 ### `NT-BATCH86-0010` — `0x382b6c` (`sub_140382b6c`, `.text`, 714 B `.pdata`, `argc = 6` **`GT4`**)
 - **Purpose:** Computes the maximum physically contiguous byte span available for a DMA transfer starting at virtual address `va` within an `MDL`, respecting physical-address ceiling (`adapter.u64[+0x90]`), 1 MB boundary crossing, scatter-gather alignment (`H02`), and 64 KB/16-page span limits.
@@ -338,7 +346,11 @@
 ### `NT-BATCH86-0012` — `0x661584` (`sub_140661584`, `.text`, 615 B `.pdata`, `argc = 2`)
 - **Purpose:** Accumulates pool entry counts and byte-size estimates by walking a source namespace descriptor's section table (`count = src.u16[+0x12]`), probing existing records via `H26` (`0x662834`), and marking newly encountered sub-entries.
 - **Signature:** `fn(src: *const SrcTable, acc: *mut SizeAcc) -> NTSTATUS`
-- **Behavior:** If `src.u16[+0x10] > 0`, add `1` to `acc.u16[+0xD4]` and `12` to `acc.u32[+0xD8]`. For each entry `i` in `0..src.u16[+0x12]` (`stride = 20`): parse via `sub_140662160` (`0x662160`; failure returns `0xC0000033`). Require parsed kind in `{2, 3}` (else `0xC0000033`). Probe `pool = acc.u64[+0x08]` via `H26` at `+0x38` (kind `2`, record flag bit `0` at `+0x06`, accounting `+0xB0/+0xB4/+0xA4/+0xA8` with `+20` B) or `+0x44` (kind `3`, flag bit `0` at `+0x0A`, accounting `+0xBC/+0xC0/+0xA4/+0xA8`). If absent or flag clear, iterate child descriptors (`u16[+0x0A]`, `stride = 16`), probe `+0x5C` via `H26`, accumulate `+0xC8/+0xCC/+0xE8` (setting `child.u16[+0x0C] |= 1`) and `+0xE0/+0xE4` (`+16` B) when `child.u16[+0x0A] != 0`. Returns `0`.
+- **Shared pool / accumulator layouts (`0012` & `0021`):**
+  - `PoolHdr` (`acc.u64[+0x08]`): `+0x12 base_bias: u16` (**subtracted** in record lookup: `rec = pool + table_off + idx * entry_stride - base_bias`), `+0x38` kind-2 `TableDesc` (`+0x38 off: u32, +0x3C cnt: u16, +0x40 stride: u8`; rec flag `u8[+0x06] & 1`), `+0x44` kind-3 `TableDesc` (`+0x44 off: u32, +0x48 cnt: u16, +0x4C stride: u8`; rec flag `u8[+0x0A] & 1`), `+0x5C` namespace `TableDesc` (`+0x5C off: u32, +0x60 cnt: u16, +0x64 stride: u8`), `+0x65 flags: u8` (`(flags >> 1) & 1` passed as `H26` `r9b` when probing `+0x5C`).
+  - `SizeAcc`: `+0x08 pool: *const PoolHdr`, `+0xA4/+0xA8` (`u16/u32`, +1/+20 total new kind-2/3), `+0xB0/+0xB4` (k2, +1/+20), `+0xBC/+0xC0` (k3, +1/+20), `+0xC8/+0xCC` (ns, +1/+20), `+0xD4/+0xD8` (aux/flag-4, +1/+12), `+0xE0/+0xE4` (sub/value, +1/+16), `+0xE8` (`u32`, +2×`cch` ns UTF-16LE bytes).
+- **`SrcTable` layout:** hdr `{+0x0C entries_off: u32, +0x10 opt_len: u16, +0x12 entry_count: u16}`; entry (`20` B): `{+0x00 name_off: u32, +0x04 children_off: u32, +0x08 name_cch: u16, +0x0A child_count: u16}`; child (`16` B): `{+0x00 ns_name_off: u32, +0x08 ns_name_cch: u16, +0x0A has_val: u16, +0x0C flags: u16}`.
+- **Behavior:** If `src.u16[+0x10] > 0`, add `1` to `acc.u16[+0xD4]` and `12` to `acc.u32[+0xD8]`. For each entry `i` in `0..src.u16[+0x12]` (`stride = 20`): parse via `sub_140662160(src + name_off, name_cch, r8b = 0, &mut key)` (`0x662160`; failure returns `0xC0000033`). Require `key.u32[+0x0C]` in `{2, 3}` (else `0xC0000033`). Probe `pool` via `H26` at `+0x38` (kind `2`, rec flag `u8[+0x06] & 1`, accounting `+0xB0/+0xB4/+0xA4/+0xA8` with `+20` B) or `+0x44` (kind `3`, rec flag `u8[+0x0A] & 1`, accounting `+0xBC/+0xC0/+0xA4/+0xA8`). If absent or flag clear, iterate child descriptors (`u16[+0x0A]`, `stride = 16`), build `KeyStruct` (`+0x00 = src + ns_name_off`, `+0x08 = +0x12 = ns_name_cch`, `+0x0A = 1`), probe `+0x5C` via `H26`, accumulate `+0xC8/+0xCC/+0xE8` (setting `child.u16[+0x0C] |= 1`) and `+0xE0/+0xE4` (`+16` B) when `child.u16[+0x0A] != 0`. Returns `0`.
 
 ### `NT-BATCH86-0013` — `0x41e898` (`sub_14041e898`, `.text`, 587 B `.pdata`, `argc = 2`)
 - **Purpose:** Merges a `0x1B8`-byte telemetry/statistics accumulator `src` into `dst` using plain `u64` adds, bit-31-preserving `u32` adds, unsigned `max`, saturating `u32` adds, and 14 sliding-window bitmask merges (`H03`).
@@ -368,7 +380,7 @@
 ### `NT-BATCH86-0016` — `0x65f92c` (`sub_14065f92c`, `.text`, 532 B `.pdata`, `argc = 2`)
 - **Purpose:** Validates an ApiSet schema map buffer (supporting versions `6` and `7`, rejecting `<= 4` with `0xC00000BB`), checking namespace offsets, host-array bounds, binary-search lookups (`H11`), and integer-overflow invariants.
 - **Signature:** `fn(map: *const ApiSetHeader, buf_len: u32) -> NTSTATUS`
-- **Behavior:** Dispatch version `7` (or `6` with `u32[+0x10] > 8 && u8[+0x1C] == 7`): if `u8[+0x02] & 2 != 0` call `sub_140660c28` (`0x660c28`), else call `H24` (`0x660d88`). Reject versions `<= 4` with `0xC00000BB`. Otherwise require `buf_len >= 0x1C`, `hdr.u32[+0x04] <= buf_len`, `hdr_end = 0x1C + count * 24 <= hdr.size` (no `u32` overflow -> `0xC0000095`). For each namespace entry (`stride = 24`): verify name/hash lengths `<= 0xFFFF`, offsets `== 0` or `>= hdr_end`, ends `<= hdr.size`; verify `H11(map, map + name_off, name_len >> 1) == entry` (`0xC00000E4` on mismatch); verify each host entry (`stride = 20`) name and value offset/length bounds. Finally verify hash table at `hdr.u32[+0x14]` (`count * 8` B) fits within `hdr.size`. Returns `0`, `0xC0000095`, or `0xC00000E4`.
+- **Behavior:** Dispatch version `7` (or `6` with `u32[+0x10] > 8 && u8[+0x1C] == 7`): if `u8[+0x02] & 2 != 0` call `sub_140660c28(map, buf_len)` (`0x660c28`, 2 args), else call `H24(map, buf_len)` (`0x660d88`, 2 args). Reject versions `<= 4` with `0xC00000BB`. Otherwise require `buf_len >= 0x1C`, `hdr.u32[+0x04] <= buf_len`, `hdr_end = 0x1C + count * 24 <= hdr.size` (no `u32` overflow -> `0xC0000095`). For each namespace entry (`stride = 24`): verify name/hash lengths `<= 0xFFFF`, offsets `== 0` or `>= hdr_end`, ends `<= hdr.size`; verify `H11(map, map + name_off, name_len >> 1) == entry` (`0xC00000E4` on mismatch); verify each host entry (`stride = 20`) name and value offset/length bounds. Finally verify hash table at `hdr.u32[+0x14]` (`count * 8` B) fits within `hdr.size`. Returns `0`, `0xC0000095`, or `0xC00000E4`.
 
 ### `NT-BATCH86-0017` — `0xc7f1fc` (`sub_140c7f1fc`, `INIT`, 527 B `.pdata`, `argc = 1`)
 - **Purpose:** Parses big-endian OpenType/TrueType SFNT font tables (`'head'`, `'glyf'`, `'loca'`, `'hmtx'`, `'hhea'`) from a boot-font reader (`H39`, `H08`), populating byte-swapped metrics on `font_ctx` and performing one-time initialization of global list `0xef0240`.
@@ -393,7 +405,8 @@
 ### `NT-BATCH86-0021` — `0x663040` (`sub_140663040`, `.text`, 486 B `.pdata`, `argc = 2`)
 - **Purpose:** Companion size-accounting walker to `NT-BATCH86-0012` (`0x661584`): iterates all namespace records (`src.u32[+0x0C]`, `stride = 24`) and their children (`stride = 20`), probing `acc.u64[+0x08]` via `H26` (`0x662834`) to tally new entries and string-byte overhead.
 - **Signature:** `fn(src: *const NamespaceMap, acc: *mut SizeAcc) -> NTSTATUS`
-- **Behavior:** For each namespace `i` in `0..src.u32[+0x0C]`: if `flags & 4 != 0`, add `(1, 12)` to `acc+0xD4/+0xD8` and continue; else probe `+0x5C` via `H26` (if absent, add `(1, 20, name_len)` to `acc+0xC8/+0xCC/+0xE8`). Then iterate child entries (`u32[+0x14]`), parse via `sub_140662160` (`0x662160`; failure returns `0xC0000033`), probe `+0x44` via `H26` (if absent, tally `+0xBC/+0xC0/+0xA4/+0xA8`), and if `child.u32[+0x04] != 0`, add `(1, 16)` to `acc+0xE0/+0xE4`. Returns `0`.
+- **`NamespaceMap` layout (uses shared `PoolHdr`/`SizeAcc` from `0012`):** hdr `{+0x0C ns_count: u32, +0x10 ns_off: u32}`; ns entry (`24` B): `{+0x00 flags: u32, +0x04 name_off: u32, +0x08 name_len_bytes: u32, +0x10 values_off: u32, +0x14 value_count: u32}`; value entry (`20` B): `{+0x04 alias_len: u32, +0x0C target_off: u32, +0x10 target_len_bytes: u32}`.
+- **Behavior:** For each namespace `i` in `0..src.u32[+0x0C]`: if `flags & 4 != 0`, add `(1, 12)` to `acc+0xD4/+0xD8` and continue; else build `KeyStruct` (`+0x00 = src + name_off`, `+0x08 = +0x12 = name_len_bytes >> 1`, `+0x0A = 1`), probe `+0x5C` via `H26` (if absent, add `(1, 20, 2 * cch)` to `acc+0xC8/+0xCC/+0xE8`). Then iterate value entries (`u32[+0x14]`), parse via `sub_140662160(src + target_off, target_len_bytes >> 1, r8b = 1, &mut key)` (`0x662160`; failure returns `0xC0000033`), probe `+0x44` via `H26` (using `- pool.u16[+0x12]` bias). If absent (`0xFFFF`), tally `+0xBC/+0xC0/+0xA4/+0xA8` (`+20` B); if absent **or** `rec.u8[+0x0A] & 1 == 0`, add `(1, 16)` to `acc+0xE0/+0xE4` when `child.u32[+0x04] != 0`. Returns `0`.
 
 ### `NT-BATCH86-0022` — `0x44b61c` (`sub_14044b61c`, `.text`, 450 B `.pdata`, `argc = 6` **`GT4`**)
 - **Purpose:** Encodes an x86-64 branch/call/NOP patch sequence and overwrite bitmask (`(1 << len) - 1` using `H06`) for a `DVRT`/import-optimization relocation record (`{u16 flags}`).
@@ -428,7 +441,7 @@
 | `H05` `0x44bc50` | 43 B | 1 | Returns entry byte size: `kind 3, 8 -> 4`; `4, 5 -> 2`; else `-1`. |
 | `H06` `0x44bc84` | 27 B | 1 | Returns patch byte length for `rec = *u16`: if `rec & 0x4000 != 0` return `((rec \| 0xC000) & 0xFFFF) >> 13`, else `5`. |
 | `H07` `0x46774c` | 192 B | 1 | Returns fixed byte size of `DEVPROP_TYPE_*` (`t & 0xFFF`): `0,1->0`; `2,3,17,19->1`; `4,5,18,20,25->2`; `6,7,10,22,23,24->4`; `8,9,11,14,15,16->8`; `12,13->16`; `21->20`; else `0`. |
-| `H08` `0x470b8c` | 44 B | 4 | Bounds-checked buffer read `(reader, off, len, dst) -> NTSTATUS` (`0` or `0xC000000D`). |
+| `H08` `0x470b8c` | 44 B | 4 | Bounds-checked buffer read `(reader, off: u32, len: u32, dst) -> NTSTATUS` (`0` or `0xC000000D`). `BufferReader` (>=12 B): `{+0x00 base: *const u8, +0x08 len: u32}`. **Wrap quirk:** check is 32-bit wrapping `off.wrapping_add(len) <= reader.len` with no overflow trap. |
 | `H09` `0x47d73c` | 34 B | 1 | Returns `0` for variable-size `DEVPROP_TYPE_*` (`0x12, 0x13, 0x14, 0x19`), else `1`. |
 | `H10` `0x48335c` | 32 B | 3 | Checked `u64` subtraction `(a, b, out) -> NTSTATUS` (`0` or `0xC0000095`, sets `*out = !0` on underflow). |
 | `H11` `0x4ba9c8` | 252 B | 3 | ApiSet namespace binary search using ASCII-lowercased polynomial hash `h = h * map.u32[+0x18] + c` and `RtlCompareUnicodeStrings` (`0x95d240`). |
@@ -444,11 +457,11 @@
 | `H21` `0x5fe8dc` | 55 B | 3 | Doubles overlapping match distance via `movups`/`movdqu` until `dist >= rem || dist >= 16`. |
 | `H22` `0x60d2b4` | 68 B | 4 | `StringCbCopyNExW` wrapper validating `cch in 1..=0x7FFFFFFE` (`0x80070057`) and calling `H23`. |
 | `H23` `0x60d300` | 83 B | **5 (`GT4`)** | Bounded UTF-16LE copy kernel returning `0` or `0x8007007A` (`STRSAFE_E_INSUFFICIENT_BUFFER`). |
-| `H24` `0x660d88` | 68 B | 1 | Namespace v7 entry validation dispatcher calling `0x660dd4` then `0x660b18`. |
-| `H25` `0x6625b8` | 232 B | **5 (`GT4`)** | Case-insensitive ASCII polynomial hash (`h = h * mult + tolower(ch)`) supporting 1/2-byte stride and 2 exclusion ranges. |
+| `H24` `0x660d88` | 68 B | 2 | Namespace v7 entry validation dispatcher `(map: *const u8, buf_len: u32) -> NTSTATUS`: passes `edx` unchanged to `0x660dd4(hdr, buf_len)` (even after adding `0x1C` to `rcx` for v6-wrapped v7) then calls `0x660b18(hdr)` (`argc = 1`). |
+| `H25` `0x6625b8` | 232 B | **5 (`GT4`)** | Case-insensitive ASCII polynomial hash `(key, use_alt_len: u8, skip_ranges: u8, skip_prefix: u8, mult: u8) -> u32`: `h = h.wrapping_mul(mult as u32).wrapping_add(tolower(b) as u32)` over low byte of each step. `KeyStruct` (`0x28` B): `+0x00 base_ptr: *const u8`, `+0x08 name_cch: u16` (unread by `H25`), `+0x0A is_utf16: u8` (`0` => stride `1` & prefix skip `4`; `!=0` => stride `2` & prefix skip `8`), `+0x0C kind: u32` (used by `0012`), `+0x10 start_off: u16` (byte offset), `+0x12 len: u16` (`dl==0`), `+0x14 alt_len: u16` (`dl!=0`), `+0x1A/+0x1C` `excl1_start/end: u16` (inclusive, active if `start!=0`), `+0x1E/+0x20` `excl2_start/end: u16`. |
 | `H26` `0x662834` | 278 B | 4 | Computes `(h1, h2)` via `H25` and probes `sub_140662024`; returns matched `u16` index or `0xFFFF`. |
 | `H27` `0x6a6f0c` | 15 B | 1 | Returns `DVRT` record stride: `dir.u32[0] < 3 ? 2 : 2 + dir.u32[0x18]`. |
-| `H28` `0x798c1c` | 76 B | 1 | Advances a chunked stream reader to the next chunk descriptor (`{ptr, len}`), returning `1` or `0`. |
+| `H28` `0x798c1c` | 76 B | 1 | Advances a `ChunkReader` (`0x30` B: `+0x00 cur_ptr: *const u8`, `+0x08 cur_end: *const u8`, `+0x10 consumed_bytes: u64`, `+0x18 chunk_idx: u64`, `+0x20 chunks: *const ChunkDesc`, `+0x28 chunk_count: u64`) across `ChunkDesc` (`0x10` B: `{+0x00 ptr: *const u8, +0x08 len: u64}`). Returns `1` immediately if `cur_ptr != cur_end`; else advances `consumed_bytes += chunks[idx].len`, `idx += 1`, loads `cur_ptr = ptr`, `cur_end = ptr + len` (or `0` if exhausted). |
 | `H29` `0x798c70` | 124 B | 3 | Copies `len` bytes from a chunked stream reader (`H28`) via `memmove`, returning bytes read. |
 | `H30` `0x798cf4` | 122 B | **5 (`GT4`)** | Emits symbol indices grouped by descending code length `max_len..=min_len` (highest index first). |
 | `H31` `0x7a3acc` | 50 B | 2 | Parses a single UTF-16LE hex digit (`0-9, A-F, a-f`) into `*out_nibble`, returning `bool`. |

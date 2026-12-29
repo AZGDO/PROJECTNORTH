@@ -1155,7 +1155,7 @@ pub fn main() {
     let _ = nb_fast_sub_1405fe8dc(0u64, 0u64, 0u32)
     let _ = nb_fast_sub_14060d2b4(0u64, 0u64, 0u64, 0u64)
     let _ = nb_fast_sub_14060d300(0u64, 0u64, 0u64, 0u64, 0u64)
-    let _ = nb_fast_sub_140660d88(0u64)
+    let _ = nb_fast_sub_140660d88(0u64, 0u32)
     let _ = nb_fast_sub_1406625b8(0u64, 0u8, 0u8, 0u8, 0u8)
     let _ = nb_fast_sub_140662834(0u64, 0u64, 0u64, 0u8)
     let _ = nb_fast_sub_1406a6f0c(0u64)

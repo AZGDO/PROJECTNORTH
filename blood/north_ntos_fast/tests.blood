@@ -9127,3 +9127,22 @@ test "batch86 QUIRK-BATCH86-0001 mode-2 symbol 29 zero-run and H38 fixup widths"
     let f3 = b86_h38_fixup_info_pure(0x0007_8000u32, 0x8664u16)
     assert f3.0 && f3.1 == -6i32 && f3.2 == 8u32
 }
+
+test "batch86 updated spec contracts: H08 wrap quirk, 0005 overflow formulas, H25 KeyStruct" {
+    // H08 32-bit wrapping check: 0xFFFFFFF8u32 + 0x10u32 wraps to 0x08u32 (<= total=0x10u32)
+    assert b86_h08_bounds_ok_pure(0xFFFF_FFF8u32, 0x10u32, 0x10u32)
+    assert !b86_h08_bounds_ok_pure(0xFFFF_FFF8u32, 0x20u32, 0x10u32)
+    assert b86_h08_bounds_ok_pure(0x04u32, 0x0Cu32, 0x10u32)
+    assert !b86_h08_bounds_ok_pure(0x05u32, 0x0Cu32, 0x10u32)
+
+    // 0005 overflow bounds formulas:
+    //   kind 3: (u32 & 0xFFF) + 0x0C > 0x1000
+    //   kind 4: H06(p) + (u16 & 0xFFF) > 0x1000
+    //   kind 5: (u16 & 0xFFF) + 0x06 > 0x1000
+    assert ((0x0FF4u32 & 0x0FFFu32) + 0x0Cu32) == 0x1000u32
+    assert ((0x0FF5u32 & 0x0FFFu32) + 0x0Cu32) > 0x1000u32
+    assert (b86_h06_patch_len_pure(0x4FFAu16) + (0x4FFAu16.to_u32() & 0x0FFFu32)) == 0x1000u32
+    assert (b86_h06_patch_len_pure(0x4FFBu16) + (0x4FFBu16.to_u32() & 0x0FFFu32)) > 0x1000u32
+    assert ((0x0FFAu16.to_u32() & 0x0FFFu32) + 0x06u32) == 0x1000u32
+    assert ((0x0FFBu16.to_u32() & 0x0FFFu32) + 0x06u32) > 0x1000u32
+}

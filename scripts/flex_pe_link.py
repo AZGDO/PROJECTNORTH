@@ -14729,6 +14729,7 @@ def build_payload_dll(
     inline_ops: bool = True,
     manifest_entries: list[ManifestEntry] | None = None,
     outline_super_shards: int = 0,
+    enable_sse2: bool = False,
     noname_exports: bool = False,
     no_payload_edata: bool = False,
     base_ntoskrnl: pathlib.Path | None = None,
@@ -15222,7 +15223,7 @@ def build_payload_dll(
             sup_cflags = [
                 str(clang_exe), f"--target={TARGET_TRIPLE}",
                 "-ffreestanding", "-fno-stack-protector", "-mno-red-zone",
-                "-march=x86-64", "-mno-avx", "-mno-sse", "-mno-sse2",
+                "-march=x86-64", "-mno-avx", *([] if enable_sse2 else ["-mno-sse", "-mno-sse2"]),
                 "-fno-vectorize", "-fno-slp-vectorize",
                 f"-O{flex_opt}",
                 *(["-mllvm", "-inlinehint-threshold=0", "-mllvm", "-inline-threshold=0"] if flex_opt == "z" else []),
@@ -15373,6 +15374,10 @@ def build_payload_dll(
                 sh_key.update(inspect.getsource(_rewrite_seh_handler_asm).encode("utf-8"))
                 sh_key.update(inspect.getsource(_rewrite_img_va_to_rip_rel).encode("utf-8"))
                 sh_key.update(inspect.getsource(_outline_seh_safe_asm).encode("utf-8"))
+                sh_key.update(f"sse2={int(enable_sse2)}|".encode("utf-8"))
+                sh_key.update(inspect.getsource(_scrub_dead_retaddr_stores_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_drop_dead_arg0_ir).encode("utf-8"))
+                sh_key.update(inspect.getsource(_strip_non_seh_volatile_for_isel_ir).encode("utf-8"))
                 sh_key.update(inspect.getsource(_peephole_push_pop_imm8_asm).encode("utf-8"))
                 sh_key.update(b"\0API\0")
                 for _asym in api_syms:
@@ -19318,6 +19323,7 @@ def main() -> int:
     parser.add_argument("--size-opt", action="store_true", help="Optimize for binary size (--opt s --flex-opt z --strip-fn-names)")
     parser.add_argument("--fast-dev", action="store_true", help="Fast iteration preset (--outline-super-shards 8 --skip-iroutliner --reuse-sup-obj --workers 8)")
     parser.add_argument("--skip-iroutliner", action="store_true", help="Skip LLVM iroutliner x5 pass (default on: LLVM 19.1.6 iroutliner has a swapped-icmp miscompile)")
+    parser.add_argument("--enable-sse2", action="store_true", help="Allow SSE2 16B movups/xorps in sup_1 codegen (movaps/movdqa guarded from outliner)")
     parser.add_argument("--enable-iroutliner", action="store_true", help="Opt in to LLVM iroutliner x5 pass (UNSAFE on LLVM 19.1.6)")
     parser.add_argument("--reuse-sup-obj", action="store_true", help="Reuse cached sup_1/full.obj across nb_fast body/additive changes when shards match")
     parser.add_argument("--outline-super-shards", type=int, default=0, help="Merge Blood IR into N balanced super-shards with opt mergefunc + x86 machine outliner (keeps Win64 uwtable)")
@@ -19491,6 +19497,7 @@ def main() -> int:
             inline_ops=not args.no_inline_ops,
             manifest_entries=base_entries,
             outline_super_shards=args.outline_super_shards,
+            enable_sse2=args.enable_sse2,
             noname_exports=args.noname_exports,
             no_payload_edata=args.no_payload_edata,
             base_ntoskrnl=base_ntos,
