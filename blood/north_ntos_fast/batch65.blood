@@ -512,8 +512,8 @@ pub fn nb_fast_fsrtl_dissect_dbcs(name: u64, first_part: u64, remaining_part: u6
             pos = pos + 1u32
         }
     }
-    let first_end = if pos < name_len { pos } else { name_len }
-    let first_len = (first_end - start).to_u16()
+    // QUIRK-FSRTL-DBCS-DANGLING-LEAD: trailing DBCS lead byte advances `pos` to `name_len + 1`.
+    let first_len = (pos - start).to_u16()
     Hal.raw_store_u16(first_part, first_len)
     Hal.raw_store_u16(first_part + 2u64, first_len)
     Hal.raw_store_u64(first_part + 8u64, buf + start.to_u64())
