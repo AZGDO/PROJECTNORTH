@@ -3828,21 +3828,23 @@ entry_alloca:
         self.assertNotIn("__pn_epix_0:", out)
         self.assertEqual(out.count("\tjmp\t__pn_epi_0"), 17)
 
-        # 3. `movq $-128..127, mem` -> `pushq $imm8; popq mem` (skips %rsp, %rip, and SEH).
+        # 3. `movq $-128..127, disp(%rsp)` -> `pushq $imm8; popq (disp+8)(%rsp)` (SEH-safe: skips non-stack mem, 120..127(%rsp), %rip).
         pp_asm = (
             "f_pp:\n\t.seh_proc f_pp\n\t.seh_endprologue\n"
             "\tmovq\t$0, 24(%rdx)\n"
             "\tmovq\t$-1, 40(%rbp)\n"
             "\tmovq\t$5, 16(%rsp)\n"
+            "\tmovq\t$0, 120(%rsp)\n"
             "\tmovq\t$5, __nt_rva_0+8(%rip)\n"
             "\tretq\n\t.seh_endproc\n"
         )
         pp_out, pp_hits, pp_saved = fpl._peephole_push_pop_imm8_asm(pp_asm)
-        self.assertEqual(pp_hits, 2)
-        self.assertEqual(pp_saved, 6)
-        self.assertIn("\tpushq\t$0\n\tpopq\t24(%rdx)", pp_out)
-        self.assertIn("\tpushq\t$-1\n\tpopq\t40(%rbp)", pp_out)
-        self.assertIn("\tmovq\t$5, 16(%rsp)", pp_out)
+        self.assertEqual(pp_hits, 1)
+        self.assertEqual(pp_saved, 3)
+        self.assertIn("\tmovq\t$0, 24(%rdx)", pp_out)
+        self.assertIn("\tmovq\t$-1, 40(%rbp)", pp_out)
+        self.assertIn("\tpushq\t$5\n\tpopq\t24(%rsp)", pp_out)
+        self.assertIn("\tmovq\t$0, 120(%rsp)", pp_out)
         self.assertIn("\tmovq\t$5, __nt_rva_0+8(%rip)", pp_out)
 
         # 4. Parent-centered DFS ordering keeps suffix children adjacent to `__pn_sf_*`.
@@ -5345,13 +5347,13 @@ exit:
             subprocess.check_call([str(clang), f"--target={fpl.TARGET_TRIPLE}", "-c", str(ah_p), "-o", str(ao_p)])
 
     def test_pp_encoded_bytes_and_scrub_dead_retaddr_stores(self) -> None:
-        # 1. Post-peephole sizing shrinks imm8 movs accurately and leaves rsp/rip mem untouched.
+        # 1. Post-peephole sizing shrinks imm8 movs + safe disp(%rsp) stores accurately and leaves non-stack mem untouched.
         self.assertEqual(fpl._pp_encoded_bytes("movl\t$1, %eax", 5), 3)
         self.assertEqual(fpl._pp_encoded_bytes("movl\t$1, %r8d", 6), 4)
         self.assertEqual(fpl._pp_encoded_bytes("movq\t$-1, %rax", 7), 3)
         self.assertEqual(fpl._pp_encoded_bytes("movq\t$4, %r12", 7), 4)
-        self.assertEqual(fpl._pp_encoded_bytes("movq\t$1, 0x10(%rbx)", 8), 5)
-        self.assertEqual(fpl._pp_encoded_bytes("movq\t$1, 0x10(%rsp)", 8), 8)
+        self.assertEqual(fpl._pp_encoded_bytes("movq\t$1, 0x10(%rbx)", 8), 8)
+        self.assertEqual(fpl._pp_encoded_bytes("movq\t$1, 0x10(%rsp)", 8), 6)
         self.assertEqual(fpl._pp_encoded_bytes("movq\t$0, %rax", 7), 7)
 
         # 2. Dead fake stock return-address store scrubber:

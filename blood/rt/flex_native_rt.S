@@ -1756,6 +1756,17 @@ flex_icall_rax_sp14:
     movq    %rax, %rdi
     jmp     flex_sysv_call_x64_sp14
 
+/* Win64 MS-x64 callable CFG target validator for pure-Blood dynamic indirect calls (`Hal.cfg_check`).
+ * Entry (MS-x64): rcx = target fn_ptr. Validates against GuardCfgBitmap / .btext payload range,
+ * executes `lfence`, and tail-jumps to `_guard_icall_bugcheck` (`nt_base + 0x6b7740`) on violation.
+ */
+.global hal_flex_cfg_check
+.def hal_flex_cfg_check; .scl 2; .type 32; .endef
+hal_flex_cfg_check:
+    movq    %rcx, %rax
+    flex_cfg_check_rax
+    ret
+
 /* Direct zero-hop indirect dispatch via `mem.rax` for `s2`/`s16`/`s24`/`lkf_big` callers
  * that cannot use fixed `sp0`/`sp8`/`sp14` tiers (replaces `f_sub_1406b77f0 -> fear_dispatch`).
  */

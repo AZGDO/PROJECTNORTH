@@ -1,0 +1,1191 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room Pure-Blood implementations for NT-BATCH131-0001 (6 READY functions;
+// 2 CFG-icall functions 0x4e1d58 and 0x54c490 intentionally omitted as SKIP).
+// Spec: analysis/specs/NT-BATCH131-0001.md
+// Target: ntoskrnl.exe 10.0.26100.9457 (ImageBase = 0x140000000)
+
+namespace north_ntos_fast
+
+// ---------------------------------------------------------------------------
+// NT-BATCH131-0001 RVA constants (callees, .rdata literals, lookup tables)
+// ---------------------------------------------------------------------------
+
+// 0x9610b8 (convert_sd_to_sddl_string) callees & .rdata
+const NT_RVA_B131_RTL_GET_DACL_SD: u64 = 0x459550u64
+const NT_RVA_B131_RTL_NTSTATUS_TO_DOS: u64 = 0x9665f0u64
+const NT_RVA_B131_SDDL_FREE: u64 = 0x90d6d4u64
+const NT_RVA_B131_SDDL_ALLOC: u64 = 0x962c18u64
+const NT_RVA_B131_FILTER_SACL: u64 = 0xa75260u64
+const NT_RVA_B131_SID_TO_STR: u64 = 0xa139c8u64
+const NT_RVA_B131_CTRL_FLAGS_STR: u64 = 0xa5cc14u64
+const NT_RVA_B131_ACL_TO_ACES_STR: u64 = 0xa13aa8u64
+const NT_RVA_B131_SWPRINTF_S: u64 = 0x5045f0u64
+const NT_RVA_B131_WCSCPY_S: u64 = 0x505f80u64
+
+const NT_RVA_B131_STR_G: u64 = 0x12c74u64
+const NT_RVA_B131_STR_O: u64 = 0x12c78u64
+const NT_RVA_B131_STR_D: u64 = 0x12c7cu64
+const NT_RVA_B131_FMT_3: u64 = 0x12c80u64
+const NT_RVA_B131_STR_S: u64 = 0x12c94u64
+const NT_RVA_B131_FMT_2: u64 = 0x12c98u64
+
+// 0x812560 (sdbp_check_matching_text_entry) callees & .rdata
+const NT_RVA_B131_SDB_INIT_SEARCH: u64 = 0x813d00u64
+const NT_RVA_B131_SDB_LOG: u64 = 0x943e5cu64
+const NT_RVA_B131_SDB_RESOLVE_PATH: u64 = 0x814510u64
+const NT_RVA_B131_SDB_OPEN_IMAGE: u64 = 0x93ddd8u64
+const NT_RVA_B131_SDB_MAP_VIEW: u64 = 0x8181acu64
+const NT_RVA_B131_SDB_IS_NOT_FOUND: u64 = 0x7049b4u64
+const NT_RVA_B131_SDB_CLOSE_IMAGE: u64 = 0x941098u64
+const NT_RVA_B131_SDB_FREE: u64 = 0x940fe4u64
+const NT_RVA_B131_SDB_GET_VIEW_BASE: u64 = 0x818674u64
+const NT_RVA_B131_SDB_ALLOC_TMP: u64 = 0x9416a4u64
+const NT_RVA_B131_RTL_COPY_MEMORY: u64 = 0x6c3640u64
+const NT_RVA_B131_SDB_FIND_BYTES: u64 = 0x817470u64
+const NT_RVA_B131_SDB_FIND_UTF16: u64 = 0x817508u64
+
+const NT_RVA_B131_SDB_FN_NAME: u64 = 0x3c948u64
+const NT_RVA_B131_SDB_MSG_INIT: u64 = 0x3c920u64
+const NT_RVA_B131_SDB_MSG_RESOLVE: u64 = 0x3c8e0u64
+const NT_RVA_B131_SDB_MSG_MAP: u64 = 0x3c908u64
+const NT_RVA_B131_SDB_MSG_ALLOC: u64 = 0x3c8a0u64
+const NT_RVA_B131_SDB_MSG_OVERFLOW: u64 = 0x3c8c0u64
+const NT_RVA_B131_SDB_MSG_ENCODING: u64 = 0x3c860u64
+
+// 0x9188dc (reg_create_key_path_recursive) callees & .rdata
+const NT_RVA_B131_REG_IS_PREDEF: u64 = 0x918d8cu64
+const NT_RVA_B131_REG_OPEN_PREDEF: u64 = 0x8300f4u64
+const NT_RVA_B131_RTL_INIT_USTR_EX: u64 = 0x463050u64
+const NT_RVA_B131_ZW_CREATE_KEY: u64 = 0x6aa1b0u64
+const NT_RVA_B131_REG_CREATE_KEY_TX: u64 = 0x8303d4u64
+const NT_RVA_B131_ZW_CLOSE: u64 = 0x6a9ff0u64
+const NT_RVA_B131_EX_ALLOC_POOL2: u64 = 0xb800f0u64
+const NT_RVA_B131_STR_COPY_NW: u64 = 0x42e3b0u64
+const NT_RVA_B131_WCSNICMP: u64 = 0x4ffc90u64
+const NT_RVA_B131_WCSCHR: u64 = 0x501530u64
+const NT_RVA_B131_REG_CREATE_COMPONENT: u64 = 0x918c3cu64
+const NT_RVA_B131_EX_FREE_POOL_TAG: u64 = 0xb80870u64
+
+const NT_RVA_B131_REG_MACHINE_PREFIX: u64 = 0x37b30u64
+
+// 0xab2ed0 (pnp_set_mapped_device_property) callees & tables
+const NT_RVA_B131_PNP_OPEN_KEY_SET: u64 = 0x9cab34u64
+const NT_RVA_B131_PNP_SET_REG_VAL: u64 = 0x98c12cu64
+const NT_RVA_B131_PNP_OPEN_SUBKEY: u64 = 0x98e010u64
+const NT_RVA_B131_PNP_PROP_TABLE: u64 = 0xb4b940u64
+const NT_RVA_B131_WSTR_ONE: u64 = 0xaf3850u64
+const NT_RVA_B131_WSTR_ZERO: u64 = 0xafd7e0u64
+
+// 0x831214 (pnp_enum_device_property_keys) callees & tables
+const NT_RVA_B131_PNP_ENUM_STATIC: u64 = 0x8309ccu64
+const NT_RVA_B131_PNP_OPEN_KEY_ENUM: u64 = 0x917bd4u64
+const NT_RVA_B131_PNP_QUERY_PROP: u64 = 0x91717cu64
+const NT_RVA_B131_PNP_QUERY_REG_VAL: u64 = 0x98e86cu64
+const NT_RVA_B131_PNP_QUERY_VER: u64 = 0x915fe4u64
+const NT_RVA_B131_PNP_STATIC_TBL: u64 = 0xe0a4c0u64
+const NT_RVA_B131_PNP_ENUM_TBL1: u64 = 0x00c8b0u64
+const NT_RVA_B131_PNP_ENUM_TBL2: u64 = 0x00c8d0u64
+
+// 0x3a3430 (authz_finalize_pending_attrs) callees
+const NT_RVA_B131_AUTHZ_ROLLBACK_ATTR: u64 = 0x69a730u64
+const NT_RVA_B131_AUTHZ_DETACH_VAL: u64 = 0x2c5810u64
+
+// Special DEVPROPKEY GUID halves & domain constants
+const B131_GUID_AC_LO: u64 = 0x47ce50a7259abffcu64
+const B131_GUID_AC_HI: u64 = 0x6633d7a7c96808afu64
+const B131_GUID_B_LO: u64 = 0x4ba266cfd14d3ef3u64
+const B131_GUID_B_HI: u64 = 0x0147ab37db0d389du64
+const B131_GUID_ENUM_SPEC_LO: u64 = 0x4f7a142c8163eb01u64
+const B131_GUID_ENUM_SPEC_HI: u64 = 0xbadb47cc74a2e194u64
+const B131_HKEY_LOCAL_MACHINE: u64 = 0x80000002u64
+
+// ---------------------------------------------------------------------------
+// Pure helpers (unit-tested without Hal)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn b131_is_uncacheable_prefix(ch0: u16) -> u8 {
+    let delta: u16 = ch0 - 0x25u16
+    if delta <= 0x37u16 {
+        let bit: u64 = (0x0080000000000201u64 >> delta.to_u64()) & 1u64
+        if bit != 0u64 {
+            return 1u8
+        }
+    }
+    return 0u8
+}
+
+@overflow(wrap)
+pub fn b131_compute_scan_limit(max_scan_bytes: u32, file_size: u64) -> u32 {
+    if max_scan_bytes.to_u64() >= file_size {
+        return file_size.to_u32()
+    }
+    return max_scan_bytes
+}
+
+@overflow(wrap)
+pub fn b131_adjust_scan_offset(offset: u32, pattern_bytes: u32, char_size: u32) -> u32 {
+    if offset > pattern_bytes {
+        return offset + (char_size - pattern_bytes)
+    }
+    return offset
+}
+
+@overflow(wrap)
+pub fn b131_compute_obj_attrs(create_options: u32, inherit_flag: u8) -> u32 {
+    let base_attrs: u32 = (((create_options & 8u32) | 6u32) << 5u32) | 0x200u32
+    if inherit_flag != 0u8 {
+        return base_attrs | 2u32
+    }
+    return base_attrs
+}
+
+@overflow(wrap)
+pub fn b131_remap_tx_status(st: u32) -> u32 {
+    if st == 0xC000007Au32 {
+        return 0xC0190004u32
+    }
+    return st
+}
+
+@overflow(wrap)
+pub fn b131_prop_type_valid(prop_type: u32, expected: u32) -> u8 {
+    if prop_type == expected || (prop_type == 0x19u32 && expected == 0x12u32) || prop_type < 2u32 {
+        return 1u8
+    }
+    return 0u8
+}
+
+@overflow(wrap)
+pub fn b131_is_group_a_key(pid: u32, lo: u64, hi: u64) -> u8 {
+    if lo != B131_GUID_AC_LO || hi != B131_GUID_AC_HI {
+        return 0u8
+    }
+    if pid == 7u32 || pid == 8u32 || pid == 9u32 || pid == 10u32 || pid == 15u32 {
+        return 1u8
+    }
+    return 0u8
+}
+
+@overflow(wrap)
+pub fn b131_is_group_b_key(pid: u32, lo: u64, hi: u64) -> u8 {
+    if pid == 2u32 && lo == B131_GUID_B_LO && hi == B131_GUID_B_HI {
+        return 1u8
+    }
+    return 0u8
+}
+
+@overflow(wrap)
+pub fn b131_is_group_c_key(pid: u32, lo: u64, hi: u64) -> u8 {
+    if pid == 3u32 && lo == B131_GUID_AC_LO && hi == B131_GUID_AC_HI {
+        return 1u8
+    }
+    return 0u8
+}
+
+@overflow(wrap)
+pub fn b131_prop_branch_ab_status(cur_ret: u32, st: u32) -> u32 {
+    if st == 0xC000017Cu32 {
+        return 0xC0000034u32
+    }
+    if st.to_i32() < 0i32 {
+        return st
+    }
+    return cur_ret
+}
+
+@overflow(wrap)
+pub fn b131_compute_rem_cap(init_cnt: u32, max_keys: u32) -> u32 {
+    if init_cnt == 0u32 {
+        return max_keys
+    }
+    if init_cnt > max_keys {
+        return 0u32
+    }
+    return max_keys - init_cnt
+}
+
+@overflow(wrap)
+pub fn b131_is_special_enum_key(pid: u32, lo: u64, hi: u64) -> u8 {
+    if pid == 7u32 && lo == B131_GUID_ENUM_SPEC_LO && hi == B131_GUID_ENUM_SPEC_HI {
+        return 1u8
+    }
+    return 0u8
+}
+
+// ---------------------------------------------------------------------------
+// Internal Hal helpers
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn b131_wcslen16(s: u64) -> u64 needs { Hal } {
+    let n: u64 = 0u64
+    while Hal.raw_load_u16(s + n * 2u64) != 0u16 {
+        n = n + 1u64
+    }
+    return n
+}
+
+@overflow(wrap)
+fn b131_sd_extract_ptr(sd: u64, rel_off: u64, abs_off: u64) -> u64 needs { Hal } {
+    let ctrl: i16 = Hal.raw_load_u16(sd + 2u64).to_i16()
+    if ctrl < 0i16 {
+        let off: u32 = Hal.raw_load_u32(sd + rel_off)
+        if off != 0u32 {
+            return sd + off.to_u64()
+        }
+        return 0u64
+    }
+    return Hal.raw_load_u64(sd + abs_off)
+}
+
+@overflow(wrap)
+fn b131_copy_devpropkey(dst: u64, src: u64) needs { Hal } {
+    Hal.raw_store_u64(dst, Hal.raw_load_u64(src))
+    Hal.raw_store_u64(dst + 8u64, Hal.raw_load_u64(src + 8u64))
+    Hal.raw_store_u32(dst + 16u64, Hal.raw_load_u32(src + 16u64))
+}
+
+@overflow(wrap)
+fn b131_inc_out_count(out_count: u64) -> u8 needs { Hal } {
+    let cur: u32 = Hal.raw_load_u32(out_count)
+    let next: u32 = cur + 1u32
+    if next < cur {
+        Hal.raw_store_u32(out_count, 0u32)
+        return 1u8
+    }
+    Hal.raw_store_u32(out_count, next)
+    return 0u8
+}
+
+@overflow(wrap)
+fn b131_checked_unlink(entry: u64) needs { Hal } {
+    let f: u64 = Hal.raw_load_u64(entry)
+    let b: u64 = Hal.raw_load_u64(entry + 8u64)
+    if Hal.raw_load_u64(f + 8u64) != entry || Hal.raw_load_u64(b) != entry {
+        Hal.fastfail(3u32)
+    }
+    Hal.raw_store_u64(b, f)
+    Hal.raw_store_u64(f + 8u64, b)
+}
+
+@overflow(wrap)
+fn b131_checked_insert_tail(head: u64, entry: u64) needs { Hal } {
+    let tail: u64 = Hal.raw_load_u64(head + 8u64)
+    if Hal.raw_load_u64(tail) != head {
+        Hal.fastfail(3u32)
+    }
+    Hal.raw_store_u64(entry, head)
+    Hal.raw_store_u64(entry + 8u64, tail)
+    Hal.raw_store_u64(tail, entry)
+    Hal.raw_store_u64(head + 8u64, entry)
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH131-0001 (0x9610b8): SDDL Security Descriptor Serializer
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b131_convert_sd_to_sddl_string") @overflow(wrap) pub fn nb_fast_b131_convert_sd_to_sddl_string(_unused1: u64, _unused2: u64, _unused3: u8, sd: u64, sec_info: u32, out_sddl_str: u64, out_sddl_cch: u64) -> u32 needs { Hal } {
+    if sd == 0u64 || out_sddl_str == 0u64 {
+        return 0x57u32
+    }
+
+    let base: u64 = Hal.image_base()
+    let owner_sid: u64 = 0u64
+    let group_sid: u64 = 0u64
+    let sacl_ptr: u64 = 0u64
+    let filtered_sacl: u64 = 0u64
+    let total_bytes: u32 = 0u32
+    let ret_err: u32 = 0u32
+
+    let sb: [u64; 10] = [0u64; 10]
+    let sp: u64 = Hal.buf_ptr(mut sb)
+    let p_owner_str: u64 = sp
+    let p_group_str: u64 = sp + 0x10u64
+    let p_sacl_flags_str: u64 = sp + 0x18u64
+    let p_dacl_flags_str: u64 = sp + 0x20u64
+    let p_sacl_aces_str: u64 = sp + 0x28u64
+    let p_dacl_aces_str: u64 = sp + 0x30u64
+    let p_dacl_ptr: u64 = sp + 0x38u64
+    let p_tmp_len: u64 = sp + 0x40u64
+    let p_sacl_present: u64 = sp + 0x44u64
+    let p_dacl_present: u64 = sp + 0x45u64
+    let p_dacl_defaulted: u64 = sp + 0x46u64
+
+    // Step 3: Owner SID
+    if (sec_info & 1u32) != 0u32 {
+        if Hal.raw_load_u8(sd) != 1u8 {
+            let dos: u32 = Hal.call_va1(base + NT_RVA_B131_RTL_NTSTATUS_TO_DOS, 0xC0000058u64).to_u32()
+            let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, 0u64)
+            return dos
+        }
+        owner_sid = b131_sd_extract_ptr(sd, 4u64, 8u64)
+    }
+
+    // Step 4: Group SID
+    if (sec_info & 2u32) != 0u32 {
+        if Hal.raw_load_u8(sd) != 1u8 {
+            let dos: u32 = Hal.call_va1(base + NT_RVA_B131_RTL_NTSTATUS_TO_DOS, 0xC0000058u64).to_u32()
+            let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, 0u64)
+            return dos
+        }
+        group_sid = b131_sd_extract_ptr(sd, 8u64, 16u64)
+    }
+
+    // Step 5: DACL
+    if (sec_info & 4u32) != 0u32 {
+        let st_dacl: u32 = Hal.call_va4(base + NT_RVA_B131_RTL_GET_DACL_SD, sd, p_dacl_present, p_dacl_ptr, p_dacl_defaulted).to_u32()
+        if st_dacl.to_i32() < 0i32 {
+            let dos: u32 = Hal.call_va1(base + NT_RVA_B131_RTL_NTSTATUS_TO_DOS, st_dacl.to_u64()).to_u32()
+            let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, 0u64)
+            return dos
+        }
+    }
+
+    // Step 6: SACL & label/scope filtering
+    let sacl_mask: u32 = sec_info & 0x1F8u32
+    if sacl_mask != 0u32 {
+        if Hal.raw_load_u8(sd) != 1u8 {
+            return Hal.call_va1(base + NT_RVA_B131_RTL_NTSTATUS_TO_DOS, 0xC0000058u64).to_u32()
+        }
+        let ctrl_s: u16 = Hal.raw_load_u16(sd + 2u64)
+        if (ctrl_s & 0x0010u16) != 0u16 {
+            Hal.raw_store_u8(p_sacl_present, 1u8)
+            sacl_ptr = b131_sd_extract_ptr(sd, 12u64, 24u64)
+        } else {
+            Hal.raw_store_u8(p_sacl_present, 0u8)
+        }
+        if Hal.raw_load_u8(p_sacl_present) != 0u8 && sacl_ptr != 0u64 {
+            let _ = Hal.call_va4(base + NT_RVA_B131_FILTER_SACL, sacl_ptr, 0u64, p_tmp_len, sacl_mask.to_u64())
+            let sz_sacl: u32 = Hal.raw_load_u32(p_tmp_len)
+            filtered_sacl = Hal.call_va1(base + NT_RVA_B131_SDDL_ALLOC, sz_sacl.to_u64())
+            if filtered_sacl == 0u64 {
+                let dos: u32 = Hal.call_va1(base + NT_RVA_B131_RTL_NTSTATUS_TO_DOS, 0xC0000017u64).to_u32()
+                let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, 0u64)
+                return dos
+            }
+            let _ = Hal.call_va4(base + NT_RVA_B131_FILTER_SACL, sacl_ptr, filtered_sacl, p_tmp_len, sacl_mask.to_u64())
+            sacl_ptr = filtered_sacl
+        }
+    }
+
+    // Step 7: Revision & control read
+    if Hal.raw_load_u8(sd) != 1u8 {
+        let dos: u32 = Hal.call_va1(base + NT_RVA_B131_RTL_NTSTATUS_TO_DOS, 0xC0000058u64).to_u32()
+        let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, filtered_sacl)
+        return dos
+    }
+    let sd_control: u16 = Hal.raw_load_u16(sd + 2u64)
+
+    // Step 8: Component stringification
+    let sacl_present: u8 = Hal.raw_load_u8(p_sacl_present)
+    let dacl_present: u8 = Hal.raw_load_u8(p_dacl_present)
+    let dacl_ptr: u64 = Hal.raw_load_u64(p_dacl_ptr)
+
+    if ret_err == 0u32 && owner_sid != 0u64 {
+        ret_err = Hal.call_va6(base + NT_RVA_B131_SID_TO_STR, owner_sid, p_owner_str, 0u64, 0u64, 0u64, 1u64).to_u32()
+    }
+    if ret_err == 0u32 && group_sid != 0u64 {
+        ret_err = Hal.call_va6(base + NT_RVA_B131_SID_TO_STR, group_sid, p_group_str, 0u64, 0u64, 0u64, 1u64).to_u32()
+    }
+    if ret_err == 0u32 && sd_control != 0u16 {
+        ret_err = Hal.call_va3(base + NT_RVA_B131_CTRL_FLAGS_STR, sd_control.to_u64(), 1u64, p_dacl_flags_str).to_u32()
+        if ret_err == 0u32 {
+            ret_err = Hal.call_va3(base + NT_RVA_B131_CTRL_FLAGS_STR, sd_control.to_u64(), 2u64, p_sacl_flags_str).to_u32()
+        }
+    }
+    if ret_err == 0u32 && sacl_present != 0u8 {
+        ret_err = Hal.call_va9(base + NT_RVA_B131_ACL_TO_ACES_STR, sacl_ptr, sacl_present.to_u64(), 0u64, p_sacl_aces_str, p_tmp_len, 0u64, 0u64, 0u64, 1u64).to_u32()
+        if ret_err == 0u32 {
+            total_bytes = Hal.raw_load_u32(p_tmp_len)
+        }
+    }
+    if ret_err == 0u32 && dacl_present != 0u8 {
+        ret_err = Hal.call_va9(base + NT_RVA_B131_ACL_TO_ACES_STR, dacl_ptr, dacl_present.to_u64(), 1u64, p_dacl_aces_str, p_tmp_len, 0u64, 0u64, 0u64, 1u64).to_u32()
+        if ret_err == 0u32 {
+            total_bytes = total_bytes + Hal.raw_load_u32(p_tmp_len)
+        }
+    }
+
+    // Step 9 & 10: Total byte length, allocation, and SDDL assembly
+    if ret_err == 0u32 {
+        let owner_str: u64 = Hal.raw_load_u64(p_owner_str)
+        let group_str: u64 = Hal.raw_load_u64(p_group_str)
+        let dacl_flags_str: u64 = Hal.raw_load_u64(p_dacl_flags_str)
+        let sacl_flags_str: u64 = Hal.raw_load_u64(p_sacl_flags_str)
+        let dacl_aces_str: u64 = Hal.raw_load_u64(p_dacl_aces_str)
+        let sacl_aces_str: u64 = Hal.raw_load_u64(p_sacl_aces_str)
+
+        if owner_str != 0u64 {
+            total_bytes = total_bytes + (b131_wcslen16(owner_str) * 2u64).to_u32() + 4u32
+        }
+        if group_str != 0u64 {
+            total_bytes = total_bytes + (b131_wcslen16(group_str) * 2u64).to_u32() + 4u32
+        }
+        if dacl_present != 0u8 {
+            total_bytes = total_bytes + 4u32
+            if dacl_flags_str != 0u64 {
+                total_bytes = total_bytes + (b131_wcslen16(dacl_flags_str) * 2u64).to_u32()
+            }
+        }
+        if sacl_present != 0u8 {
+            total_bytes = total_bytes + 4u32
+            if sacl_flags_str != 0u64 {
+                total_bytes = total_bytes + (b131_wcslen16(sacl_flags_str) * 2u64).to_u32()
+            }
+        }
+
+        let alloc_bytes: u64 = total_bytes.to_u64() + 2u64
+        let out_buf: u64 = Hal.call_va1(base + NT_RVA_B131_SDDL_ALLOC, alloc_bytes)
+        Hal.raw_store_u64(out_sddl_str, out_buf)
+        if out_buf == 0u64 {
+            ret_err = 8u32
+        } else {
+            let cap_cch: u64 = alloc_bytes >> 1u64
+            let pos: u32 = 0u32
+
+            if owner_str != 0u64 {
+                let _ = Hal.call_va6(base + NT_RVA_B131_SWPRINTF_S, out_buf, cap_cch, base + NT_RVA_B131_FMT_3, base + NT_RVA_B131_STR_O, 0x3Au64, owner_str)
+                out_buf = Hal.raw_load_u64(out_sddl_str)
+                pos = b131_wcslen16(out_buf).to_u32()
+            }
+            if group_str != 0u64 {
+                let _ = Hal.call_va6(base + NT_RVA_B131_SWPRINTF_S, out_buf + 2u64 * pos.to_u64(), cap_cch - pos.to_u64(), base + NT_RVA_B131_FMT_3, base + NT_RVA_B131_STR_G, 0x3Au64, group_str)
+                out_buf = Hal.raw_load_u64(out_sddl_str)
+                pos = pos + b131_wcslen16(out_buf + 2u64 * pos.to_u64()).to_u32()
+            }
+            if dacl_present != 0u8 {
+                let rem_d: u64 = cap_cch - pos.to_u64()
+                if dacl_flags_str != 0u64 {
+                    let _ = Hal.call_va6(base + NT_RVA_B131_SWPRINTF_S, out_buf + 2u64 * pos.to_u64(), rem_d, base + NT_RVA_B131_FMT_3, base + NT_RVA_B131_STR_D, 0x3Au64, dacl_flags_str)
+                } else {
+                    let _ = Hal.call_va5(base + NT_RVA_B131_SWPRINTF_S, out_buf + 2u64 * pos.to_u64(), rem_d, base + NT_RVA_B131_FMT_2, base + NT_RVA_B131_STR_D, 0x3Au64)
+                }
+                out_buf = Hal.raw_load_u64(out_sddl_str)
+                pos = pos + b131_wcslen16(out_buf + 2u64 * pos.to_u64()).to_u32()
+                if dacl_aces_str != 0u64 {
+                    let _ = Hal.call_va3(base + NT_RVA_B131_WCSCPY_S, out_buf + 2u64 * pos.to_u64(), cap_cch - pos.to_u64(), dacl_aces_str)
+                    out_buf = Hal.raw_load_u64(out_sddl_str)
+                    pos = pos + b131_wcslen16(out_buf + 2u64 * pos.to_u64()).to_u32()
+                }
+            }
+            if sacl_present != 0u8 {
+                let rem_s: u64 = cap_cch - pos.to_u64()
+                if sacl_flags_str != 0u64 {
+                    let _ = Hal.call_va6(base + NT_RVA_B131_SWPRINTF_S, out_buf + 2u64 * pos.to_u64(), rem_s, base + NT_RVA_B131_FMT_3, base + NT_RVA_B131_STR_S, 0x3Au64, sacl_flags_str)
+                } else {
+                    let _ = Hal.call_va5(base + NT_RVA_B131_SWPRINTF_S, out_buf + 2u64 * pos.to_u64(), rem_s, base + NT_RVA_B131_FMT_2, base + NT_RVA_B131_STR_S, 0x3Au64)
+                }
+                if sacl_aces_str != 0u64 {
+                    out_buf = Hal.raw_load_u64(out_sddl_str)
+                    let pos2: u32 = pos + b131_wcslen16(out_buf + 2u64 * pos.to_u64()).to_u32()
+                    let _ = Hal.call_va3(base + NT_RVA_B131_WCSCPY_S, out_buf + 2u64 * pos2.to_u64(), cap_cch - pos2.to_u64(), sacl_aces_str)
+                }
+            }
+            if out_sddl_cch != 0u64 {
+                Hal.raw_store_u32(out_sddl_cch, total_bytes >> 1u32)
+            }
+        }
+    }
+
+    // Step 11: Cleanup in exact order (8 frees)
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, Hal.raw_load_u64(p_owner_str))
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, Hal.raw_load_u64(p_group_str))
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, Hal.raw_load_u64(p_sacl_aces_str))
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, Hal.raw_load_u64(p_dacl_aces_str))
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, Hal.raw_load_u64(p_sacl_flags_str))
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, Hal.raw_load_u64(p_dacl_flags_str))
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, filtered_sacl)
+    let _ = Hal.call_va1(base + NT_RVA_B131_SDDL_FREE, 0u64)
+    return ret_err
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH131-0004 (0x812560): AppCompat Text-Match Evaluator
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b131_sdbp_check_matching_text_entry") @overflow(wrap) pub fn nb_fast_b131_sdbp_check_matching_text_entry(pdb: u64, ctx: u64, file_name: u64, pattern: u64, pattern_bytes: u32, encoding: u32, max_scan_bytes: u32, out_matched: u64, out_uncacheable: u64) -> u32 needs { Hal } {
+    Hal.raw_store_u32(out_matched, 0u32)
+    Hal.raw_store_u32(out_uncacheable, 0u32)
+
+    let base: u64 = Hal.image_base()
+    let resolved_path: u64 = 0u64
+    let img_info: u64 = 0u64
+    let matched_local: u32 = 0u32
+    let ret: u32 = 0u32
+    let done: u8 = 0u8
+
+    let sb: [u64; 2] = [0u64; 2]
+    let sp: u64 = Hal.buf_ptr(mut sb)
+    let p_resolved_path: u64 = sp
+    let p_img_info: u64 = sp + 8u64
+
+    // Step 2: Ensure search paths initialized
+    if (Hal.raw_load_u32(ctx) & 1u32) == 0u32 {
+        if Hal.call_va1(base + NT_RVA_B131_SDB_INIT_SEARCH, ctx).to_u32() == 0u32 {
+            let _ = Hal.call_va4(base + NT_RVA_B131_SDB_LOG, 1u64, base + NT_RVA_B131_SDB_FN_NAME, 0x781u64, base + NT_RVA_B131_SDB_MSG_INIT)
+            done = 1u8
+        }
+    }
+
+    // Step 3: Search-path resolution & file-mapping loop
+    let i: i32 = 0i32
+    let st: i32 = 0i32
+    let found_entry: u8 = 0u8
+    if done == 0u8 {
+        let search_list: u64 = Hal.raw_load_u64(ctx + 0x48u64)
+        let loop_active: u8 = 1u8
+        while loop_active != 0u8 {
+            let count: i32 = Hal.raw_load_u32(search_list).to_i32()
+            if i >= count {
+                loop_active = 0u8
+            } else {
+                let entry_ptr: u64 = search_list + 8u64 + (i.to_i64() * 0x30i64).to_u64()
+                let name_cch: u64 = b131_wcslen16(file_name)
+                if Hal.call_va6(base + NT_RVA_B131_SDB_RESOLVE_PATH, pdb, ctx, file_name, name_cch, entry_ptr, p_resolved_path).to_u32() == 0u32 {
+                    let _ = Hal.call_va4(base + NT_RVA_B131_SDB_LOG, 1u64, base + NT_RVA_B131_SDB_FN_NAME, 0x799u64, base + NT_RVA_B131_SDB_MSG_RESOLVE)
+                    resolved_path = Hal.raw_load_u64(p_resolved_path)
+                    done = 1u8
+                    loop_active = 0u8
+                } else {
+                    resolved_path = Hal.raw_load_u64(p_resolved_path)
+                    st = Hal.call_va5(base + NT_RVA_B131_SDB_OPEN_IMAGE, p_img_info, resolved_path, 0u64, 0u64, 0u64).to_i32()
+                    img_info = Hal.raw_load_u64(p_img_info)
+                    if st >= 0i32 {
+                        st = Hal.call_va1(base + NT_RVA_B131_SDB_MAP_VIEW, img_info).to_i32()
+                    }
+                    if Hal.call_va1(base + NT_RVA_B131_SDB_IS_NOT_FOUND, st.to_u32().to_u64()).to_u32() == 0u32 {
+                        found_entry = 1u8
+                        loop_active = 0u8
+                    } else {
+                        let _ = Hal.call_va1(base + NT_RVA_B131_SDB_CLOSE_IMAGE, img_info)
+                        img_info = 0u64
+                        Hal.raw_store_u64(p_img_info, 0u64)
+                        let _ = Hal.call_va2(base + NT_RVA_B131_SDB_FREE, 0u64, resolved_path)
+                        resolved_path = 0u64
+                        Hal.raw_store_u64(p_resolved_path, 0u64)
+                        i = i + 1i32
+                    }
+                }
+            }
+        }
+        if done == 0u8 && found_entry == 0u8 {
+            Hal.raw_store_u32(out_matched, 0u32)
+            ret = 1u32
+            done = 1u8
+        }
+    }
+
+    // Step 4 & 5: Post-map validation & overlapping 4096-byte chunk scan
+    if done == 0u8 {
+        if st < 0i32 {
+            let _ = Hal.call_va5(base + NT_RVA_B131_SDB_LOG, 1u64, base + NT_RVA_B131_SDB_FN_NAME, 0x7b9u64, base + NT_RVA_B131_SDB_MSG_MAP, st.to_u32().to_u64())
+            done = 1u8
+        } else {
+            if i > 0i32 {
+                Hal.raw_store_u32(out_uncacheable, 1u32)
+            }
+            if img_info == 0u64 {
+                Hal.raw_store_u32(out_matched, 0u32)
+                ret = 1u32
+                done = 1u8
+            } else {
+                let file_size: u64 = Hal.raw_load_u64(img_info + 0x18u64)
+                let mapped_base: u64 = Hal.call_va2(base + NT_RVA_B131_SDB_GET_VIEW_BASE, img_info, file_size)
+                let scan_limit: u32 = b131_compute_scan_limit(max_scan_bytes, file_size)
+                if pattern_bytes > scan_limit {
+                    Hal.raw_store_u32(out_matched, 0u32)
+                    ret = 1u32
+                    done = 1u8
+                } else {
+                    let char_size: u32 = 1u32
+                    if encoding == 3u32 {
+                        char_size = 2u32
+                    }
+                    let offset: u32 = 0u32
+                    while done == 0u8 && offset < scan_limit {
+                        offset = b131_adjust_scan_offset(offset, pattern_bytes, char_size)
+                        let rem: u32 = scan_limit - offset
+                        let chunk_len: u32 = rem
+                        if rem > 0x1000u32 {
+                            chunk_len = 0x1000u32
+                        }
+                        let tmp_buf: u64 = Hal.call_va2(base + NT_RVA_B131_SDB_ALLOC_TMP, 0x1000u64, chunk_len.to_u64() + 2u64)
+                        if tmp_buf == 0u64 {
+                            let _ = Hal.call_va4(base + NT_RVA_B131_SDB_LOG, 1u64, base + NT_RVA_B131_SDB_FN_NAME, 0x800u64, base + NT_RVA_B131_SDB_MSG_ALLOC)
+                            done = 1u8
+                        } else {
+                            let src: u64 = mapped_base + offset.to_u64()
+                            if src < mapped_base {
+                                let _ = Hal.call_va4(base + NT_RVA_B131_SDB_LOG, 1u64, base + NT_RVA_B131_SDB_FN_NAME, 0x807u64, base + NT_RVA_B131_SDB_MSG_OVERFLOW)
+                                done = 1u8
+                            } else {
+                                let _ = Hal.call_va3(base + NT_RVA_B131_RTL_COPY_MEMORY, tmp_buf, src, chunk_len.to_u64())
+                                if encoding == 1u32 || encoding == 2u32 {
+                                    if Hal.call_va4(base + NT_RVA_B131_SDB_FIND_BYTES, tmp_buf, chunk_len.to_u64(), pattern, pattern_bytes.to_u64()) != 0u64 {
+                                        matched_local = 1u32
+                                    }
+                                } else if encoding == 3u32 {
+                                    if Hal.call_va4(base + NT_RVA_B131_SDB_FIND_UTF16, tmp_buf, (chunk_len >> 1u32).to_u64(), pattern, (pattern_bytes >> 1u32).to_u64()) != 0u64 {
+                                        matched_local = 1u32
+                                    }
+                                } else {
+                                    let _ = Hal.call_va4(base + NT_RVA_B131_SDB_LOG, 1u64, base + NT_RVA_B131_SDB_FN_NAME, 0x829u64, base + NT_RVA_B131_SDB_MSG_ENCODING)
+                                    done = 1u8
+                                }
+                                if done == 0u8 {
+                                    let _ = Hal.call_va2(base + NT_RVA_B131_SDB_FREE, 0u64, tmp_buf)
+                                    offset = offset + chunk_len
+                                }
+                            }
+                        }
+                    }
+                    if done == 0u8 {
+                        Hal.raw_store_u32(out_matched, matched_local)
+                        ret = 1u32
+                    }
+                }
+            }
+        }
+    }
+
+    // Step 6: Uncacheable-prefix check & cleanup (all exit paths)
+    let ch0: u16 = Hal.raw_load_u16(file_name)
+    if b131_is_uncacheable_prefix(ch0) != 0u8 {
+        Hal.raw_store_u32(out_uncacheable, 1u32)
+    }
+    if resolved_path != 0u64 {
+        let _ = Hal.call_va2(base + NT_RVA_B131_SDB_FREE, 0u64, resolved_path)
+    }
+    if img_info != 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B131_SDB_CLOSE_IMAGE, img_info)
+    }
+    return ret
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH131-0005 (0x9188dc): Recursive Registry Key Path Creator
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b131_reg_create_key_path_recursive") @overflow(wrap) pub fn nb_fast_b131_reg_create_key_path_recursive(root_key: u64, subkey_path: u64, create_options: u32, desired_access: u32, security_descriptor: u64, inherit_flag: u8, out_key_handle: u64, out_disposition: u64, transaction_handle: u64) -> u32 needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let sb: [u64; 10] = [0u64; 10]
+    let sp: u64 = Hal.buf_ptr(mut sb)
+    let p_opened_root: u64 = sp
+    let p_next_handle: u64 = sp + 8u64
+    let p_ustr: u64 = sp + 0x10u64
+    let p_obj_attr: u64 = sp + 0x20u64
+
+    let status: u32 = 0u32
+    let fast_failed: u8 = 0u8
+
+    // Step 2: Predefined root resolution
+    let is_predef: u8 = Hal.call_va4(base + NT_RVA_B131_REG_IS_PREDEF, root_key, subkey_path, create_options.to_u64(), desired_access.to_u64()).to_u8()
+    if is_predef != 0u8 {
+        let st_open: u32 = Hal.call_va2(base + NT_RVA_B131_REG_OPEN_PREDEF, root_key, p_opened_root).to_u32()
+        if st_open.to_i32() < 0i32 {
+            status = st_open
+            fast_failed = 1u8
+        }
+    }
+
+    // Step 3: Direct create attempt (fast path)
+    if fast_failed == 0u8 {
+        let st_ustr: u32 = Hal.call_va2(base + NT_RVA_B131_RTL_INIT_USTR_EX, p_ustr, subkey_path).to_u32()
+        if st_ustr.to_i32() < 0i32 {
+            status = st_ustr
+        } else {
+            let attrs: u32 = b131_compute_obj_attrs(create_options, inherit_flag)
+            let opened_root: u64 = Hal.raw_load_u64(p_opened_root)
+            let eff_root: u64 = root_key
+            if opened_root != 0u64 {
+                eff_root = opened_root
+            }
+            Hal.raw_store_u32(p_obj_attr, 0x30u32)
+            Hal.raw_store_u64(p_obj_attr + 8u64, eff_root)
+            Hal.raw_store_u64(p_obj_attr + 0x10u64, p_ustr)
+            Hal.raw_store_u32(p_obj_attr + 0x18u64, attrs)
+            Hal.raw_store_u64(p_obj_attr + 0x20u64, security_descriptor)
+            Hal.raw_store_u64(p_obj_attr + 0x28u64, 0u64)
+
+            if transaction_handle != 0u64 {
+                let st_tx: u32 = Hal.call_va8(base + NT_RVA_B131_REG_CREATE_KEY_TX, out_key_handle, desired_access.to_u64(), p_obj_attr, 0u64, 0u64, create_options.to_u64(), transaction_handle, out_disposition).to_u32()
+                status = b131_remap_tx_status(st_tx)
+            } else {
+                status = Hal.call_va7(base + NT_RVA_B131_ZW_CREATE_KEY, out_key_handle, desired_access.to_u64(), p_obj_attr, 0u64, 0u64, create_options.to_u64(), out_disposition).to_u32()
+            }
+        }
+    }
+
+    // Step 4: Close temporary predefined root handle & check for missing intermediate keys
+    let opened_root_close: u64 = Hal.raw_load_u64(p_opened_root)
+    if opened_root_close != 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B131_ZW_CLOSE, opened_root_close)
+    }
+    if status != 0xC0000034u32 {
+        return status
+    }
+
+    // Step 5: Recursive parent-creation fallback
+    if subkey_path == 0u64 {
+        return 0xC000000Du32
+    }
+    let k: u64 = 0u64
+    let found_nul: u8 = 0u8
+    while found_nul == 0u8 && k < 0x7FFFu64 {
+        if Hal.raw_load_u16(subkey_path + k * 2u64) == 0u16 {
+            found_nul = 1u8
+        } else {
+            k = k + 1u64
+        }
+    }
+    if found_nul == 0u8 {
+        return 0xC000000Du32
+    }
+
+    let buf_cch: u64 = k + 1u64
+    let buf: u64 = Hal.call_va3(base + NT_RVA_B131_EX_ALLOC_POOL2, 0x100u64, buf_cch * 2u64, 0x4C474552u64)
+    if buf == 0u64 {
+        return 0xC0000017u32
+    }
+    status = Hal.call_va6(base + NT_RVA_B131_STR_COPY_NW, buf, buf_cch, subkey_path, 0u64, 0u64, 0x100u64).to_u32()
+    if status != 0u32 {
+        let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, buf, 0u64)
+        return status
+    }
+
+    let cur_pos: u64 = buf
+    let cur_root: u64 = root_key
+    if root_key == 0u64 {
+        if Hal.call_va3(base + NT_RVA_B131_WCSNICMP, buf, base + NT_RVA_B131_REG_MACHINE_PREFIX, 0x12u64).to_i32() == 0i32 {
+            cur_root = B131_HKEY_LOCAL_MACHINE
+            cur_pos = buf + 0x24u64
+        }
+    }
+
+    let parent_opts: u32 = create_options & 0xFFFFFFFCu32
+    let running: u8 = 1u8
+    while running != 0u8 {
+        let comp_ptr: u64 = cur_pos
+        let slash: u64 = Hal.call_va2(base + NT_RVA_B131_WCSCHR, cur_pos, 0x5Cu64)
+        let next_pos: u64 = 0u64
+        if slash != 0u64 {
+            Hal.raw_store_u16(slash, 0u16)
+            let p: u64 = slash + 2u64
+            while Hal.raw_load_u16(p) == 0x5Cu16 {
+                p = p + 2u64
+            }
+            if Hal.raw_load_u16(p) != 0u16 {
+                next_pos = p
+            }
+        }
+
+        let c_opts: u32 = create_options
+        let c_access: u32 = desired_access
+        let c_sd: u64 = security_descriptor
+        let c_inherit: u8 = inherit_flag
+        let c_disp: u64 = out_disposition
+        if next_pos != 0u64 {
+            c_opts = parent_opts
+            c_access = 4u32
+            c_sd = 0u64
+            c_inherit = 0u8
+            c_disp = 0u64
+        }
+
+        status = Hal.call_va9(base + NT_RVA_B131_REG_CREATE_COMPONENT, cur_root, comp_ptr, c_opts.to_u64(), c_access.to_u64(), c_sd, c_inherit.to_u64(), p_next_handle, c_disp, transaction_handle).to_u32()
+        if cur_root != root_key && cur_root != B131_HKEY_LOCAL_MACHINE {
+            let _ = Hal.call_va1(base + NT_RVA_B131_ZW_CLOSE, cur_root)
+        }
+        if status != 0u32 {
+            let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, buf, 0u64)
+            return status
+        }
+        let next_handle: u64 = Hal.raw_load_u64(p_next_handle)
+        if next_pos == 0u64 {
+            Hal.raw_store_u64(out_key_handle, next_handle)
+            let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, buf, 0u64)
+            return 0u32
+        }
+        cur_root = next_handle
+        cur_pos = next_pos
+    }
+    return status
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH131-0006 (0xab2ed0): PnP Mapped Device-Property Writer
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b131_pnp_set_mapped_device_property") @overflow(wrap) pub fn nb_fast_b131_pnp_set_mapped_device_property(ctx: u64, obj_name: u64, key_handle: u64, prop_key: u64, prop_type: u32, prop_buf: u64, prop_buf_size: u32) -> u32 needs { Hal } {
+    let base: u64 = Hal.image_base()
+
+    // Step 1: 13-entry table lookup
+    let pid: u32 = Hal.raw_load_u32(prop_key + 0x10u64)
+    let lo: u64 = Hal.raw_load_u64(prop_key)
+    let hi: u64 = Hal.raw_load_u64(prop_key + 8u64)
+    let matched_entry: u64 = 0u64
+    let i: u64 = 0u64
+    while matched_entry == 0u64 && i < 13u64 {
+        let cand: u64 = base + NT_RVA_B131_PNP_PROP_TABLE + i * 0x20u64
+        let pk: u64 = Hal.raw_load_u64(cand)
+        if pid == Hal.raw_load_u32(pk + 0x10u64) && lo == Hal.raw_load_u64(pk) && hi == Hal.raw_load_u64(pk + 8u64) {
+            matched_entry = cand
+        } else {
+            i = i + 1u64
+        }
+    }
+    if matched_entry == 0u64 {
+        return 0xC0000016u32
+    }
+
+    // Step 2: Type check
+    let expected: u32 = Hal.raw_load_u32(matched_entry + 8u64)
+    if b131_prop_type_valid(prop_type, expected) == 0u8 {
+        return 0xC000000Du32
+    }
+
+    // Step 3: Key open if key_handle == 0
+    let sb: [u64; 3] = [0u64; 3]
+    let sp: u64 = Hal.buf_ptr(mut sb)
+    let p_dword_val: u64 = sp
+    let p_opened_key: u64 = sp + 8u64
+    let p_sub_key: u64 = sp + 0x10u64
+
+    let ret: u32 = 0u32
+    let open_ok: u8 = 1u8
+    if key_handle == 0u64 {
+        let st_open: u32 = Hal.call_va8(base + NT_RVA_B131_PNP_OPEN_KEY_SET, ctx, obj_name, 0u64, 0u64, 3u64, 0u64, p_opened_key, 0u64).to_u32()
+        ret = st_open
+        if st_open.to_i32() < 0i32 {
+            open_ok = 0u8
+        }
+    }
+
+    // Step 4: Property-specific dispatch
+    if open_ok != 0u8 {
+        let reg_val_name: u64 = Hal.raw_load_u64(matched_entry + 0x10u64)
+        let reg_val_type: u32 = Hal.raw_load_u32(matched_entry + 0x18u64)
+        let eff_key: u64 = key_handle
+        if key_handle == 0u64 {
+            eff_key = Hal.raw_load_u64(p_opened_key)
+        }
+        let pid2: u32 = Hal.raw_load_u32(prop_key + 0x10u64)
+        let lo2: u64 = Hal.raw_load_u64(prop_key)
+        let hi2: u64 = Hal.raw_load_u64(prop_key + 8u64)
+
+        if b131_is_group_a_key(pid2, lo2, hi2) != 0u8 {
+            if prop_buf_size < 1u32 {
+                ret = 0xC000000Du32
+            } else {
+                let b: u8 = Hal.raw_load_u8(prop_buf)
+                if b == 0xFFu8 {
+                    let st_a1: u32 = Hal.call_va6(base + NT_RVA_B131_PNP_SET_REG_VAL, 0u64, eff_key, reg_val_name, reg_val_type.to_u64(), base + NT_RVA_B131_WSTR_ONE, 4u64).to_u32()
+                    ret = b131_prop_branch_ab_status(ret, st_a1)
+                } else if b == 0u8 {
+                    let st_a0: u32 = Hal.call_va6(base + NT_RVA_B131_PNP_SET_REG_VAL, 0u64, eff_key, reg_val_name, reg_val_type.to_u64(), base + NT_RVA_B131_WSTR_ZERO, 4u64).to_u32()
+                    ret = b131_prop_branch_ab_status(ret, st_a0)
+                } else {
+                    ret = 0xC000000Du32
+                }
+            }
+        } else if b131_is_group_b_key(pid2, lo2, hi2) != 0u8 {
+            if prop_buf_size < 1u32 {
+                ret = 0xC000000Du32
+            } else {
+                let b: u8 = Hal.raw_load_u8(prop_buf)
+                let valid_b: u8 = 0u8
+                if b == 0xFFu8 {
+                    Hal.raw_store_u32(p_dword_val, 1u32)
+                    valid_b = 1u8
+                } else if b == 0u8 {
+                    Hal.raw_store_u32(p_dword_val, 0u32)
+                    valid_b = 1u8
+                } else {
+                    ret = 0xC000000Du32
+                }
+                if valid_b != 0u8 {
+                    let st1: u32 = Hal.call_va7(base + NT_RVA_B131_PNP_OPEN_SUBKEY, ctx, eff_key, 0u64, 2u64, 1u64, 0u64, p_sub_key).to_u32()
+                    ret = st1
+                    if st1.to_i32() >= 0i32 {
+                        let sub_k: u64 = Hal.raw_load_u64(p_sub_key)
+                        let st2: u32 = Hal.call_va6(base + NT_RVA_B131_PNP_SET_REG_VAL, 0u64, sub_k, reg_val_name, reg_val_type.to_u64(), p_dword_val, 4u64).to_u32()
+                        ret = b131_prop_branch_ab_status(ret, st2)
+                    }
+                }
+            }
+        } else {
+            if b131_is_group_c_key(pid2, lo2, hi2) != 0u8 && prop_buf_size > 0x40u32 {
+                ret = 0xC000000Du32
+            } else {
+                let st_cd: u32 = Hal.call_va6(base + NT_RVA_B131_PNP_SET_REG_VAL, 0u64, eff_key, reg_val_name, reg_val_type.to_u64(), prop_buf, prop_buf_size.to_u64()).to_u32()
+                if st_cd.to_i32() < 0i32 {
+                    ret = st_cd
+                }
+            }
+        }
+    }
+
+    // Step 5: Cleanup & return
+    let sub_close: u64 = Hal.raw_load_u64(p_sub_key)
+    if sub_close != 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B131_ZW_CLOSE, sub_close)
+    }
+    let open_close: u64 = Hal.raw_load_u64(p_opened_key)
+    if open_close != 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B131_ZW_CLOSE, open_close)
+    }
+    return ret
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH131-0007 (0x831214): PnP Device-Property Key Enumerator
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b131_pnp_enum_device_property_keys") @overflow(wrap) pub fn nb_fast_b131_pnp_enum_device_property_keys(ctx: u64, obj_name: u64, key_handle: u64, out_keys: u64, max_keys: u32, out_count: u64) -> u32 needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let sb: [u64; 3] = [0u64; 3]
+    let sp: u64 = Hal.buf_ptr(mut sb)
+    let p_local_size: u64 = sp
+    let p_local_type: u64 = sp + 4u64
+    let p_opened_key: u64 = sp + 8u64
+    let p_local_size2: u64 = sp + 0x10u64
+    let p_local_ver: u64 = sp + 0x14u64
+
+    // Step 1: Initial enumeration via 0x8309cc
+    Hal.raw_store_u32(out_count, 0u32)
+    let st0: u32 = Hal.call_va6(base + NT_RVA_B131_PNP_ENUM_STATIC, ctx, base + NT_RVA_B131_PNP_STATIC_TBL, 0x10u64, out_keys, max_keys.to_u64(), out_count).to_u32()
+    if st0.to_i32() < 0i32 {
+        return st0
+    }
+
+    let init_cnt: u32 = Hal.raw_load_u32(out_count)
+    let write_ptr: u64 = out_keys
+    if init_cnt != 0u32 && out_keys != 0u64 {
+        write_ptr = out_keys + 20u64 * init_cnt.to_u64()
+    }
+    let rem_cap: u32 = b131_compute_rem_cap(init_cnt, max_keys)
+    let written_here: u32 = 0u32
+    let ret: u32 = 0u32
+    let skip_cap_check: u8 = 0u8
+
+    // Step 2: Open handle if needed
+    let open_ok: u8 = 1u8
+    if key_handle == 0u64 {
+        let st_open: u32 = Hal.call_va6(base + NT_RVA_B131_PNP_OPEN_KEY_ENUM, ctx, obj_name, 1u64, 0u64, p_opened_key, 0u64).to_u32()
+        if st_open.to_i32() < 0i32 {
+            ret = st_open
+            open_ok = 0u8
+        }
+    }
+
+    if open_ok != 0u8 {
+        let eff_key: u64 = key_handle
+        if key_handle == 0u64 {
+            eff_key = Hal.raw_load_u64(p_opened_key)
+        }
+
+        // Step 4: Loop 1 (4 entries at 0x00c8b0)
+        let i: u64 = 0u64
+        let loop1: u8 = 1u8
+        while loop1 != 0u8 && i < 4u64 {
+            let pk_ptr: u64 = Hal.raw_load_u64(base + NT_RVA_B131_PNP_ENUM_TBL1 + 8u64 * i)
+            let st1: u32 = Hal.call_va8(base + NT_RVA_B131_PNP_QUERY_PROP, ctx, obj_name, eff_key, pk_ptr, p_local_type, 0u64, 0u64, p_local_size).to_u32()
+            ret = st1
+            if st1 == 0xC0000225u32 {
+                i = i + 1u64
+            } else if st1 == 0u32 || st1 == 0xC0000023u32 {
+                if write_ptr != 0u64 && written_here < rem_cap {
+                    b131_copy_devpropkey(write_ptr + 20u64 * written_here.to_u64(), pk_ptr)
+                    written_here = written_here + 1u32
+                }
+                if b131_inc_out_count(out_count) != 0u8 {
+                    ret = 0xC0000095u32
+                    loop1 = 0u8
+                } else {
+                    ret = 0u32
+                    i = i + 1u64
+                }
+            } else {
+                loop1 = 0u8
+            }
+        }
+
+        // Step 5: Loop 2 (41 entries at 0x00c8d0, stride 40)
+        let j: u64 = 0u64
+        let loop2: u8 = 1u8
+        while loop2 != 0u8 && j < 41u64 {
+            Hal.raw_store_u32(p_local_size2, 0u32)
+            let tbl_ent: u64 = base + NT_RVA_B131_PNP_ENUM_TBL2 + 40u64 * j
+            let reg_val_name: u64 = Hal.raw_load_u64(tbl_ent + 0x10u64)
+            let st2: u32 = Hal.call_va6(base + NT_RVA_B131_PNP_QUERY_REG_VAL, p_local_size2, eff_key, reg_val_name, 0u64, 0u64, p_local_size2).to_u32()
+            ret = st2
+            if st2 == 0xC0000034u32 {
+                let pk_ptr: u64 = Hal.raw_load_u64(tbl_ent)
+                let pk_pid: u32 = Hal.raw_load_u32(pk_ptr + 0x10u64)
+                let pk_lo: u64 = Hal.raw_load_u64(pk_ptr)
+                let pk_hi: u64 = Hal.raw_load_u64(pk_ptr + 8u64)
+                let overflowed: u8 = 0u8
+                if b131_is_special_enum_key(pk_pid, pk_lo, pk_hi) != 0u8 {
+                    let st_v: u32 = Hal.call_va4(base + NT_RVA_B131_PNP_QUERY_VER, ctx, obj_name, eff_key, p_local_ver).to_u32()
+                    if st_v.to_i32() >= 0i32 && Hal.raw_load_u32(p_local_ver) == 0x0d000003u32 {
+                        if write_ptr != 0u64 && written_here < rem_cap {
+                            b131_copy_devpropkey(write_ptr + 20u64 * written_here.to_u64(), pk_ptr)
+                            written_here = written_here + 1u32
+                        }
+                        if b131_inc_out_count(out_count) != 0u8 {
+                            ret = 0xC0000095u32
+                            skip_cap_check = 1u8
+                            overflowed = 1u8
+                            loop2 = 0u8
+                        }
+                    }
+                }
+                if overflowed == 0u8 {
+                    ret = 0u32
+                    j = j + 1u64
+                }
+            } else if st2 == 0u32 || st2 == 0xC0000023u32 {
+                let pk_ptr: u64 = Hal.raw_load_u64(tbl_ent)
+                if write_ptr != 0u64 && written_here < rem_cap {
+                    b131_copy_devpropkey(write_ptr + 20u64 * written_here.to_u64(), pk_ptr)
+                    written_here = written_here + 1u32
+                }
+                if b131_inc_out_count(out_count) != 0u8 {
+                    ret = 0xC0000095u32
+                    skip_cap_check = 1u8
+                    loop2 = 0u8
+                } else {
+                    ret = 0u32
+                    j = j + 1u64
+                }
+            } else {
+                loop2 = 0u8
+            }
+        }
+    }
+
+    // Step 6: Final capacity check & cleanup
+    if skip_cap_check == 0u8 && ret.to_i32() >= 0i32 && max_keys < Hal.raw_load_u32(out_count) {
+        ret = 0xC0000023u32
+    }
+    let opened_close: u64 = Hal.raw_load_u64(p_opened_key)
+    if opened_close != 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B131_ZW_CLOSE, opened_close)
+    }
+    return ret
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH131-0008 (0x3a3430): Security-Attribute Pending-List Finalizer
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b131_authz_finalize_pending_attrs") @overflow(wrap) pub fn nb_fast_b131_authz_finalize_pending_attrs(attr_list: u64, commit: u8) needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let pend_head: u64 = attr_list + 0x20u64
+    let entry: u64 = Hal.raw_load_u64(pend_head)
+
+    while entry != pend_head {
+        let attr: u64 = entry - 0x10u64
+        if commit == 0u8 {
+            let should_free_rb: u8 = Hal.call_va2(base + NT_RVA_B131_AUTHZ_ROLLBACK_ATTR, attr_list, attr).to_u8()
+            if should_free_rb != 0u8 {
+                let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, attr, 0u64)
+            }
+        } else {
+            let should_free: u8 = 0u8
+            if (Hal.raw_load_u32(attr + 0x38u64) & 2u32) != 0u32 {
+                b131_checked_unlink(entry)
+                Hal.raw_store_u32(attr + 0x38u64, Hal.raw_load_u32(attr + 0x38u64) & 0xFFFFFFFDu32)
+                if attr_list != 0u64 {
+                    Hal.raw_store_u32(attr_list + 0x18u64, Hal.raw_load_u32(attr_list + 0x18u64) - 1u32)
+                }
+            }
+            let aflags: u32 = Hal.raw_load_u32(attr + 0x38u64)
+            if (aflags & 4u32) == 0u32 {
+                // Branch 3A: Attribute retained
+                if (aflags & 1u32) == 0u32 {
+                    b131_checked_insert_tail(attr_list + 8u64, attr)
+                    Hal.raw_store_u32(attr + 0x38u64, Hal.raw_load_u32(attr + 0x38u64) | 1u32)
+                    Hal.raw_store_u32(attr_list, Hal.raw_load_u32(attr_list) + 1u32)
+                }
+                let vp_head: u64 = attr + 0x60u64
+                let ventry: u64 = Hal.raw_load_u64(vp_head)
+                while ventry != vp_head {
+                    let val: u64 = ventry - 0x10u64
+                    let vflags0: u32 = Hal.raw_load_u32(val + 0x20u64)
+                    let v_del: u32 = vflags0 & 4u32
+                    if (vflags0 & 2u32) != 0u32 {
+                        b131_checked_unlink(ventry)
+                        Hal.raw_store_u32(val + 0x20u64, Hal.raw_load_u32(val + 0x20u64) & 0xFFFFFFFDu32)
+                        Hal.raw_store_u32(attr + 0x58u64, Hal.raw_load_u32(attr + 0x58u64) - 1u32)
+                    }
+                    let vflags: u32 = Hal.raw_load_u32(val + 0x20u64)
+                    if v_del != 0u32 {
+                        if (vflags & 1u32) != 0u32 {
+                            b131_checked_unlink(val)
+                            Hal.raw_store_u32(val + 0x20u64, Hal.raw_load_u32(val + 0x20u64) & 0xFFFFFFFEu32)
+                            Hal.raw_store_u32(attr + 0x3cu64, Hal.raw_load_u32(attr + 0x3cu64) - 1u32)
+                            if (Hal.raw_load_u32(val + 0x20u64) & 4u32) != 0u32 {
+                                Hal.raw_store_u32(attr + 0x40u64, Hal.raw_load_u32(attr + 0x40u64) - 1u32)
+                            }
+                        }
+                        let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, val, 0u64)
+                    } else {
+                        if (vflags & 1u32) == 0u32 {
+                            b131_checked_insert_tail(attr + 0x48u64, val)
+                            Hal.raw_store_u32(val + 0x20u64, Hal.raw_load_u32(val + 0x20u64) | 1u32)
+                            Hal.raw_store_u32(attr + 0x3cu64, Hal.raw_load_u32(attr + 0x3cu64) + 1u32)
+                        }
+                    }
+                    ventry = Hal.raw_load_u64(vp_head)
+                }
+            } else {
+                // Branch 3B: Attribute deleted
+                if (aflags & 1u32) != 0u32 {
+                    b131_checked_unlink(attr)
+                    Hal.raw_store_u32(attr + 0x38u64, Hal.raw_load_u32(attr + 0x38u64) & 0xFFFFFFFEu32)
+                    if attr_list != 0u64 {
+                        Hal.raw_store_u32(attr_list, Hal.raw_load_u32(attr_list) - 1u32)
+                    }
+                }
+                let va_head: u64 = attr + 0x48u64
+                let val_a: u64 = Hal.raw_load_u64(va_head)
+                while val_a != va_head {
+                    if (Hal.raw_load_u32(val_a + 0x20u64) & 2u32) != 0u32 {
+                        b131_checked_unlink(val_a + 0x10u64)
+                        Hal.raw_store_u32(val_a + 0x20u64, Hal.raw_load_u32(val_a + 0x20u64) & 0xFFFFFFFDu32)
+                        Hal.raw_store_u32(attr + 0x58u64, Hal.raw_load_u32(attr + 0x58u64) - 1u32)
+                    }
+                    if (Hal.raw_load_u32(val_a + 0x20u64) & 1u32) != 0u32 {
+                        b131_checked_unlink(val_a)
+                        Hal.raw_store_u32(val_a + 0x20u64, Hal.raw_load_u32(val_a + 0x20u64) & 0xFFFFFFFEu32)
+                        Hal.raw_store_u32(attr + 0x3cu64, Hal.raw_load_u32(attr + 0x3cu64) - 1u32)
+                        if (Hal.raw_load_u32(val_a + 0x20u64) & 4u32) != 0u32 {
+                            Hal.raw_store_u32(attr + 0x40u64, Hal.raw_load_u32(attr + 0x40u64) - 1u32)
+                        }
+                    }
+                    let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, val_a, 0u64)
+                    val_a = Hal.raw_load_u64(va_head)
+                }
+                let vp_head2: u64 = attr + 0x60u64
+                let cur: u64 = Hal.raw_load_u64(vp_head2)
+                while cur != vp_head2 {
+                    let val2: u64 = cur - 0x10u64
+                    let vflags2: u32 = Hal.raw_load_u32(val2 + 0x20u64)
+                    let next: u64 = Hal.raw_load_u64(cur)
+                    if (vflags2 & 1u32) == 0u32 {
+                        let _ = Hal.call_va3(base + NT_RVA_B131_AUTHZ_DETACH_VAL, attr, val2, 0u64)
+                        let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, val2, 0u64)
+                    }
+                    cur = next
+                }
+                should_free = 1u8
+            }
+            if should_free != 0u8 {
+                let _ = Hal.call_va2(base + NT_RVA_B131_EX_FREE_POOL_TAG, attr, 0u64)
+            }
+        }
+        entry = Hal.raw_load_u64(pend_head)
+    }
+}

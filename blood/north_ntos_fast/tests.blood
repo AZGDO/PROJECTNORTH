@@ -9418,10 +9418,14 @@ test "batch88 0013 predicate, 0018 comp header, 0026 layout, H08 tolerance, H28/
     let h4 = b88_0018_decode_pure(0xDEAD_BEEFu32, 0x0000u16)
     assert h4.0 == 0xC000_0242u32
 
-    // 0026 (0x7faf1c)
+    // 0026 (0x7faf1c): H42() << 5 = 0xC000 -> 0xF600 + 0xC000 = 0x1B600
     let l = b88_0026_layout_pure(0u64, 1u64, 1u32, 1u64, 4u32, 0u32, 0u32, 0u32)
     assert l.0 == 0x20u64 && l.1 == 0x40u64 && l.2 == 0xDFC0u64
-    assert l.3 == 0x40u32 && l.4 == 0xF5C0u64 && l.5 == 0xF600u64 && l.6 == 0xFC00u64
+    assert l.3 == 0x40u32 && l.4 == 0xF5C0u64 && l.5 == 0xF600u64 && l.6 == 0x1B600u64
+
+    // 0026 32-bit truncation of 4*c and 2*c before << 3 and << 4
+    let lt = b88_0026_layout_pure(0u64, 1u64, 1u32, 0x4000_0001u64, 0u32, 0u32, 0u32, 0u32)
+    assert lt.0 == 0x20u64 && lt.1 == 0x8_0000_0040u64
 
     // H08 (0x3cf5ac) asymmetric 10% tolerance
     assert b88_h08_tol_pure(100u32, 110u32) == 1u32
@@ -9453,6 +9457,101 @@ test "batch88 0013 predicate, 0018 comp header, 0026 layout, H08 tolerance, H28/
     assert b88_sha512_iv(7u64) == 0x5BE0_CD19_137E_2179u64
     let z9 = b88_zlib_cfg(9u32)
     assert z9.0 == 32u32 && z9.1 == 258u32 && z9.2 == 258u32 && z9.3 == 4096u32
+}
+
+test "batch88 spot-check fixes: 0027 PTE, 0014 age reload, H15 idle cores, 0007 tiers, 0003/H45/H47, zlib H36/0004, 0006, 0008" {
+    // 0027 (0x445494): !0x800 / !0x08, !0x06 on old_pte, g_mask unmask, H06/H01, 4-bit tag4 << 12, | 4 | keep_bit1
+    assert b88_0027_update_pure(0x402u64, 0xC02u64, false, 0u16, 0u32, 0u64) == 0x402u64
+    assert b88_0027_update_pure(0x006u64, 0x00Eu64, false, 0u16, 0u32, 0u64) == 0u64
+    assert b88_0027_update_pure(0x402u64, 0x402u64, true, 0x0035u16, 0x12u32, 0u64) == 0x0000_0012_0000_5406u64
+    assert b88_0027_update_pure(0x000u64, 0x008u64, true, 0x00ABu16, 0x03u32, 0x200u64) == 0x0000_0003_0000_B204u64
+    assert b88_0027_update_pure(0x400u64, 0x410u64, true, 0x0001u16, 0x01u32, 0x200u64) == 0x0000_0001_0000_1604u64
+    assert b88_0027_update_pure(0x400u64, 0x600u64, true, 0x0002u16, 0x01u32, 0x200u64) == 0x0000_0001_0000_2604u64
+
+    // 0014 (0x40fd60): reloads age_4900 when flag == 0 (same 64-page line)
+    assert b88_0014_eval_pure(0u32, false, 0x100u64, 0x10u64, 1u64, 0x80u64, 0x10u64, 1u32, 2u32, 0x10u64) == 1u32
+    assert b88_0014_eval_pure(0u32, false, 0x100u64, 0x10u64, 1u64, 0x80u64, 0x80u64, 1u32, 2u32, 0x10u64) == 0u32
+    assert b88_0014_eval_pure(0u32, false, 0x100u64, 0x10u64, 1u64, 0x80u64, 0x10u64, 2u32, 2u32, 0x10u64) == 0u32
+    assert b88_0014_eval_pure(0u32, true, 0x100u64, 0x10u64, 1u64, 0x80u64, 0x10u64, 1u32, 2u32, 0x10u64) == 0u32
+    assert b88_0014_eval_pure(1u32, true, 0x100u64, 0x10u64, 1u64, 0x80u64, 0x10u64, 1u32, 2u32, 0x10u64) == 1u32
+    assert b88_0014_eval_pure(0u32, false, 0x100u64, 0x10u64, 0u64, 0x80u64, 0x04u64, 2u32, 2u32, 0x00u64) == 1u32
+
+    // H15 (0x48b6bc): counts completely idle SMT cores (not non-idle threads)
+    let sib: [u64; 4] = [0x3u64, 0x3u64, 0xCu64, 0xCu64]
+    let slf: [u64; 4] = [0x1u64, 0x2u64, 0x4u64, 0x8u64]
+    let idle1: [u8; 4] = [1u8, 1u8, 1u8, 0u8]
+    let idle2: [u8; 4] = [1u8, 1u8, 1u8, 1u8]
+    let idle3: [u8; 4] = [0u8, 1u8, 1u8, 0u8]
+    let idle4: [u8; 4] = [0u8, 0u8, 0u8, 0u8]
+    assert b88_h15_count_idle_cores_pure(0xFu64, sib, slf, idle1) == 1u32
+    assert b88_h15_count_idle_cores_pure(0xFu64, sib, slf, idle2) == 2u32
+    assert b88_h15_count_idle_cores_pure(0xFu64, sib, slf, idle3) == 0u32
+    assert b88_h15_count_idle_cores_pure(0xFu64, sib, slf, idle4) == 0u32
+    assert b88_ctz_u64(0u64) == 64u32 && b88_ctz_u64(0x10u64) == 4u32
+
+    // 0007 (0x46d600): tier loop scans tiers 1 and 2 only
+    let to0 = b88_0007_tier_order_pure(0u32)
+    let to1 = b88_0007_tier_order_pure(1u32)
+    assert to0.0 == 1u32 && to0.1 == 2u32
+    assert to1.0 == 2u32 && to1.1 == 1u32
+
+    // 0003 (0x791f20): Hangul +0x70 reject_precomposed_hangul & 0xFF classification
+    assert b88_0003_hangul_classify_pure(0xAC00u32, 0u32, false, 0u32, 1u8) == 0x100u32
+    assert b88_0003_hangul_classify_pure(0xAC00u32, 0x11A8u32, true, 0u32, 0u8) == 0x100u32
+    assert b88_0003_hangul_classify_pure(0xAC00u32, 0x0041u32, true, 0u32, 0u8) == 0u32
+    assert b88_0003_hangul_classify_pure(0xD7A4u32, 0u32, false, 0u32, 0u8) == 0xFBu32
+    assert b88_0003_hangul_classify_pure(0xD7B0u32, 0u32, false, 0u32, 0u8) == 0u32
+    assert b88_0003_hangul_classify_pure(0xD7C7u32, 0u32, false, 0u32, 0u8) == 0xFBu32
+    assert b88_0003_hangul_classify_pure(0xD7CBu32, 0u32, false, 0u32, 0u8) == 0u32
+    assert b88_0003_hangul_classify_pure(0xD7FCu32, 0u32, false, 0u32, 0u8) == 0xFBu32
+    assert b88_0003_hangul_classify_pure(0x1100u32, 0x1161u32, true, 0u32, 0u8) == 0x100u32
+    assert b88_0003_hangul_classify_pure(0x115Fu32, 0u32, false, 0x10Du32, 0u8) == 0xFBu32
+    assert b88_0003_hangul_classify_pure(0x115Fu32, 0u32, false, 0x001u32, 0u8) == 0u32
+
+    // H45 / H47 (0x791c00 / 0x791e10): signed modulo + direct/indirect collision chain
+    assert b88_srem_i32(-7i32, 5i32) == -2i32
+    assert b88_srem_i32(7i32, 5i32) == 2i32
+    assert b88_srem_i32(-10i32, 5i32) == 0i32
+    let bkts: [u16; 4] = [0x2003u16, 0x0001u16, 0x4002u16, 0x0000u16]
+    let chns: [u16; 8] = [0u16, 0x2000u16, 0x0041u16, 0x2005u16, 0x0045u16, 0x2006u16, 0u16, 0x2001u16]
+    let cvals: [u16; 8] = [100u16, 101u16, 102u16, 103u16, 104u16, 105u16, 106u16, 107u16]
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x40u32, false) == 103u16
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x40u32, true) == 104u16
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x41u32, false) == 105u16
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x41u32, true) == 106u16
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x45u32, false) == 106u16
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x45u32, true) == 107u16
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x10041u32, false) == 101u16
+    assert b88_h45_lookup_pure(4i32, bkts, chns, cvals, 0x10041u32, true) == 102u16
+
+    // Zlib 0004 sar & H36 3-bit send_bits overflow flush
+    assert b88_sar_i32(42i32, 3u32) == 5i32
+    assert b88_sar_i32(58i32, 3u32) == 7i32
+    assert b88_sar_i32(-9i32, 3u32) == -2i32
+    assert b88_sar_i32(-8i32, 3u32) == -1i32
+    let s13 = b88_h36_send3_pure(0x1234u16, 13i32, 1i32)
+    assert s13.0 == 0x3234u16 && s13.1 == 16i32 && s13.2 == 0u32
+    let s15 = b88_h36_send3_pure(0x5555u16, 15i32, 1i32)
+    assert s15.0 == 0u16 && s15.1 == 2i32 && s15.2 == 2u32 && s15.3 == 0x55u8 && s15.4 == 0xD5u8
+    let s14 = b88_h36_send3_pure(0x1234u16, 14i32, 5i32)
+    assert s14.0 == 1u16 && s14.1 == 1i32 && s14.2 == 2u32 && s14.3 == 0x34u8 && s14.4 == 0x52u8
+
+    // 0006 (0x3d2078) 3-mode trim formulas & H03 avail=0 non-early-return behavior
+    let m0 = b88_0006_mode_calc_pure(0u32, 2u8, 1000u64, 80u64, 100u64, 1u64, 0u64, 500u64, 0x100u64, 200u64, 50u64)
+    assert m0.0 && m0.1 == 64u64
+    let m0_sup = b88_0006_mode_calc_pure(0u32, 0u8, 0u64, 80u64, 100u64, 1u64, 0u64, 500u64, 0x100u64, 200u64, 50u64)
+    assert m0_sup.0 && m0_sup.1 == 0u64
+    let m4 = b88_0006_mode_calc_pure(4u32, 0u8, 0u64, 80u64, 100u64, 1u64, 0u64, 500u64, 0x10u64, 200u64, 50u64)
+    assert m4.0 && m4.1 == 150u64
+
+    // 0008 (0x9040a4) inclusive +1 span & CA flag compatibility checks
+    assert b88_0008_span_ok_pure(0x10000u64, 0x1FFFFu64, 0x10000u64)
+    assert !b88_0008_span_ok_pure(0x10000u64, 0x1FFFFu64, 0x10001u64)
+    assert !b88_0008_ca_flags_ok_pure(0x4000_0000u32, 0u32, 0x400u32)
+    assert !b88_0008_ca_flags_ok_pure(0x4000_0000u32, 0u32, 0x020u32)
+    assert b88_0008_ca_flags_ok_pure(0x4000_0000u32, 0u32, 0x000u32)
+    assert !b88_0008_ca_flags_ok_pure(0x2000_0000u32, 1u32, 0x020u32)
+    assert b88_0008_ca_flags_ok_pure(0x2000_0000u32, 0u32, 0x020u32)
 }
 
 test "batch87 addendum §6 formulas: LZ match len, hist mode 3, matrix sub_a, H22 stride & op_flags" {
@@ -9499,4 +9598,2532 @@ test "batch87 addendum §6 formulas: LZ match len, hist mode 3, matrix sub_a, H2
     // op_flags = 0x110 -> bits = 0x11: bit 0 SET takes precedence over bit 4 CLEAR
     let p0 = b87_h22_op_step_pure(0x11u32)
     assert p0.0 == 1u8 && p0.1 == 0x08u32
+}
+
+// === batch89 tests ===
+// ---------------------------------------------------------------------------
+// Batch-89 unit tests (every Python-verified vector in NT-BATCH89-0001.md §5.1)
+// ---------------------------------------------------------------------------
+
+test "batch89 H002 XSAVE mask and H011 fixed-point 26.6 rounder" {
+    let full = 0xFFFF_FFFF_FFFF_FFFFu64
+    assert b89_h002_mask_xstate_pure(0x0001_0000u32, full) == 0x4000_0000_0000_09FFu64
+    assert b89_h002_mask_xstate_pure(0x0010_0000u32, full) == 0x4000_0000_0006_0DFFu64
+    assert b89_h002_mask_xstate_pure(0x0040_0000u32, full) == 0x0000_0000_0000_0004u64
+    assert b89_h002_mask_xstate_pure(0u32, 0x1234u64) == 0x1234u64
+
+    assert b89_h011_round26_6_pure(0i32) == 0i32
+    assert b89_h011_round26_6_pure(1i32) == 1i32
+    assert b89_h011_round26_6_pure(63i32) == 1i32
+    assert b89_h011_round26_6_pure(64i32) == 1i32
+    assert b89_h011_round26_6_pure(65i32) == 2i32
+    assert b89_h011_round26_6_pure(-1i32).to_u32() == 0xFFFF_FFFFu32
+    assert b89_h011_round26_6_pure(-64i32).to_u32() == 0xFFFF_FFFFu32
+    assert b89_h011_round26_6_pure(-65i32).to_u32() == 0xFFFF_FFFEu32
+}
+
+test "batch89 H026 ARX mixer and H060 constant-time bitlen32" {
+    let w1: [u32; 1] = [1u32]
+    let r1 = b89_h026_arx_mix_words_pure(0u32, 0u32, w1, 1u64)
+    assert r1.0 == 0x0810_8201u32 && r1.1 == 0x1008_0080u32
+    let w4: [u32; 4] = [1u32, 2u32, 3u32, 4u32]
+    let r4 = b89_h026_arx_mix_words_pure(0u32, 0u32, w4, 4u64)
+    assert r4.0 == 0x9852_FC3Eu32 && r4.1 == 0x4F03_C6F7u32
+
+    assert b89_h060_bitlen32_pure(0u32) == 0u32
+    assert b89_h060_bitlen32_pure(1u32) == 1u32
+    assert b89_h060_bitlen32_pure(2u32) == 2u32
+    assert b89_h060_bitlen32_pure(3u32) == 2u32
+    assert b89_h060_bitlen32_pure(4u32) == 3u32
+    assert b89_h060_bitlen32_pure(0x80u32) == 8u32
+    assert b89_h060_bitlen32_pure(0x8000_0000u32) == 32u32
+    assert b89_h060_bitlen32_pure(0xFFFF_FFFFu32) == 32u32
+}
+
+test "batch89 H079/H080 Hangul composer and H098 norm length estimator" {
+    assert b89_h079_hangul_lv_pure(0x1100u32, 0x1161u32) == 0xAC00u32
+    assert b89_h079_hangul_lv_pure(0x1112u32, 0x1175u32) == 0xD788u32
+    assert b89_h079_hangul_lv_pure(0x10FFu32, 0x1161u32) == 0u32
+
+    assert b89_h080_hangul_lvt_pure(0xAC00u32, 0x11A8u32) == 0xAC01u32
+    assert b89_h080_hangul_lvt_pure(0xD788u32, 0x11C2u32) == 0xD7A3u32
+    assert b89_h080_hangul_lvt_pure(0xAC01u32, 0x11A8u32) == 0u32
+
+    assert b89_h098_est_pure(3i32, 10i32) == 30i32
+    assert b89_h098_est_pure(3i32, 30i32) == 64i32
+    assert b89_h098_est_pure(3i32, 60i32) == 67i32
+}
+
+test "batch89 M0017 4/5 magic mul, M0020 reciprocal, H102 ASN.1 int, QUIRK-B89-003" {
+    assert b89_muldiv_4_5_pure(100u64) == 80u64
+    assert b89_muldiv_4_5_pure(500u64) == 400u64
+    assert b89_muldiv_4_5_pure(1024u64) == 819u64
+    assert b89_muldiv_4_5_pure(10000u64) == 8000u64
+
+    assert b89_m0020_recip32_u64_pure(0x8000_0005u64, 32u32) == 0xFFFF_FFECu32
+    assert b89_m0020_recip32_u64_pure(0x0001_0001u64, 17u32) == 0xFFFE_0001u32
+    assert b89_m0020_recip32_u64_pure(0x0000_000Du64, 4u32) == 0x3B13_B13Bu32
+
+    let b0: [u8; 1] = [0u8]
+    let a0 = b89_h102_asn1_int_slice(b0, 0u32)
+    assert a0.0 == 0i32 && a0.1 == 0u8 && a0.2 == 0u64
+    let b1: [u8; 2] = [0x00u8, 0x05u8]
+    let a1 = b89_h102_asn1_int_slice(b1, 2u32)
+    assert a1.0 == 2i32 && a1.1 == 0u8 && a1.2 == 5u64
+    let b2: [u8; 2] = [0x01u8, 0x00u8]
+    let a2 = b89_h102_asn1_int_slice(b2, 2u32)
+    assert a2.0 == 2i32 && a2.1 == 0u8 && a2.2 == 0x0100u64
+    let b3: [u8; 3] = [0xFFu8, 0xFFu8, 0x80u8]
+    let a3 = b89_h102_asn1_int_slice(b3, 3u32)
+    assert a3.0 == 3i32 && a3.1 == 1u8 && a3.2.to_i64() == -128i64
+    let b4: [u8; 1] = [0x80u8]
+    let a4 = b89_h102_asn1_int_slice(b4, 1u32)
+    assert a4.0 == 1i32 && a4.1 == 1u8 && a4.2.to_i64() == -128i64
+
+    // QUIRK-B89-003: req < out_bytes returns STATUS_BUFFER_TOO_SMALL
+    let q1 = b89_0005_req_and_status_pure(1u32, 0x100u32)
+    assert q1.0 == STATUS_BUFFER_TOO_SMALL_B89 && q1.1 == 0x36u32
+    let q2 = b89_0005_req_and_status_pure(1u32, 0x36u32)
+    assert q2.0 == STATUS_SUCCESS_B89 && q2.1 == 0x36u32
+    let q3 = b89_0005_req_and_status_pure(8u32, 0x100u32)
+    assert q3.0 == STATUS_INVALID_PARAMETER_B89
+}
+
+
+// === batch90 tests ===
+test "b90_po_watchdog_and_diag" {
+    assert(b90_clamp_watchdog_interval(0xFFFFFFFFu32) == 30u32)
+    assert(b90_clamp_watchdog_interval(500u32) == 300u32)
+    assert(b90_clamp_watchdog_interval(45u32) == 45u32)
+    assert(b90_watchdog_ceil60(30u32) == 2u32)
+    assert(b90_watchdog_ceil180(30u32) == 6u32)
+    assert(b90_watchdog_ceil60(300u32) == 1u32)
+    assert(b90_watchdog_ceil180(300u32) == 1u32)
+    assert(b90_po_diag_code(0x00u8, 0x02u32, 1u8) == 0u32)
+    assert(b90_po_diag_code(0x08u8, 0x02u32, 1u8) == 4u32)
+    assert(b90_po_diag_code(0x08u8, 0x00u32, 1u8) == 0x17u32)
+}
+
+test "b90_sl_and_pnp_helpers" {
+    assert(b90_sl_check_ctx_overflow(0xFFFFFFD0u32, 0u32) == 1u8)
+    assert(b90_sl_check_ctx_overflow(0xFFFFFFCCu32, 0u32) == 1u8)
+    assert(b90_sl_check_ctx_overflow(0x10u32, 0x20u32) == 0u8)
+    assert(b90_sl_tag_status(0i32) == 0x10000000u32)
+    assert(b90_pnp_mount_flags(0u32) == 0u32)
+    assert(b90_pnp_mount_flags(0x08u32) == 2u32)
+    assert(b90_pnp_mount_flags(0x40u32) == 1u32)
+    assert(b90_pnp_mount_flags(0x48u32) == 3u32)
+    assert(b90_min_u32(0x180u32, 0x100u32) == 0x100u32)
+    assert(b90_min_u32(0x40u32, 0x100u32) == 0x40u32)
+    assert(b90_is_valid_reg_handle(0u64) == 0u8)
+    assert(b90_is_valid_reg_handle(0xFFFFFFFFFFFFFFFFu64) == 0u8)
+    assert(b90_is_valid_reg_handle(0x1234u64) == 1u8)
+}
+
+test "b90_idn_barrier_hive_zlib" {
+    assert(b90_idn_map_norm_err(0i32, 0i32) == 0xC0000716u32.to_i32())
+    assert(b90_idn_map_norm_err(0xC0000023u32.to_i32(), 0i32) == 0xC0000716u32.to_i32())
+    assert(b90_idn_map_norm_err(0xC0000717u32.to_i32(), 0i32) == 0xC0000716u32.to_i32())
+    assert(b90_idn_map_norm_err(0xC0000001u32.to_i32(), 5i32) == 0xC0000716u32.to_i32())
+    assert(b90_idn_map_norm_err(0xC0000001u32.to_i32(), 0i32) == 0xC0000001u32.to_i32())
+    assert(b90_idn_is_valid_dot(0x002Eu16) == 1u8)
+    assert(b90_idn_is_valid_dot(0x3002u16) == 1u8)
+    assert(b90_idn_is_valid_dot(0xFF0Eu16) == 1u8)
+    assert(b90_idn_is_valid_dot(0xFF61u16) == 1u8)
+    assert(b90_idn_is_valid_dot(0x2024u16) == 0u8)
+    assert(b90_idn_norm_form(0u32) == 0x10du32)
+    assert(b90_idn_norm_form(1u32) == 0x00du32)
+    assert(b90_barrier_next_phase(0u32) == 0x80000000u32)
+    assert(b90_barrier_next_phase(0x80000000u32) == 0u32)
+    assert(b90_is_volatile_cell(0x80000020u32) == 1u8)
+    assert(b90_is_volatile_cell(0x00000100u32) == 0u8)
+    assert(b90_zlib_bit_len_bytes(800u32) == 101u32)
+    assert(b90_zlib_bit_len_bytes(2000u32) == 251u32)
+    assert(b90_zlib_opt_header_bits(2i32) == 23u32)
+}
+
+
+// === batch91 tests ===
+test "b91_cm_and_mm_pure" {
+    assert(b91_is_lf_lh_sig_pure(0x666Cu16) == 1u8)
+    assert(b91_is_lf_lh_sig_pure(0x686Cu16) == 1u8)
+    assert(b91_is_lf_lh_sig_pure(0x696Cu16) == 0u8)
+    assert(b91_upcase_ascii_pure(0x61u16) == 0x41u16)
+    assert(b91_upcase_ascii_pure(0x7Au16) == 0x5Au16)
+    assert(b91_upcase_ascii_pure(0x41u16) == 0x41u16)
+    assert(b91_subsec_nonimage_offset_pure(0x0080u32, 0x0010u32, 3u32) == 0x2000_0001_3000u64)
+    assert(b91_subsec_clamp_len_pure(0x2000u64, 0x4000u64, 0x3100u64) == 0x1200u64)
+}
+
+test "b91_etw_hash_pure" {
+    let h_a = b91_etw_poly37_step_pure(0x4CB2Fu64, 0x61u8)
+    let h_ab = b91_etw_poly37_step_pure(h_a, 0x62u8)
+    assert(h_a == 0x0000_0000_00B1_5E2Cu64)
+    assert(h_ab == 0x0000_0000_19A2_9CBEu64)
+    assert(b91_etw_bucket_idx_pure(0x4CB2Fu64, 0x400u32) == 9u32)
+    assert(b91_etw_bucket_idx_pure(h_a, 0x400u32) == 30u32)
+    assert(b91_etw_bucket_idx_pure(h_ab, 0x400u32) == 4u32)
+}
+
+test "b91_ke_ob_pnp_pure" {
+    assert(b91_timer_adjust_pure(2500u64, 1000u64, 50000u64, 0u8) == 0xFFFF_FFFF_FFFF_FA24u64)
+    assert(b91_timer_adjust_pure(2500u64, 1000u64, 50000u64, 1u8) == 51500u64)
+    assert(b91_timer_adjust_pure(2500u64, 3000u64, 50000u64, 0u8) == 0u64)
+    assert(b91_flags1_transition_pure(0x0004_4200u32) == 0x0006_4000u32)
+    assert(b91_sat_inc_u16_pure(0u16) == 1u16)
+    assert(b91_sat_inc_u16_pure(0xFFFFu16) == 0xFFFFu16)
+    assert(b91_decode_type_index_pure(0xFFFF_8000_0001_2300u64, 0x45u8, 0x12u8) == 0x74u8)
+    assert(b91_tick_scaled_pure(0x1000000i64, 156250u32) == 4882u32)
+    assert(b91_qpc_10ms_pure(10000000i64) == 100000u32)
+    assert(b91_qpc_10ms_pure(3579545i64) == 35795u32)
+    assert(b91_qpc_10ms_pure(0i64 - 10000000i64) == 0xFFFE_7960u32)
+}
+
+
+// === batch92 tests ===
+test "batch92 pure helpers" {
+    // 0001: Segment-Heap VS interior range, commit mask, cost, delta, decommit tag
+    assert(b92_popcount64_pure(0u64) == 0u32)
+    assert(b92_popcount64_pure(2u64) == 1u32)
+    assert(b92_popcount64_pure(0xFFFF_FFFF_FFFF_FFFFu64) == 64u32)
+    let (s0, e0) = b92_vs_interior_range_pure(0x0000_0001_0001_0FE0u64, 0x0000_0001_0001_0000u64, 0x1020u32)
+    assert(s0 == 0x1000u32)
+    assert(e0 == 0x2000u32)
+    let bits1 = b92_vs_committed_mask_pure(2u64, s0, e0)
+    assert(bits1 == 2u64)
+    let (c1, mc1, ew1, k1) = b92_vs_insert_cost_pure(0x0000_0001_0001_0FE0u64, 0x0000_0001_0001_0000u64, 0x5465_7868u32, 0x5566_7788u32, 2u64)
+    assert(c1 == 1u32)
+    assert(mc1 == 0u16)
+    assert(ew1 == 0x7868u16)
+    assert(k1 == 0x0102_0000u32)
+    let d1 = b92_vs_calc_remove_delta_pure(0x0000_0001_0001_0FE0u64, 0x0000_0001_0001_0000u64, 0x5465_7868u32, 0x5566_7788u32)
+    assert(d1 == -1i64)
+    let tag = b92_vs_decommit_tag_pure(0x0000_0001_0001_0FE0u64, 0x0000_0001_0001_0000u64, 0x5566_7788u32)
+    assert(tag == 0x268u32)
+    assert((tag & 0xFFFF_FDFFu32) == 0x68u32)
+    let (c2, mc2, ew2, k2) = b92_vs_insert_cost_pure(0x0000_0001_0001_0FE0u64, 0x0000_0001_0001_0000u64, 0x5465_7868u32, 0x5566_7788u32, 0u64)
+    assert(c2 == 0u32)
+    assert(mc2 == 1u16)
+    assert(ew2 == 0x7869u16)
+    assert(k2 == 0x0102_0001u32)
+    // 0002: BGP color selection & max3
+    assert(b92_bgp_select_color_pure(0x1000_0000u32, 0u8) == 0xFF24_6F24u32)
+    assert(b92_bgp_select_color_pure(0x1000_0000u32, 1u8) == 0xFF24_6F24u32)
+    assert(b92_bgp_select_color_pure(0u32, 1u8) == 0xFF00_0000u32)
+    assert(b92_bgp_select_color_pure(0u32, 0u8) == 0xFF00_3D92u32)
+    assert(b92_max3_u16_pure(10u16, 42u16, 25u16) == 42u16)
+    // 0003: PnP buffer normalization
+    let (nb1, ns1) = b92_pnp_norm_buf_pure(0x1000u64, 0u32)
+    assert(nb1 == 0u64)
+    assert(ns1 == 0u32)
+    let (nb2, ns2) = b92_pnp_norm_buf_pure(0u64, 16u32)
+    assert(nb2 == 0u64)
+    assert(ns2 == 0u32)
+    let (nb3, ns3) = b92_pnp_norm_buf_pure(0x1000u64, 1u32)
+    assert(nb3 == 0x1000u64)
+    assert(ns3 == 1u32)
+    // 0007: Stack expansion division by 3
+    assert(b92_div3_u32_pure(0x6000u32) == 0x2000u32)
+    assert(b92_div3_u32_pure(0u32) == 0u32)
+    assert(b92_div3_u32_pure(11u32) == 3u32)
+    // 0008: Compressed CM_KEY_NODE effective name length
+    assert(b92_cm_eff_name_len_pure(3u16, 0x20u8) == 6u16)
+    assert(b92_cm_eff_name_len_pure(6u16, 0x00u8) == 6u16)
+    // 0009: BCD buffer size & overflow checks
+    let (bs1, ba1, bd1, bt1) = b92_bcd_calc_sizes_pure(2u32, 0u32)
+    assert(bs1 == 0xC000_0023u32)
+    assert(ba1 == 48u32)
+    assert(bd1 == 16u32)
+    assert(bt1 == 64u32)
+    let (bs2, ba2, bd2, bt2) = b92_bcd_calc_sizes_pure(2u32, 64u32)
+    assert(bs2 == 0u32)
+    assert(ba2 == 48u32)
+    assert(bd2 == 16u32)
+    assert(bt2 == 64u32)
+    let (bs3, ba3, bd3, bt3) = b92_bcd_calc_sizes_pure(0x0800_0000u32, 0xFFFF_FFFFu32)
+    assert(bs3 == 0xC000_0095u32)
+    assert(ba3 == 0xC000_0000u32)
+    assert(bd3 == 0x4000_0000u32)
+    assert(bt3 == 0u32)
+}
+
+
+// === batch93 tests ===
+test "b93_ppm_helpers" {
+    assert(b93_ppm_is_block_state(0u32) == 0u32)
+    assert(b93_ppm_is_block_state(1u32) == 0u32)
+    assert(b93_ppm_is_block_state(2u32) == 1u32)
+    assert(b93_ppm_is_block_state(3u32) == 0u32)
+    assert(b93_ppm_is_block_state(4u32) == 1u32)
+    assert(b93_ppm_is_block_state(5u32) == 0u32)
+    assert(b93_ppm_is_block_state(6u32) == 1u32)
+    assert(b93_ppm_is_block_state(7u32) == 0u32)
+    assert(b93_ppm_is_block_state(8u32) == 0u32)
+    assert(b93_ppm_scale_thresh(80u32, 1u32) == 56u32)
+    assert(b93_ppm_scale_thresh(80u32, 2u32) == 56u32)
+    assert(b93_ppm_scale_thresh(80u32, 5u32) == 24u32)
+    assert(b93_ppm_scale_thresh(80u32, 6u32) == 24u32)
+    assert(b93_ppm_scale_thresh(80u32, 0u32) == 40u32)
+    assert(b93_ppm_scale_thresh(80u32, 3u32) == 40u32)
+    assert(b93_ppm_scale_thresh(80u32, 4u32) == 40u32)
+    assert(b93_ppm_scale_thresh(80u32, 8u32) == 40u32)
+    assert(b93_ppm_ratio_pct(0u64, 5u64) == 100u32)
+    assert(b93_ppm_ratio_pct(200u64, 50u64) == 25u32)
+    assert(b93_ppm_clamp_idx(0u32) == 0u64)
+    assert(b93_ppm_clamp_idx(63u32) == 63u64)
+    assert(b93_ppm_clamp_idx(64u32) == 63u64)
+}
+
+test "b93_pnp_huff_bigpage_helpers" {
+    assert(b93_pnp_special_status_map(0xc0000001u32, 0x2012u32) == 0xc0000001u32)
+    assert(b93_pnp_special_status_map(0xc000090bu32, 0x2012u32) == 0xc0000225u32)
+    assert(b93_pnp_special_status_map(0u32, 0x2012u32) == 0xc0000225u32)
+    assert(b93_pnp_special_status_map(0xc0000001u32, 0x12u32) == 0xc0000225u32)
+    assert(b93_bsr_u32(1u32) == 0u32)
+    assert(b93_bsr_u32(8u32) == 3u32)
+    assert(b93_bsr_u32(3847u32) == 11u32)
+    assert(b93_bsr_u32(0x80000000u32) == 31u32)
+    assert(b93_huff_count1(0x006cu16) == 512u32)
+    assert(b93_huff_count2(0x006cu16) == 244u32)
+    assert(b93_huff_count1(0x0048u16) == 448u32)
+    assert(b93_huff_count2(0x0048u16) == 235u32)
+    assert(b93_bigpage_hash(0x5000u64) == 0x317dbu64)
+    assert((b93_bigpage_hash(0x5000u64) & 0xffu64) == 0xdbu64)
+    assert(b93_bigpage_pack_meta(0x123u32, 0x0abcu16, 0x45u8) == 0xabc12345u32)
+}
+
+test "b93_prefetch_dpc_huge_helpers" {
+    let ms_start = b93_tick_to_ms(0x0000000100000100u64, 0x0fa00000u32)
+    let ms_end = b93_tick_to_ms(0x0000000100000102u64, 0x0fa00000u32)
+    assert(ms_start == 0xa0000fa0u32)
+    assert(ms_end == 0xa0000fbfu32)
+    assert((ms_end - ms_start) == 31u32)
+    assert(b93_pf_prio_flags(0x105u32, 0x023u16) == 0x1du32)
+    assert(b93_barrier_target_sense(0u32) == 0x80000000u32)
+    assert(b93_barrier_target_sense(0x80000000u32) == 0u32)
+    assert(b93_barrier_target_sense(0x40000000u32) == 0x80000000u32)
+    assert(b93_ashr7_u64(0x80u64) == 1u64)
+    assert(b93_ashr7_u64(0xffffffffffffff80u64) == 0xffffffffffffffffu64)
+    assert(b93_huge_node_idx(0x10000u64, 0x10000u64) == 0u64)
+    assert(b93_huge_node_idx(0x10000u64 + (0xdf80u64 * 3u64), 0x10000u64) == 3u64)
+    assert(b93_huge_list_off_qwords(0u64, 4u32) == 4u64)
+    assert(b93_huge_list_off_qwords(2u64, 4u32) == 20u64)
+}
+
+
+// === batch94 tests ===
+test "b94_pnp_timing" {
+    assert(b94_pnp_timeout_100ns(0x7530u16) == (0i64 - 300000000i64))
+    assert(b94_pnp_timeout_100ns(0xffffu16) == (0i64 - 655350000i64))
+    assert(b94_pnp_elapsed_ms(200009999u64, 100000000u64) == 10000i64)
+    assert(b94_pnp_elapsed_ms(200010000u64, 100000000u64) == 10001i64)
+    assert(b94_pnp_elapsed_ms(99985000u64, 100000000u64) == (0i64 - 1i64))
+}
+
+test "b94_acl_flags" {
+    assert(b94_acl_should_propagate(0u8, 0x03u8) == 0u8)
+    assert(b94_acl_should_propagate(1u8, 0x07u8) == 0u8)
+    assert(b94_acl_should_propagate(1u8, 0x01u8) == 1u8)
+    assert(b94_acl_should_propagate(1u8, 0x02u8) == 1u8)
+    assert(b94_acl_is_effective(0u8, 0x02u8) == 0u8)
+    assert(b94_acl_is_effective(0u8, 0x01u8) == 1u8)
+    assert(b94_acl_is_effective(1u8, 0x01u8) == 0u8)
+    assert(b94_acl_is_effective(1u8, 0x02u8) == 1u8)
+}
+
+test "b94_vf_bcd_iommu_ke" {
+    assert(b94_vf_mask_options(0x0000043fu32) == 0x0000040fu32)
+    assert(b94_vf_mask_options(0x0000041fu32) == 0x00000007u32)
+    assert(b94_vf_mask_options(0x0000001fu32) == 0x00000007u32)
+    assert(b94_vf_mask_options(0x00000028u32) == 0x00000008u32)
+    assert(b94_bcd_new_path_bytes(18i64, 13u64) == 64u32)
+    assert(b94_iommu_should_update(0u64, 0x42u64, 0x99u64) == 0u8)
+    assert(b94_iommu_should_update(0u64, 0x42u64, 0x42u64) == 1u8)
+    assert(b94_iommu_should_update(0x1000u64, 0x42u64, 0x99u64) == 1u8)
+    assert(b94_ke_tick_elapsed(5u32, 0xfffffffcu32) == 9u64)
+}
+
+test "b94_pnp_prop_validation" {
+    assert(b94_pnp_prop_uses_direct_key(8u32) == 1u8)
+    assert(b94_pnp_prop_uses_direct_key(13u32) == 1u8)
+    assert(b94_pnp_prop_uses_direct_key(18u32) == 1u8)
+    assert(b94_pnp_prop_uses_direct_key(19u32) == 1u8)
+    assert(b94_pnp_prop_uses_direct_key(1u32) == 0u8)
+    assert(b94_pnp_validate_prop_value(8u32, 3u32, 65u32) == 0xc00000e5u32.to_i32())
+    assert(b94_pnp_validate_prop_value(8u32, 3u32, 64u32) == 0i32)
+    assert(b94_pnp_validate_prop_value(13u32, 4u32, 8u32) == 0xc0000225u32.to_i32())
+    assert(b94_pnp_validate_prop_value(13u32, 4u32, 4u32) == 0i32)
+    assert(b94_pnp_validate_prop_value(1u32, 1u32, 1u32) == 0xc0000225u32.to_i32())
+    assert(b94_pnp_validate_prop_value(1u32, 7u32, 1u32) == 0xc0000225u32.to_i32())
+    assert(b94_pnp_validate_prop_value(1u32, 1u32, 2u32) == 0i32)
+    assert(b94_pnp_final_status(0i32, 0u32, 0i32) == 0xc0000023u32.to_i32())
+    assert(b94_pnp_final_status(0i32, 16u32, 0i32) == 0i32)
+    assert(b94_pnp_final_status(1i32, 16u32, 0i32) == 0xc0000023u32.to_i32())
+    assert(b94_pnp_final_status(0i32, 16u32, 5i32) == 5i32)
+}
+
+
+// === batch95 tests ===
+test "batch95 pure helpers" {
+    assert(b95_slit_cell_scale_pure(10u8) == 0x500u16)
+    assert(b95_slit_cell_scale_pure(20u8) == 0x0A00u16)
+    assert(b95_ecdsa_scratch_pure(1u32, 1u32, 0x100u32, 0x80u32, 0x200u32) == 0x3C0u64)
+    assert(b95_fw_var_align8_pure(0x14u64 + 8u64) == 0x20u64)
+    assert(b95_fw_var_align8_pure(0x20u64 + 6u64) == 0x28u64)
+    assert(b95_fw_var_align8_pure(0x28u64 + 500u64) == 0x220u64)
+    assert(b95_tag0_mapped_start_pure(0xC000_0000_0004_0000u64) == 0x100000u64)
+    assert(b95_tag0_mapped_len_pure(0xC000_0000_0004_0000u64) == 0x40000u64)
+    assert(b95_tag0_mapped_len_pure(0xC000_0000_0004_0003u64) == 0x3000u64)
+    assert(b95_unwait_wr_transition_pure(0x80u8) == 0x82u8)
+    assert(b95_unwait_wr_transition_pure(0x85u8) == 0x86u8)
+    assert(b95_sdiv_4096_pure(0xE000i64) == 0xEi64)
+    assert(b95_sdiv_4096_pure(0i64 - 1i64) == 0i64)
+    assert(b95_sdiv_4096_pure(0i64 - 4096i64) == (0i64 - 1i64))
+    assert(b95_heap_encode_word_pure(8u16, 1u8, 0x1122_3344u32) == 0x1823_334Cu32)
+}
+
+
+// === batch96 tests ===
+test "b96_ntstatus_helpers" {
+    assert(b96_nt_succeeded(0x00000000u32))
+    assert(b96_nt_succeeded(0x00000103u32))
+    assert(b96_nt_failed(0x8000001Au32))
+    assert(b96_nt_failed(0xC000000Du32))
+    assert(b96_nt_failed(0xC0000719u32))
+}
+
+test "b96_bgfx_layout_and_pixel_format" {
+    assert(b96_bgfx_map_pixel_format(4u32) == 3u32)
+    assert(b96_bgfx_map_pixel_format(5u32) == 4u32)
+    assert(b96_bgfx_map_pixel_format(0u32) == 0u32)
+    assert(b96_bgfx_map_pixel_format(9u32) == 0u32)
+    assert(b96_bgfx_compute_pool_sz(false, 0x100u32) == 0x4070u32)
+    assert(b96_bgfx_compute_meta_sz(0x4070u32) == 0x810u32)
+    assert(b96_bgfx_compute_meta_off(false, 0u32, false, 0u32) == 0x1b0u32)
+    assert(b96_bgfx_compute_total_alloc(false, 0u32, 0u32, false, 0u32) == 0x4a30u32)
+    assert(b96_bgfx_compute_meta_off(true, 0u32, false, 0u32) == 0x1d0u32)
+    assert(b96_bgfx_compute_meta_off(true, 0x11u32, true, 0x01u32) == 0x220u32)
+}
+
+test "b96_kse_ring_and_glyf_helpers" {
+    assert(b96_kse_ring_slot(0u32) == 1u64)
+    assert(b96_kse_ring_slot(62u32) == 63u64)
+    assert(b96_kse_ring_slot(63u32) == 0u64)
+    assert(b96_kse_ring_slot(0xFFFFFFFFu32) == 0u64)
+    assert(b96_be16_from_bytes(0xFFu8, 0xF6u8) == 0xFFF6u16)
+    assert(b96_be16_from_bytes(0x01u8, 0x00u8) == 0x0100u16)
+    assert(b96_sext_u16_to_u32(0xFFF6u16) == 0xFFFFFFF6u32)
+    assert(b96_sext_u16_to_u32(0x0005u16) == 0x00000005u32)
+    assert(b96_sext_u16_to_u64(0xFFFFu16) == 0xFFFFFFFFFFFFFFFFu64)
+    assert(b96_i16_lt_u16(0u16, 2u16))
+    assert(b96_i16_lt_u16(2u16, 2u16) == false)
+    assert(b96_i16_lt_u16(0x8000u16, 40000u16))
+    assert(b96_glyf_alloc_bytes(1u16, 0u16, 2u16) == 0x66u64)
+}
+
+test "b96_ldr_and_range_helpers" {
+    assert(b96_is_special_mod(0u32, 0u16) == false)
+    assert(b96_is_special_mod(0x80u32, 0u16))
+    assert(b96_is_special_mod(0u32, 0x0200u16))
+    assert(b96_mmdt_alloc_bytes(2u32) == 0x18u64)
+    assert(b96_mmdt_alloc_bytes(3u32) == 0x20u64)
+    assert(b96_range_span_len(0x10u64, 0x1Fu64) == 0x10u64)
+    assert(b96_range_span_len(0x10u64, 0x2Fu64) == 0x20u64)
+    assert(b96_rb_decode_ptr(0u8, 0x1000u64, 0x2000u64) == 0x2000u64)
+    assert(b96_rb_decode_ptr(1u8, 0x1000u64, 0u64) == 0u64)
+    assert(b96_rb_decode_ptr(1u8, 0x1000u64, 0x3000u64) == 0x2000u64)
+}
+
+
+// === batch97 tests ===
+test "b97_xpress_hashes_log2_flags" {
+    let h3: u64 = b97_xpress_hash3(0x10u8, 0x20u8, 0x30u8)
+    assert(h3 == 368u64)
+    assert(h3 + 0x40u64 == 432u64)
+    let h5: u64 = b97_xpress_hash5(0x10u8, 0x20u8, 0x30u8, 0x40u8)
+    assert(h5 == 722u64)
+    assert(h5 + 0x50u64 == 802u64)
+    let h6: u64 = b97_xpress_hash6(0x10u8, 0x20u8, 0x30u8, 0x40u8, 0x50u8)
+    assert(h6 == 2056u64)
+    assert(h6 + 0x60u64 == 2152u64)
+    assert(b97_log2_u8(0u8) == 0u64)
+    assert(b97_log2_u8(1u8) == 0u64)
+    assert(b97_log2_u8(2u8) == 1u64)
+    assert(b97_log2_u8(15u8) == 3u64)
+    assert(b97_log2_u8(16u8) == 4u64)
+    assert(b97_log2_u8(255u8) == 7u64)
+    assert(b97_off_bits(1u64) == 0u64)
+    assert(b97_off_bits(5u64) == 2u64)
+    assert(b97_off_bits(0x1000u64) == 12u64)
+    assert(b97_off_bits(0xFFFFu64) == 15u64)
+    assert(b97_xpress_flush_flags(2u32) == 0x7FFFFFFFu32)
+    assert(b97_xpress_flush_flags(1u32) == 0xFFFFFFFFu32)
+}
+
+test "b97_sls_checked_sizes" {
+    let pre0: u64 = b97_sls_check_sizes_pre(0u32)
+    assert(pre0 != 0u64)
+    assert(pre0.to_u32() == 32u32)
+    assert((pre0 >> 32u64).to_u32() == 48u32)
+    assert(b97_sls_check_sizes_post(48u32, 0u32, 0u32) == 1u32)
+    assert(b97_sls_check_sizes_pre(0xFFFFFFD0u32) == 0u64)
+    assert(b97_sls_check_sizes_pre(0xFFFFFFD1u32) == 0u64)
+    assert(b97_sls_check_sizes_post(48u32, 0xFFFFFFFFu32, 0u32) == 0u32)
+}
+
+test "b97_kic_crypto_vector" {
+    let bb: u64 = 0xFFFF800000001000u64
+    let st0: u64 = b97_ror64(bb, bb & 0x3Fu64)
+    assert(st0 == bb)
+    let w: u64 = b97_kic_decrypt_word(0u64, st0, 0u64, 0u64)
+    assert(w == 0x001000000080FFFFu64)
+    assert(b97_kic_finalize_word(w, 0u32, bb) == 0x000F800000810FFFu64)
+    let st1: u64 = b97_kic_next_state(0u64, st0, 0u32, bb, 0x77D0u64)
+    assert(st1 == 0x43FF7E0000006796u64)
+    assert(b97_kic_next_state(0u64, 0u64, 201u32, 0u64, 0u64) == 0xB000000007FFFFF9u64)
+    assert(b97_bswap64(0x0102030405060708u64) == 0x0807060504030201u64)
+}
+
+test "b97_cm_boot_env_deadlock_helpers" {
+    assert(b97_hive_load_flags(0x10002u32) == 0x2u32)
+    assert(b97_hive_open_flags(0x10000u32) == 0x01190022u32)
+    assert(b97_hive_open_flags(0u32) == 0x01190042u32)
+    assert(b97_select_override_subkey_rva(0x04u32) == 0xC7FAF0u64)
+    assert(b97_select_override_subkey_rva(0x08u32) == 0xC7FA60u64)
+    assert(b97_select_override_subkey_rva(0x01u32) == 0xC7FA60u64)
+    assert(b97_env_needed_cch(12u32, 8u32, 20u32) == 24u32)
+    assert(b97_deadlock_status_bits(0u32, 0u32, 0u32) == 0u32)
+    assert(b97_deadlock_status_bits(0u32, 1u32, 1u32) == 6u32)
+    assert(b97_deadlock_status_bits(0u32, 0u32, 2u32) == 0u32)
+}
+
+
+// === batch98 tests ===
+test "b98_pg_math_and_fold" {
+    assert(b98_rotl64(0x40000001u64, 1u64) == 0x80000002u64)
+    assert(b98_rotl64(0x123456789ABCDEF0u64, 0u64) == 0x123456789ABCDEF0u64)
+    assert(b98_rotr64(b98_rotl64(0x123456789ABCDEF0u64, 17u64), 17u64) == 0x123456789ABCDEF0u64)
+    assert(b98_pg_fold31(0x80000002u64) == 3u32)
+    assert(b98_sext32_to_u64(0xFFFFFFFBu32) == 0xFFFFFFFFFFFFFFFBu64)
+    assert(b98_sext32_to_u64(0x7FFFFFFFu32) == 0x7FFFFFFFu64)
+    assert(b98_mulhi_u64(0u64, 0u64) == 0u64)
+    assert(b98_mulhi_u64(0xFFFFFFFFFFFFFFFFu64, 0xFFFFFFFFFFFFFFFFu64) == 0xFFFFFFFFFFFFFFFEu64)
+    assert(b98_mulhi_u64(0x8000000000000000u64, 2u64) == 1u64)
+    assert(b98_mulhi_u64(0x100000000u64, 0x100000000u64) == 1u64)
+    assert(b98_pg_rekey_rot(0u64, 0u32) == 1u32)
+    assert(b98_pg_decrypt_step(0u64, 0x100u64, 0x100u64) == 0xefau64)
+}
+
+test "b98_dma_and_sdb_and_wmi_and_hist" {
+    assert(b98_dma_align_len(0x1001u32, 0u8) == 0x2000u32)
+    assert(b98_dma_align_len(0x400001u32, 1u8) == 0x600000u32)
+    assert(b98_next_pow2_ge(0x600000u64) == 0x800000u64)
+    assert(b98_next_pow2_ge(0x200000u64) == 0x200000u64)
+    assert(b98_next_pow2_ge(0u64) == 2u64)
+    assert(b98_sdb_val_tag_type(1u32) == 0x601eu32)
+    assert(b98_sdb_val_tag_type(3u32) == 0x9005u32)
+    assert(b98_sdb_val_tag_type(4u32) == 0x4019u32)
+    assert(b98_sdb_val_tag_type(11u32) == 0x5007u32)
+    assert(b98_sdb_val_tag_type(2u32) == 0u32)
+    assert(b98_sdb_apptype_kind(0x6001u16) == 1u32)
+    assert(b98_sdb_apptype_kind(0x6044u16) == 2u32)
+    assert(b98_sdb_apptype_kind(0x6046u16) == 3u32)
+    assert(b98_sdb_apptype_kind(0x4045u16) == 4u32)
+    assert(b98_sdb_apptype_kind(0x5014u16) == 5u32)
+    assert(b98_sdb_apptype_kind(0x5018u16) == 6u32)
+    assert(b98_sdb_apptype_kind(0x5019u16) == 7u32)
+    assert(b98_sdb_apptype_kind(0x1234u16) == 0u32)
+    assert(b98_wmi_translate_flags(0xFFFFFFFFu32, 0x68u32) == 0xFFFDFFF8u32)
+    assert((b98_wmi_translate_flags(0xFFFFFFFFu32, 0x68u32) | 0x20001u32) == 0xFFFFFFF9u32)
+    assert(b98_wmi_translate_flags(0u32, 0x81000u32) == 0x81000u32)
+    assert(b98_wmi_translate_flags(0u32, 0x1000u32) == 0u32)
+    assert(b98_hist_half_i64(16u64) == 8i64)
+    assert(b98_hist_avg_i64(100000u64, 16u64) == 6250u64)
+    assert(b98_hist_avg_i64(100000u64, 0u64) == 0u64)
+    assert(b98_dir_create_opts(0u32) == 0x00204001u32)
+    assert(b98_dir_create_opts(0x10u32) == 0x00004001u32)
+}
+
+
+// === batch99 tests ===
+test "b99_fn01_helpers" {
+    assert(b99_fn01_map_locate_id(0x21000001u32) == 0x22000002u32)
+    assert(b99_fn01_map_locate_id(0x11000043u32) == 0x12000044u32)
+    assert(b99_fn01_map_locate_id(0u32) == 0x12000002u32)
+    assert(b99_fn01_align_child_off(0x0eu32) == 0x28u32)
+}
+
+test "b99_fn02_helpers" {
+    assert(b99_fn02_align_max_len(0x12345u32) == 0x13000u32)
+    assert(b99_fn02_align_max_len(0x8001_0000u32) == 0x10000u32)
+    assert(b99_fn02_max_dma_addr(64u32) == 0xffff_ffff_ffff_ffffu64)
+    assert(b99_fn02_max_dma_addr(24u32) == 0x00ff_ffffu64)
+    assert(b99_fn02_calc_map_regs(0x10000u32, 1u32, 1u8, 1u8, 1u8, 0u32, 1u32, 2u32, 0u32) == 0u32)
+    assert(b99_fn02_calc_map_regs(0x13000u32, 0u32, 1u8, 0u8, 0u8, 0u32, 0u32, 1u32, 0u32) == 0x10u32)
+}
+
+test "b99_fn03_helpers" {
+    assert(b99_fn03_bitmap_alloc_bytes(32u32) == 4u64)
+    assert(b99_fn03_clamped_delta(10u32, 12u32) == 3u8)
+    assert(b99_fn03_clamped_delta(1u32, 500u32) == 0xffu8)
+    let m0: u16 = b99_fn03_pack_tag_mask(0u16, 2u16, 0u32)
+    let m1: u16 = b99_fn03_pack_tag_mask(m0, 5u16, 1u32)
+    assert(m1 == 0x2au16)
+}
+
+test "b99_fn04_helpers" {
+    assert(b99_fn04_aligned_start(0x10u64) == 0u64)
+    assert(b99_fn04_aligned_end(0x10u64, 0x50000u64) == 0x80000u64)
+    assert(b99_fn04_qwords_for_bits(0x40000u64) == 4096u64)
+    assert(b99_fn04_qwords_for_bits(65u64) == 2u64)
+}
+
+test "b99_fn05_helpers" {
+    assert(b99_fn05_block_hdr_word(152u32, 1u32) == 0x2000_0098u32)
+    assert(b99_fn05_bit_cap(9u32) == 72u32)
+    assert(b99_fn05_bit_cap(0xffff_ffffu32) == 0xffff_fff8u32)
+}
+
+test "b99_fn06_helpers" {
+    assert(b99_fn06_ctz_u32(1u32) == 0u32)
+    assert(b99_fn06_ctz_u32(0x0001_0000u32) == 16u32)
+    assert(b99_fn06_ctz_u32(0x8000_0000u32) == 31u32)
+    assert(b99_fn06_region_eligible(0x10000u64) == 1u32)
+    assert(b99_fn06_region_eligible(0xffffu64) == 0u32)
+    assert(b99_fn06_region_eligible(0xffff_ffff_ffff_ffffu64) == 0u32)
+}
+
+test "b99_fn07_helpers" {
+    let s_ms: u32 = b99_fn07_tick_ms(0x1000u64, 0x0fa0_0000u32)
+    let e_ms: u32 = b99_fn07_tick_ms(0x100au64, 0x0fa0_0000u32)
+    assert(s_ms == 0xfa00u32)
+    assert(e_ms == 0xfa9cu32)
+    assert((e_ms - s_ms) == 156u32)
+    assert(b99_fn07_readlist_tag(5u32, 3u32) == 0x1du64)
+}
+
+test "b99_fn08_helpers" {
+    assert(b99_fn08_vad_start_va(0x200u32, 0u8) == 0x200000u64)
+    assert(b99_fn08_vad_end_va(0x7ffu32, 0u8) == 0x7fffffu64)
+    assert(b99_fn08_va_valid(0x400000u64, 0x400000u64, 0x400000u64) == 1u32)
+    assert(b99_fn08_va_valid(0x201000u64, 0x200000u64, 0x400000u64) == 0u32)
+}
+
+test "b99_fn09_helpers" {
+    assert(b99_fn09_align_read_len(0x1005u32, 64u32, 0x15u32) == 0x1040u32)
+    assert(b99_fn09_align_read_len(0u32, 64u32, 0u32) == 0u32)
+    assert(b99_fn09_align_read_len(0u32, 64u32, 1u32) == 64u32)
+    assert(b99_fn09_mdl_size(0xffff_8000_0001_0000u64, 0x1040u32) == 0x40u16)
+}
+
+
+// === batch100 tests ===
+test "b100_pf_and_sc_pure" {
+    assert(b100_pf_alloc_size_pure(3u32, 2u32) == 0xA8u32)
+    assert(b100_pf_alloc_size_pure(1u32, 0u32) == 0x48u32)
+    assert(b100_pf_record_span_pure(0x0000_000Au64) == 2u32)
+    assert(b100_pf_record_span_pure(0x0000_0000u64) == 1u32)
+    assert(b100_sc_validate_desc_pure(3u32, 252u32, 3u32, 253u32) == 1u8)
+    assert(b100_sc_validate_desc_pure(4u32, 253u32, 3u32, 253u32) == 0u8)
+    assert(b100_sc_validate_desc_pure(0u32, 999u32, 0u32, 32u32) == 1u8)
+    assert(b100_sc_validate_desc_pure(33u32, 0u32, 8u32, 256u32) == 0u8)
+}
+
+test "b100_timer_and_bgfx_pure" {
+    assert(b100_decode_dpc_pure(0xEE77_A8E6_5544_B3C5u64, 0x8u64, 0x1122_3344_5566_7788u64, 0xFFFF_8000_0000_1000u64) == 0xFFFF_8000_0000_2000u64)
+    assert(b100_rol64_pure(0x0123_4567_89AB_CDEFu64, 0u64) == 0x0123_4567_89AB_CDEFu64)
+    assert(b100_decode_tolerable_delay_pure(0u32) == 0u64)
+    assert(b100_decode_tolerable_delay_pure(5u32) == 50_000u64)
+    assert(b100_decode_tolerable_delay_pure(8u32) == 80_000u64)
+    assert(b100_decode_tolerable_delay_pure(17u32) == 180_000u64)
+    assert(b100_decode_tolerable_delay_pure(63u32) == 9_600_000u64)
+    assert(b100_sat_add_u64_pure(0xFFFF_FFFF_FFFF_FFFEu64, 10u64) == 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert(b100_sat_add_u64_pure(100u64, 25u64) == 125u64)
+    assert(b100_timer_unlock_mask_pure(0xFFu8) == 0x00FF_FF7Fu32)
+    assert(b100_timer_unlock_mask_pure(0x00u8) == 0xFFFF_FF7Fu32)
+    assert(b100_qpc_to_us_pure(25_000i64, 10_000_000i64) == 2_500i64)
+    assert(b100_qpc_to_us_pure(50_000i64, 10_000_000i64) == 5_000i64)
+    assert(b100_qpc_to_us_pure(10_000i64, 10_000_000i64) == 1_000i64)
+}
+
+test "b100_patch_hive_sm_pure" {
+    assert(b100_iat_disp32_pure(0x7000u32, 0x1000u32, 0x5000u32) == 0x4011u32)
+    assert(b100_rel32_in_range_pure(0x7FE0i64, 0x1000u32) == 1u8)
+    assert(b100_rel32_in_range_pure(0x1_0000_0000i64, 0x1000u32) == 0u8)
+    assert(b100_masked_swap_u8_pure(0xFCu8, 0x53u8, 0x03u8) == 0xFFu8)
+    assert(b100_masked_swap_u8_pure(0x53u8, 0xFCu8, 0x03u8) == 0x50u8)
+    assert(b100_masked_swap_u32_pure(0xFFFF_FFFFu32, 0u32, 0x001F_8013u32) == 0xFFE0_7FECu32)
+    assert(b100_masked_swap_u32_pure(0u32, 0xFFFF_FFFFu32, 0x001F_8013u32) == 0x001F_8013u32)
+    assert(b100_sm_pack_work_flags_pure(0x2Au32, 1u32, 7u32) == 0x0500_002Au32)
+    assert(b100_sm_pack_work_flags_pure(0x2Au32, 1u32, 4u32) == 0x0100_002Au32)
+}
+
+
+// === batch101 tests ===
+test "b101_sext32_and_bitops" {
+    assert(b101_sext32_u64(0x0000_0020u32) == 0x0000_0000_0000_0020u64)
+    assert(b101_sext32_u64(0xFFFF_FFE0u32) == 0xFFFF_FFFF_FFFF_FFE0u64)
+    assert(b101_rol64(0x5C10_A262_9022_6290u64, 7u32) == 0x0851_3148_1131_482Eu64)
+    assert(b101_bswap64(0xFFFF_8000_0000_1000u64) == 0x0010_0000_0080_FFFFu64)
+}
+
+test "b101_decryptor_iter0_vector" {
+    let buf_base = 0xFFFF_8000_0000_1000u64
+    let key0 = b101_ror64(buf_base, buf_base.to_u32() & 0x3Fu32)
+    assert(key0 == buf_base)
+    let t2 = b101_dec_word_t2(0u64, key0, 0u64, 0u64)
+    assert(t2 == 0x0010_0000_0080_FFFFu64)
+    let plain0 = b101_dec_plain_word(t2, 0u32, buf_base)
+    assert(plain0 == 0x000F_8000_0081_0FFFu64)
+    let key1 = b101_dec_next_key(key0, 0u64, 0u32, buf_base, 0x0000_0000_A000_69C5u64)
+    assert(key1 == 0x43FF_7E00_A000_7983u64)
+}
+
+test "b101_mont_scratch_and_policy_and_wow64_and_xstate" {
+    assert(b101_mont_needs_recompute(1u32, 0x60u64) == false)
+    assert(b101_mont_sub_scratch_fallback(1u32) == 0x3C0u64)
+    assert(b101_wow64_mask_dr7(0x0000_0400u32) == 0u32)
+    assert(b101_wow64_mask_dr7(0x0003_0201u32) == 0x0003_0001u32)
+    assert(b101_wow64_merge_exc_flags(0x0001_0003u32, 0x9810_0003u32) == 0x9801_0003u32)
+    assert(b101_policy_inline_off(2u32) == 0x58u32)
+    assert(b101_xstate_dst_valid(0x8000_0000_0000_00E7u64, 0x8000_0000_0000_0007u64, 0u64) == true)
+    assert(b101_xstate_dst_valid(0x8000_0000_0000_00E7u64, 0x0000_0000_0000_0007u64, 0u64) == false)
+    assert(b101_xstate_align64(0x41u32) == 0x80u32)
+    assert(b101_xstate_align64(0x40u32) == 0x40u32)
+}
+
+
+// === batch102 tests ===
+test "b102_helpers" {
+    assert(b102_ab_global_bucket_idx(0x8000000000001237u64) == 0x123u32)
+    assert(b102_ab_proc_bucket_idx(0x0000001000000050u64, 10u32) == 5u32)
+    assert(b102_dec_boost_u7(0xFFFF8000u32) == 0xFFFFFF00u32)
+    assert(b102_dec_boost_u7(0x00000502u32) == 0x00000402u32)
+    assert(b102_decode_rb_min(0x1000u64, 1u64) == 0u64)
+    assert(b102_decode_rb_min(0x1000u64, (0x2000u64 ^ 0x1000u64) | 1u64) == 0x2000u64)
+    assert(b102_decode_rb_min(0x1000u64, 0x2000u64) == 0x2000u64)
+    assert(b102_rol64(0xC10A262902262905u64, 3u32) == 0x085131481131482Eu64)
+    assert(b102_ror64(0x085131481131482Eu64, 3u32) == 0xC10A262902262905u64)
+    assert(b102_bswap64(0x0102030405060708u64) == 0x0807060504030201u64)
+    assert(b102_decrypt_qword(0xFFFF800000010000u64, 0xFFFF800000010000u64, 0u64, 0u64) == 0u64)
+    assert(b102_advance_key(0xFFFF800000010000u64, 0xFFFF800000010000u64, 0u32, 0xFFFF800000010000u64, 0x7053u64) == 0x43FF7E0000017455u64)
+    assert(b102_pfn_flink_pack(0xABCD000000000001u64, 0xFFFFA00000000100u64) == 0xABCD040000000021u64)
+    assert(b102_compact_dec_ref(0x0000000000048000u64) == 0x0000000000028000u64)
+    assert(b102_seg_alloc_bytes(0x10002000u64, 0x3236u16, 0x1234u16) == 0x2000u32)
+    assert(b102_pnp_dacl_size(12u32, 16u32, 16u32) == 0x90u32)
+    assert(b102_btree_left_count(4u32, 1u8, 0u8) == 2u32)
+    assert(b102_btree_left_count(5u32, 1u8, 1u8) == 3u32)
+    assert(b102_btree_left_count(5u32, 0u8, 1u8) == 2u32)
+}
+
+
+// === batch103 tests ===
+test "b103_pushlock_and_mig_pure" {
+    assert(b103_pushlock_should_wake_pure(0x3u64) == 1u8)
+    assert(b103_pushlock_should_wake_pure(0x1u64) == 0u8)
+    assert(b103_pushlock_should_wake_pure(0x7u64) == 0u8)
+    assert(b103_pushlock_should_wake_pure(0x2u64) == 1u8)
+    assert(b103_target_ver_valid_pure(0x0A00_65F4u32) == 1u8)
+    assert(b103_target_ver_valid_pure(0x0603_2580u32) == 0u8)
+    assert(b103_target_ver_valid_pure(0x0A01_0000u32) == 0u8)
+    assert(b103_remap_enum_status_pure(0xC000_0023u32) == 0u32)
+    assert(b103_remap_enum_status_pure(0xC000_0001u32) == 0xC000_0001u32)
+}
+
+test "b103_cluster_and_reloc_pure" {
+    assert(b103_is_evictable_pure(0u64) == 0u8)
+    assert(b103_is_evictable_pure(1u64) == 1u8)
+    assert(b103_is_evictable_pure(0xFFFF_FFFF_FFFF_FFFDu64) == 1u8)
+    assert(b103_is_evictable_pure(0xFFFF_FFFF_FFFF_FFFEu64) == 0u8)
+    assert(b103_is_evictable_pure(0xFFFF_FFFF_FFFF_FFFFu64) == 0u8)
+    assert(b103_flags0_update_b_pure(0xC0u8, 0u8) == 0xC4u8)
+    assert(b103_flags1_update_pure(0x03u8, 0u8, 1u8) == 0x02u8)
+    assert(b103_flags0_update_a_pure(0xBFu8, 1u8) == 0x87u8)
+    assert(b103_flags1_update_pure(0x05u8, 1u8, 0u8) == 0x04u8)
+    assert(b103_flags0_update_c_pure(0x88u8, 1u8, 1u8) == 0xA6u8)
+    assert(b103_flags0_update_c_pure(0x88u8, 1u8, 0u8) == 0x86u8)
+    assert(b103_eff_base_pure(0x1_4000_0000u64, 0x10000u64, 0x5000u64, 0x1u32) == 0x1_4000_0000u64)
+    assert(b103_eff_base_pure(0x1_4000_0000u64, 0x10000u64, 0x5000u64, 0x5u32) == 0x1_4001_0000u64)
+    assert(b103_eff_base_pure(0x1_4000_0000u64, 0x10000u64, 0x5000u64, 0x9u32) == 0x1_4001_0000u64)
+    assert(b103_eff_base_pure(0x1_4000_0000u64, 0x10000u64, 0x5000u64, 0xDu32) == 0x1_4000_5000u64)
+}
+
+test "b103_pep_etw_rb_pure" {
+    assert(b103_min_u32_pure(1u32, 5u32) == 1u32)
+    assert(b103_min_u32_pure(5u32, 1u32) == 1u32)
+    assert(b103_pep_states_off_pure(2u32, 3u32) == 0x260u64)
+    assert(b103_pep_states_off_pure(2u32, 0u32) == 0u64)
+    assert(b103_pep_alloc_size_pure(2u32, 3u32) == 0x35Cu64)
+    assert(b103_pep_alloc_size_pure(1u32, 1u32) == 0x220u64)
+    assert(b103_etw_desc_sz_pure(4u32) == 160u64)
+    assert(b103_etw_info_sz_pure(4u32) == 96u64)
+    assert(b103_etw_buf2_sz_pure(1u32) == 40u32)
+    assert(b103_rb_decode_pure(0u8, 0x1000u64, 0x2000u64) == 0x2000u64)
+    assert(b103_rb_decode_pure(1u8, 0x1000u64, 0u64) == 0u64)
+    assert(b103_rb_decode_pure(1u8, 0x1000u64, 0x3000u64) == 0x2000u64)
+    assert(b103_rb_overlap_dir_pure(0x100u64, 0x1FFu64, 0x200u64, 0x2FFu64) == 0u8)
+    assert(b103_rb_overlap_dir_pure(0x200u64, 0x250u64, 0x200u64, 0x2FFu64) == 1u8)
+    assert(b103_rb_overlap_dir_pure(0x300u64, 0x3FFu64, 0x200u64, 0x2FFu64) == 2u8)
+    assert(b103_rb_insert_go_right_pure(0x100u64, 0x200u64, 0x2FFu64) == 0u8)
+    assert(b103_rb_insert_go_right_pure(0x200u64, 0x200u64, 0x2FFu64) == 1u8)
+    assert(b103_rb_insert_go_right_pure(0x300u64, 0x200u64, 0x2FFu64) == 1u8)
+    assert(b103_rb_insert_go_right_pure(0x150u64, 0x200u64, 0x100u64) == 1u8)
+}
+
+
+// === batch104 tests ===
+test "b104_dacl_helpers" {
+    assert(b104_dacl_special_sid_eligible(0u32, 0x2000u32, 0x4000u32, 0u8) == 0u32)
+    assert(b104_dacl_special_sid_eligible(1u32, 0x2000u32, 0x4000u32, 0u8) == 1u32)
+    assert(b104_dacl_special_sid_eligible(1u32, 0x2000u32, 0x4000u32, 1u8) == 0u32)
+    assert(b104_dacl_special_sid_eligible(0u32, 0u32, 0u32, 0u8) == 1u32)
+    assert(b104_cb_deny_triggers(1u32) == 1u32)
+    assert(b104_cb_deny_triggers(0xFFFFFFFFu32) == 1u32)
+    assert(b104_cb_deny_triggers(0u32) == 0u32)
+    assert(b104_cb_deny_triggers(2u32) == 0u32)
+    assert(b104_obj_ace_sid_offset(0u32) == 0x0Cu64)
+    assert(b104_obj_ace_sid_offset(1u32) == 0x1Cu64)
+    assert(b104_obj_ace_sid_offset(2u32) == 0x1Cu64)
+    assert(b104_obj_ace_sid_offset(3u32) == 0x2Cu64)
+}
+
+test "b104_mm_chunk_helpers" {
+    assert(b104_mm_affordable_pages(24u64, 0x200u64, 0u64) == 0x800u64)
+    assert(b104_mm_affordable_pages(24u64, 1u64, 0x40000u64) == 0x40000u64)
+    assert(b104_mm_retry_chunk_pages(1u32, 0x1000u64, 0x200u64) == 0x200u64)
+    assert(b104_mm_retry_chunk_pages(0u32, 0x1000u64, 0x200u64) == 0x800u64)
+    assert(b104_mm_retry_chunk_pages(0u32, 0x100u64, 0x200u64) == 0x100u64)
+    assert(b104_mm_next_retry_mode(0u32, 1u32, 0x200u64, 0x200u64, 0x1000u64) == 2u32)
+    assert(b104_mm_next_retry_mode(0u32, 1u32, 0x200u64, 0x200u64, 0x100000u64) == 1u32)
+    assert(b104_mm_next_retry_mode(2u32, 1u32, 0x200u64, 0x200u64, 0u64) == 3u32)
+    assert(b104_mm_next_retry_mode(2u32, 0u32, 0x200u64, 0x200u64, 0u64) == 4u32)
+    assert(b104_mm_next_retry_mode(4u32, 0u32, 0x200u64, 0x200u64, 0u64) == 0xFFFFFFFFu32)
+}
+
+test "b104_scope_hiber_hive_acl_tok" {
+    let s1: u32 = b104_apply_scope_mask(0x05u32, 0x08u32, 1u32)
+    let s2: u32 = b104_apply_scope_mask(s1, 0x01u32, 0u32)
+    let s3: u32 = b104_apply_scope_mask(s2, 0x02u32, 1u32)
+    assert(s3 == 0x0Eu32)
+    assert(b104_ascii_lower_u16(0x0041u16) == 0x0061u16)
+    assert(b104_ascii_lower_u16(0x005Au16) == 0x007Au16)
+    assert(b104_ascii_lower_u16(0x005Cu16) == 0x005Cu16)
+    assert(b104_normalize_hiber_status(0x40000294u32.to_i32()) == 0i32)
+    assert(b104_normalize_hiber_status(0xC0000001u32.to_i32()) == 0xC0000001u32.to_i32())
+    assert(b104_hive_update_loaded_bit(0x10u32, 0i32) == 0x11u32)
+    assert(b104_hive_update_loaded_bit(0x11u32, 0xC0000022u32.to_i32()) == 0x10u32)
+    assert(b104_acl_final_status(0x8000u32, 0x8000u32, 0u32, 1u32) == 0xC000007Du32.to_i32())
+    assert(b104_acl_final_status(24u32, 20u32, 0u32, 1u32) == 0xC0000023u32.to_i32())
+    assert(b104_acl_final_status(24u32, 20u32, 0u32, 0u32) == 0i32)
+    assert(b104_std_tok_len(0x03u8) == 4u64)
+    assert(b104_std_tok_len(0x43u8) == 8u64)
+    assert(b104_rec_forbids_f0(0x10u8) == 1u32)
+    assert(b104_rec_forbids_f0(0x11u8) == 1u32)
+    assert(b104_rec_forbids_f0(0x01u8) == 0u32)
+}
+
+
+// === batch105 tests ===
+test "b105_nt_and_dma_pure" {
+    assert(b105_nt_failed_pure(0u32) == 0u8)
+    assert(b105_nt_failed_pure(0x0000_0103u32) == 0u8)
+    assert(b105_nt_failed_pure(0x8000_0005u32) == 1u8)
+    assert(b105_nt_failed_pure(0xC000_000Du32) == 1u8)
+    assert(b105_dma_extra_bytes_pure(1u8, 4u32) == 0u32)
+    assert(b105_dma_extra_bytes_pure(0u8, 0u32) == 24u32)
+    assert(b105_dma_extra_bytes_pure(0u8, 4u32) == 0x78u32)
+    assert(b105_dma_mask_pure(64u32) == 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert(b105_dma_mask_pure(24u32) == 0x00FF_FFFFu64)
+    assert(b105_dma_mask_pure(32u32) == 0xFFFF_FFFFu64)
+}
+
+test "b105_btree_pure" {
+    assert(b105_bsr_u32_pure(1u32) == 0u32)
+    assert(b105_bsr_u32_pure(2u32) == 1u32)
+    assert(b105_bsr_u32_pure(3u32) == 1u32)
+    assert(b105_bsr_u32_pure(4u32) == 2u32)
+    assert(b105_bsr_u32_pure(0x8000_0000u32) == 31u32)
+    assert(b105_btree_pair_lt_pure(100u32, 0x11u32, 200u32, 0x12u32) == 1u8)
+    assert(b105_btree_pair_lt_pure(200u32, 0x12u32, 200u32, 0x13u32) == 1u8)
+    assert(b105_btree_pair_lt_pure(200u32, 0x13u32, 200u32, 0x13u32) == 0u8)
+    assert(b105_btree_pair_gt_pure(200u32, 0x13u32, 200u32, 0x12u32) == 1u8)
+    assert(b105_btree_pair_gt_pure(200u32, 0x12u32, 200u32, 0x13u32) == 0u8)
+    assert(b105_btree_grow_cap_pure(0u32, 2u32) == 8u32)
+    assert(b105_btree_grow_cap_pure(4u32, 10u32) == 18u32)
+    assert(b105_btree_grow_cap_pure(0u32, 0x1000_0000u32) == 0u32)
+}
+
+test "b105_pnp_apiset_cm_hv_sm_zlib_pure" {
+    assert(b105_pnp_required_cch_pure(19u64, 0u64) == 63u64)
+    assert(b105_pnp_required_cch_pure(6u64, 3u64) == 5u64)
+    assert(b105_apiset_ptr_pure(0x1000u64, 0x10u64, 0x200u32, 0x40u64, 1u64) == 0x1230u64)
+    assert(b105_cm_open_flags_pure(0u32, 0x4200_0010u32, 1u8) == 0x143u32)
+    assert(b105_cm_open_flags_pure(0x48000u32, 0u32, 0u8) == 0xa0u32)
+    assert(b105_pages_to_bytes32_pure(2u32) == 0x2000u64)
+    assert(b105_pages_to_bytes32_pure(0x100000u32) == 0u64)
+    let cw: u64 = (3u64 << 18u64) | (1u64 << 17u64) | (1u64 << 16u64) | (5u64 << 13u64) | 7u64
+    assert(b105_sm_store_id_pure(cw) == 7u32)
+    assert(b105_sm_op_type_pure(cw) == 5u32)
+    assert(b105_sm_queue_idx_pure(cw) == 3u32)
+    assert(b105_sm_work_flags_pure(6u32, 1u32) == 0x8000_0006u32)
+    assert(b105_min_u32_pure(4u32, 4u32) == 4u32)
+    assert(b105_min_u32_pure(258u32, 10u32) == 10u32)
+}
+
+
+// === batch106 tests ===
+test "b106_crc32c_vectors" {
+    assert(b106_crc32c_u32_pure(0u32) == 0u32)
+    assert(b106_crc32c_u32_pure(0x8000_0000u32) == 0x82F6_3B78u32)
+    assert((b106_crc32c_u32_pure(0x8000_0000u32) & 0x7FFFu32) == 0x3B78u32)
+    assert(b106_crc32c_u32_pure(0x4000_0000u32) == 0x417B_1DBCu32)
+    assert(b106_crc32c_u32_pure(0xC000_0000u32) == 0xC38D_26C4u32)
+    assert(b106_crc32c_u32_pure(0x2000_0000u32) == 0x20BD_8EDEu32)
+    let a = 0x1234_5678u32
+    let b = 0x9ABC_DEF0u32
+    assert(b106_crc32c_u32_pure(a ^ b) == (b106_crc32c_u32_pure(a) ^ b106_crc32c_u32_pure(b)))
+    assert(b106_crc32c_hash_input_pure(0x8000_0000u32, 4i32) == 0x8000_0000u32)
+    assert(b106_crc32c_hash_input_pure(0x8000_0000u32, 6i32) == 0u32)
+    assert(b106_crc32c_hash_input_pure(0x1234_5678u32, 6i32) == 0x0034_5678u32)
+}
+
+test "b106_pnp_and_layout_pure" {
+    assert(b106_pnp_alloc_size_pure(1u32, 0u32, 1u32) == 0x68u32)
+    assert(b106_pnp_alloc_size_pure(4u32, 0u32, 2u32) == 240u32)
+    assert(b106_pnp_share_match_pure(3u8, 3u8) == 1u8)
+    assert(b106_pnp_share_match_pure(1u8, 2u8) == 0u8)
+    assert(b106_pnp_share_match_pure(0u8, 3u8) == 1u8)
+    assert(b106_pnp_share_match_pure(3u8, 0u8) == 1u8)
+    assert(b106_sd_acl_size_pure(12u32, 12u32, 12u32) == 0x44u32)
+    assert(b106_align8_u32_pure(0x3Cu32) == 0x40u32)
+    assert(b106_align8_u32_pure(0x6Cu32) == 0x70u32)
+    assert(b106_align8_u32_pure(0x40u32) == 0x40u32)
+}
+
+test "b106_sl_etw_ppm_pure" {
+    assert(b106_sl_validate_envelope_pure(4u32, 16u32, 16u32) == 0x24u64)
+    assert(b106_sl_validate_envelope_pure(0u32, 0u32, 0xFFFF_FFE0u32) == 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert(b106_sl_validate_envelope_pure(0xFFFF_FFD1u32, 0u32, 0u32) == 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert(b106_sl_validate_envelope_pure(0u32, 0u32, 0u32) == 0x20u64)
+    assert(b106_etw_proc_flags_pure(0u64, 0x014Cu16, 0u8) == 0u32)
+    assert(b106_etw_proc_flags_pure(1u64, 0x014Cu16, 0x31u8) == 6u32)
+    assert(b106_etw_proc_flags_pure(1u64, 0x01C4u16, 0u8) == 2u32)
+    assert(b106_etw_proc_flags_pure(1u64, 0x8664u16, 0x08u8) == 0u32)
+    assert(b106_ppm_should_wait_pure(0x1900_0000u32, 3u32) == 1u32)
+    assert(b106_ppm_should_wait_pure(0x2100_0000u32, 3u32) == 0u32)
+    assert(b106_ppm_should_wait_pure(0x1800_0000u32, 3u32) == 0u32)
+    assert(b106_ppm_should_wait_pure(0x1A00_0000u32, 3u32) == 0u32)
+}
+
+
+// === batch107 tests ===
+test "b107_cc_moving_avg_and_throttle" {
+    assert(b107_cc_moving_avg_pure(400u64, 4u32, 80u64) == 380u64)
+    assert(b107_cc_moving_avg_pure(100u64, 4u32, 0u64) == 75u64)
+    assert(b107_cc_moving_avg_pure(999u64, 1u32, 42u64) == 42u64)
+    assert(b107_cc_throttle_planned_pure(0x200u32, 0x80u32, 0u32) == 0x10u32)
+    assert(b107_cc_throttle_planned_pure(0x200u32, 0x3fu32, 0u32) == 0x3fu32)
+    assert(b107_cc_throttle_planned_pure(0x0100_0200u32, 0x50u32, 0x30u32) == 0x50u32)
+    assert(b107_cc_throttle_new_cred_pure(0x50u32, 0x30u32) == 0u32)
+    assert(b107_cc_throttle_new_cred_pure(0x50u32, 0x70u32) == 0x20u32)
+}
+
+test "b107_pg_decrypt_and_rolling_key" {
+    let p = 0xFFFF_8000_0000_1000u64
+    let orig = 0x0102_0304_0506_0708u64
+    let m = 0x0000_0000_E000_6BA4u64
+    assert(b107_rotl64_pure(0x7042_898A_4089_8A41u64, 5u32) == 0x0851_3148_1131_482Eu64)
+    assert(b107_rotr64_pure(p, (p & 0x3fu64).to_u32()) == p)
+    assert(b107_pg_decrypt_v2_pure(orig, 0u64, 0u64, p) == 0x0817_0605_0483_FDFEu64)
+    assert(b107_pg_decrypt_v3_pure(orig, 0u64, 0u64, p, 0u32, p) == 0x0816_8605_0484_0DFEu64)
+    assert(b107_pg_next_key_pure(p, orig, 0u32, p, m) == 0x0003_7FFE_E000_7BA2u64)
+}
+
+test "b107_perf_hiber_sdb_iommu_kse_pure" {
+    assert(b107_perf_entries_for_procs_pure(4u16) == 15u32)
+    assert(b107_perf_entries_for_procs_pure(5u16) + b107_perf_entries_for_procs_pure(2u16) + b107_perf_entries_for_procs_pure(3u16) == 39u32)
+    assert(b107_perf_map_class_pure(2u8, 4u32, 0u8, 1u8) == 2u8)
+    assert(b107_perf_map_class_pure(2u8, 4u32, 0u8, 0u8) == 1u8)
+    assert(b107_perf_map_class_pure(2u8, 0u32, 0u8, 1u8) == 0u8)
+    assert(b107_perf_map_class_pure(2u8, 4u32, 1u8, 1u8) == 0u8)
+    assert(b107_hiber_kegd2_len_pure(0x10u32) == 0x40u64)
+    assert(b107_hiber_kegd2_len_pure(0x4000_0001u32) == 4u64)
+    assert(b107_sdb_mask_platform_pure(0x3fu32, 1u32) == 0x1bu32)
+    assert(b107_sdb_mask_platform_pure(0x3fu32, 0u32) == 0x3fu32)
+    assert(b107_sdb_custom_db_type_pure(0x8000_0005u32) == 5u32)
+    assert(b107_is_pow2_u32_pure(0u32) == 0u8)
+    assert(b107_is_pow2_u32_pure(6u32) == 0u8)
+    assert(b107_is_pow2_u32_pure(8u32) == 1u8)
+    assert(b107_encode_pci_rid_pure(0x0102u16, 0x25u8, 0x0bu8) == 0x022bu32)
+    assert(b107_irt_bounds_ok_pure(0x1feu32, 4u32, 0x100u32) == 0u8)
+    assert(b107_irt_bounds_ok_pure(0x200u32, 8u32, 0x100u32) == 1u8)
+    assert(b107_ring_next_slot_pure(63u32) == 0u32)
+    assert(b107_ring_next_slot_pure(0u32) == 1u32)
+    assert(b107_ring_next_slot_pure(0xFFFF_FFFFu32) == 0u32)
+}
+
+
+// === batch108 tests ===
+test "b108_01_wildcard_pure" {
+    assert(b108_01_validate_params_pure(0x1000u64, 0xFFFF_FFFF_FFFF_FFFFu64) == 0x8000_0006u32)
+    assert(b108_01_validate_params_pure(0u64, 0x2000u64) == 0xC000_00EFu32)
+    assert(b108_01_validate_params_pure(0x1000u64, 0u64) == 0xC000_00F1u32)
+    assert(b108_01_validate_params_pure(0x1000u64, 0x2000u64) == 0u32)
+    assert(b108_01_should_shrink_pure(16u64, 128u64, 0x20u64) == 0u32)
+    assert(b108_01_should_shrink_pure(17u64, 128u64, 0x20u64) == 1u32)
+    assert(b108_01_should_shrink_pure(32u64, 128u64, 0x20u64) == 0u32)
+    assert(b108_01_is_dot_entry_pure(2u32, 0x002Eu16, 0u16) == 1u32)
+    assert(b108_01_is_dot_entry_pure(4u32, 0x002Eu16, 0x002Eu16) == 1u32)
+    assert(b108_01_is_dot_entry_pure(6u32, 0x002Eu16, 0x002Eu16) == 0u32)
+    assert(b108_01_align_cap_pure(5u64, 16u64) == 16u64)
+    assert(b108_01_align_cap_pure(0xFFFF_FFFF_FFFF_FFFFu64, 16u64) == 0u64)
+}
+
+test "b108_02_tlv_ea_pure" {
+    assert(b108_02_tlv_step_ok_pure(0x1000u64, 8u32) == 1u32)
+    assert(b108_02_tlv_step_ok_pure(0xFFFF_FFFF_FFFF_FFFEu64, 0u32) == 0u32)
+    assert(b108_02_tlv_step_ok_pure(0xFFFF_FFFF_FFFF_FFF0u64, 0x20u32) == 0u32)
+    assert(b108_02_ea_bounds_ok_pure(0x1000u64, 25u8, 24u16, 58u32) == 1u32)
+    assert(b108_02_ea_bounds_ok_pure(0x1000u64, 25u8, 24u16, 57u32) == 0u32)
+}
+
+test "b108_03_hal_intr_pure" {
+    assert(b108_03_prio_index_pure(0x51u32) == 5u64)
+    assert(b108_03_merge_remap_word_pure(0x8000_0000u32, 0x10u32) == 0x8000_0010u32)
+    assert(b108_03_merge_remap_word_pure(0xC000_00FFu32, 0x4000_0011u32) == 0xC000_0011u32)
+    assert(b108_03_norm_polarity_pure(3u32) == 2u32)
+    assert(b108_03_norm_polarity_pure(4u32) == 1u32)
+    assert(b108_03_norm_polarity_pure(1u32) == 1u32)
+}
+
+test "b108_04_vrfy_init_pure" {
+    assert(b108_04_should_init_hook_pure(0u32) == 1u32)
+    assert(b108_04_should_init_hook_pure(0x400000u32) == 0u32)
+    assert(b108_04_bucket_tail_offset_pure(256u64) == 0x1000u64)
+}
+
+test "b108_05_pnp_trans_pure" {
+    assert(b108_05_update_best_status_pure(0i32, 0x120i32) == 0x120i32)
+    assert(b108_05_update_best_status_pure(0x120i32, 0i32) == 0x120i32)
+    assert(b108_05_update_best_status_pure(0i32, 0i32 - 1i32) == 0i32)
+    assert(b108_05_invalidation_kind_pure(1u8) == 1u32)
+    assert(b108_05_invalidation_kind_pure(3u8) == 1u32)
+    assert(b108_05_invalidation_kind_pure(7u8) == 1u32)
+    assert(b108_05_invalidation_kind_pure(2u8) == 2u32)
+    assert(b108_05_invalidation_kind_pure(4u8) == 2u32)
+    assert(b108_05_invalidation_kind_pure(6u8) == 3u32)
+    assert(b108_05_invalidation_kind_pure(5u8) == 0u32)
+}
+
+test "b108_06_dump_collect_pure" {
+    assert(b108_06_phys_desc_bytes_pure(3u32) == 0x40u64)
+    assert(b108_06_phys_desc_bytes_pure(0u32) == 0x10_0000_0010u64)
+    assert(b108_06_is_live_dump_pure(0x15Fu32, 2u64) == 1u32)
+    assert(b108_06_is_live_dump_pure(0x15Fu32, 1u64) == 0u32)
+}
+
+test "b108_07_iommu_alloc_pure" {
+    assert(b108_07_range_valid_pure(0x100000u32, 0x100000u32) == 0u32)
+    assert(b108_07_range_valid_pure(0x80u32, 0x40u32) == 0u32)
+    assert(b108_07_range_valid_pure(0u32, 0xFFu32) == 1u32)
+    assert(b108_07_table_bytes_pure(0xFFu32) == 0x60u64)
+    assert(b108_07_table_bytes_pure(0xFFFFFu32) == 0x40u64)
+    assert(b108_07_backing_bytes_pure(0x100u32) == 0x1000u64)
+    assert(b108_07_backing_bytes_pure(0x100000u32) == 0u64)
+}
+
+test "b108_08_mbr_ebr_pure" {
+    assert(b108_08_round_part_count_pure(0u32) == 0u32)
+    assert(b108_08_round_part_count_pure(3u32) == 4u32)
+    assert(b108_08_round_part_count_pure(4u32) == 4u32)
+    assert(b108_08_part_start_offset_pure(0u32, 2048u32, 9u32) == 0x100000u64)
+    assert(b108_08_part_start_offset_pure(10000u32, 63u32, 9u32) == 0x4E9E00u64)
+    assert(b108_08_is_extended_type_pure(0x05u8) == 1u32)
+    assert(b108_08_is_extended_type_pure(0x0Fu8) == 1u32)
+    assert(b108_08_is_extended_type_pure(0x07u8) == 0u32)
+    assert(b108_08_copy_len_pure(4u32) == 0x270u64)
+}
+
+
+// === batch109 tests ===
+test "batch109 xpress lz77 pure vectors" {
+    assert(b109_xpress_chunk_size_pure(0u64, 0x2000u32) == 0x2000u32)
+    assert(b109_xpress_chunk_size_pure(0x1000u64, 0x2000u32) == 0x1000u32)
+    assert(b109_xpress_chunk_size_pure(0x1000u64, 0x800u32) == 0x800u32)
+    assert(b109_xpress_decompress_pure(0u64, 0u64, 4u32, 16u32, 0u32) == 0xC0000242_00000000u64)
+    assert(b109_xpress_decompress_pure(0x1143_4241_1800_0000u64, 0u64, 9u32, 16u32, 0u32) == 7u64)
+    assert(b109_xpress_decompress_pure(0x1143_4241_1800_0000u64, 0u64, 9u32, 16u32, 1u32) == 0x0041_4342_4143_4241u64)
+    assert(b109_xpress_decompress_pure(0x0200_075A_6000_0000u64, 0u64, 8u32, 20u32, 0u32) == 13u64)
+    assert(b109_xpress_decompress_pure(0x0200_075A_6000_0000u64, 0u64, 8u32, 20u32, 1u32) == 0x5A5A_5A5A_5A5A_5A5Au64)
+    assert(b109_xpress_decompress_pure(0x0200_075A_6000_0000u64, 0u64, 8u32, 20u32, 2u32) == 0x0000_005A_5A5A_5A5Au64)
+    assert(b109_xpress_decompress_pure(0x0000_0000_8000_0000u64, 0u64, 6u32, 16u32, 0u32) == 0xC0000242_00000000u64)
+    assert(b109_xpress_decompress_pure(0x0F00_0741_4000_0000u64, 0x15FFu64, 11u32, 32u32, 0u32) == 0xC0000242_00000000u64)
+    assert(b109_xpress_decompress_pure(0x0F00_0741_6000_0000u64, 0x16FFu64, 11u32, 32u32, 0u32) == 26u64)
+    assert(b109_xpress_decompress_pure(0x0F00_0741_6000_0000u64, 0x16FFu64, 11u32, 32u32, 4u32) == 0x0000_0000_0000_4141u64)
+    assert(b109_xpress_decompress_pure(0x2100_0741_7000_0000u64, 0x0007u64, 10u32, 32u32, 0u32) == 24u64)
+    assert(b109_xpress_decompress_pure(0x2100_0741_7000_0000u64, 0x0007u64, 10u32, 32u32, 3u32) == 0x4141_4141_4141_4141u64)
+    assert(b109_xpress_decompress_pure(0x1143_4241_1800_0000u64, 0xEE00u64, 10u32, 7u32, 0u32) == 7u64)
+    assert(b109_xpress_decompress_pure(0x1143_4241_1800_0000u64, 0xEE00u64, 10u32, 8u32, 0u32) == 0xC0000242_00000000u64)
+}
+
+test "batch109 etw poet apiset pure helpers" {
+    assert(b109_etw_buf_size_pure(0x200u32) == 0x2000u32)
+    assert(b109_etw_buf_size_pure(0x201u32) == 0x4000u32)
+    assert(b109_etw_buf_size_pure(0x400u32) == 0x4000u32)
+    assert(b109_etw_buf_size_pure(0x401u32) == 0x10000u32)
+    assert(b109_etw_alloc_size_pure(8u16, 0u32, 16u32) == 0x65Au32)
+    assert(b109_etw_alloc_size_pure(2u16, 0x85008400u32, 64u32) == 0xC54u32)
+    assert(b109_etw_alloc_size_pure(8u16, 0x10000400u32, 64u32) == 0x65Au32)
+    assert(b109_poet_hash_bucket_pure(0u64, 0u32, 4u32) == 3u32)
+    assert(b109_poet_hash_bucket_pure(1u64, 0u32, 4u32) == 0u32)
+    assert(b109_poet_hash_bucket_pure(1u64, 1u32, 4u32) == 3u32)
+    assert(b109_floor_pow2_u32_pure(4u32) == 4u32)
+    assert(b109_floor_pow2_u32_pure(6u32) == 4u32)
+    assert(b109_floor_pow2_u32_pure(0x05000000u32) == 0x04000000u32)
+    assert(b109_apiset_is_api_or_ext_pure(0x2D697061u64) == 1u8)
+    assert(b109_apiset_is_api_or_ext_pure(0x2D495041u64) == 1u8)
+    assert(b109_apiset_is_api_or_ext_pure(0x2D747845u64) == 1u8)
+    assert(b109_apiset_is_api_or_ext_pure(0x2D6F6F66u64) == 0u8)
+    assert(b109_ascii_lower_pure(0x53u8) == 0x73u8)
+    assert(b109_ascii_lower_pure(0x2Du8) == 0x2Du8)
+}
+
+
+// === batch110 tests ===
+test "b110_pack15_vectors" {
+    assert(b110_pack15_w0(0u16, 1u16, 0u16, 0u16, 0u16, 0u16) == 0x0000_0004u32)
+    assert(b110_pack15_w0(1u16, 2u16, 0u16, 0u16, 0u16, 0u16) == 0x0000_0009u32)
+    assert(b110_pack15_w0(0u16, 2u16, 0u16, 0u16, 0u16, 0u16) == 0x0000_0008u32)
+    assert(b110_pack15_w0(0xFFFFu16, 0xFFFFu16, 0xFFFFu16, 0xFFFFu16, 0xFFFFu16, 0xFFFFu16) == 0x07FF_FFFFu32)
+    assert(b110_pack15_w1(0xFFFFu16, 0xFFFFu16, 0xFFFFu16) == 0x07FF_FFFFu32)
+    assert(b110_pack15_w2(0xFFFFu16, 0xFFFFu16) == 0x007F_FFFFu32)
+    assert(b110_pack15_w3(0xFFFFu16, 0xFFFFu16) == 0x07FF_FFFFu32)
+    assert(b110_pack15_w4(0xFFFFu16, 0xFFFFu16) == 0x7FFF_FFFFu32)
+    assert(b110_pack15_w4(0u16, 1u16) == 0x0000_8000u32)
+    assert(b110_pack15_w4(0u16, 0x7FFFu16) == 0x3FFF_8000u32)
+}
+
+test "b110_appcompat_and_schema_helpers" {
+    assert(b110_is_restricted_attr(0u32) == 1u32)
+    assert(b110_is_restricted_attr(1u32) == 0u32)
+    assert(b110_is_restricted_attr(2u32) == 1u32)
+    assert(b110_is_restricted_attr(20u32) == 1u32)
+    assert(b110_is_restricted_attr(21u32) == 1u32)
+    assert(b110_is_restricted_attr(25u32) == 1u32)
+    assert(b110_is_restricted_attr(26u32) == 1u32)
+    assert(b110_is_restricted_attr(27u32) == 1u32)
+    assert(b110_is_restricted_attr(32u32) == 1u32)
+    assert(b110_is_restricted_attr(35u32) == 0u32)
+    assert(b110_file_kind_value(4u32) == 1u64)
+    assert(b110_file_kind_value(5u32) == 2u64)
+    assert(b110_file_kind_value(6u32) == 3u64)
+    assert(b110_file_kind_value(1u32) == 0u64)
+    assert(b110_ascii_lower(0x41u8) == 0x61u8)
+    assert(b110_ascii_lower(0x5Au8) == 0x7Au8)
+    assert(b110_ascii_lower(0x40u8) == 0x40u8)
+    assert(b110_ascii_lower(0x2Du8) == 0x2Du8)
+    assert(b110_schemaext_byte(0u32) == 0x73u8)
+    assert(b110_schemaext_byte(9u32) == 0x2du8)
+}
+
+test "b110_power_and_sched_math" {
+    assert(b110_div_10m_u64(0u64) == 0u64)
+    assert(b110_div_10m_u64(9_999_999u64) == 0u64)
+    assert(b110_div_10m_u64(10_000_000u64) == 1u64)
+    assert(b110_div_10m_u64(1_000_000_000u64) == 100u64)
+    assert(b110_div_10m_u64(0xFFFF_FFFF_FFFF_FFFFu64) == 1_844_674_407_370u64)
+    assert(b110_udiv_u32(10u32 + 0xb3u32, 10u32) == 18u32)
+    assert(b110_udiv_u32(10u32 + 0x3bu32, 10u32) == 6u32)
+    assert(b110_udiv_u32(1u32 + 0xb3u32, 1u32) == 180u32)
+    assert(b110_udiv_u32(0xFFFF_FFFFu32, 0xFFFF_FFFFu32) == 1u32)
+    assert(b110_ror_u32(0x100u32, 8u32) == 1u32)
+    assert(b110_ror_u32(0x300u32, 9u32) == 0x8000_0001u32)
+    assert(b110_ror_u32(0x300u32, 0u32) == 0x300u32)
+    assert(b110_ctz_u32(0x100u32) == 8u32)
+    assert(b110_ctz_u32(1u32) == 0u32)
+    assert(b110_ctz_u32(0x8000_0000u32) == 31u32)
+    assert(b110_next_scan_prio(8u32, 15u32, 0u32) == 9u32)
+    assert(b110_next_scan_prio(9u32, 0u32, 1u32) == 8u32)
+    assert(b110_next_scan_prio(8u32, 15u32, 1u32) == 8u32)
+}
+
+
+// === batch111 tests ===
+test "b111_punycode_helpers" {
+    assert(b111_punycode_threshold(36i32, 72i32) == 1i32)
+    assert(b111_punycode_threshold(108i32, 72i32) == 26i32)
+    assert(b111_punycode_threshold(80i32, 72i32) == 8i32)
+    assert(b111_punycode_encode_digit(0i32) == 0x61u16)
+    assert(b111_punycode_encode_digit(19i32) == 0x74u16)
+    assert(b111_punycode_encode_digit(25i32) == 0x7au16)
+    assert(b111_punycode_encode_digit(26i32) == 0x30u16)
+    assert(b111_punycode_encode_digit(35i32) == 0x39u16)
+}
+
+test "b111_glyph_math" {
+    assert(b111_round26_6(0x60i32) == 2i32)
+    assert(b111_round26_6(0x80i32) == 2i32)
+    assert(b111_round26_6(0x1fi32) == 0i32)
+    assert(b111_round26_6(0x20i32) == 1i32)
+    assert(b111_round26_6(0i32 - 0x20i32) == 0i32)
+    assert(b111_signum_i32(5i32) == 1i32)
+    assert(b111_signum_i32(0i32 - 5i32) == (0i32 - 1i32))
+    assert(b111_signum_i32(0i32) == 0i32)
+}
+
+test "b111_sched_and_diag_helpers" {
+    assert(b111_rel_weight(100u32, 50u32) == 256u32)
+    assert(b111_rel_weight(50u32, 50u32) == 128u32)
+    assert(b111_rel_weight(200u32, 100u32) == 256u32)
+    assert(b111_ctz_u64(0u64) == 64u32)
+    assert(b111_ctz_u64(1u64) == 0u32)
+    assert(b111_ctz_u64(0xfffffffffffffff8u64) == 3u32)
+    assert(b111_ctz_u64(0x8000000000000000u64) == 63u32)
+    assert(b111_pack_diag_entry(0xffff800012345678u64, 0x1801u64, 1u32, 2u8, 0x10u64, 1u8, 0u8, 0u8) == 0xffff80001234595bu64)
+    assert(b111_pack_diag_entry(0x0000000100002abcu64, 0u64, 0u32, 0u8, 0x30u64, 0u8, 0u8, 0u8) == 0x0000000100002205u64)
+}
+
+test "b111_ws_and_dma_helpers" {
+    assert(b111_ws_t1(0x100000u64) == 0x8000u64)
+    assert(b111_ws_t2(0x100000u64) == 0x4800u64)
+    assert(b111_ws_t3(0x8000u64) == 0x2000u64)
+    assert(b111_ws_target_rate(0x100000u64) == 1048u64)
+    assert(b111_ws_min(0x100000u64, 0u64, 0x8000u64) == 0x10000u64)
+    assert(b111_ws_max(0x100000u64, 0u64, 0x10000u64) == 0x20000u64)
+    assert(b111_ws_t1(1u64) == 0x480u64)
+    assert(b111_ws_t2(1u64) == 0x121u64)
+    assert(b111_ws_t3(0x480u64) == 0x121u64)
+    assert(b111_ws_target_rate(1u64) == 1u64)
+    assert(b111_ws_min(1u64, 0u64, 0x480u64) == 1u64)
+    assert(b111_ws_max(1u64, 0u64, 1u64) == 1u64)
+    assert(b111_ws_min(0x481u64, 0u64, 0x480u64) == 1u64)
+    assert(b111_ws_t1(0x21000u64) == 0x1080u64)
+    assert(b111_ws_t2(0x21000u64) == 0x1080u64)
+    assert(b111_ws_t3(0x1080u64) == 0x420u64)
+    assert(b111_ws_target_rate(0x21000u64) == 135u64)
+    assert(b111_bsr_u64(0u64) == 0xffffffffu32)
+    assert(b111_bsr_u64(0x100000000u64) == 32u32)
+    assert(b111_dma_max_bits(0u32, 48u8, 0x100000000u64) == 34u8)
+    assert(b111_dma_max_bits(2u32, 48u8, 0x100000000u64) == 48u8)
+    assert(b111_dma_limit_mask(48u8) == 0x0000ffffffffffffu64)
+    assert(b111_dma_limit_mask(64u8) == 0xffffffffffffffffu64)
+    assert(b111_dma_effective_bits(0u64) == 0x100u32)
+    assert(b111_dma_effective_bits(0x0000ffffffffffffu64) == 48u32)
+}
+
+
+// === batch112 tests ===
+test "b112_leaf_and_unicode_clamp" {
+    assert(b112_is_8byte_leaf(0x666cu16))
+    assert(b112_is_8byte_leaf(0x686cu16))
+    assert(b112_is_8byte_leaf(0x696cu16) == false)
+    assert(b112_is_8byte_leaf(0x646cu16) == false)
+    assert(b112_clamp_unicode_bytes(0u64) == 0u16)
+    assert(b112_clamp_unicode_bytes(12u64) == 24u16)
+    assert(b112_clamp_unicode_bytes(0x7ffeu64) == 0xfffcu16)
+    assert(b112_clamp_unicode_bytes(0x7fffu64) == 0xfffcu16)
+    assert(b112_clamp_unicode_bytes(0x10000u64) == 0xfffcu16)
+}
+
+test "b112_pg_decrypt_and_key_schedule" {
+    let bp: u64 = 0xFFFF800000000000u64
+    let k0: u64 = b112_ror64(bp, bp.to_u32() & 0x3fu32)
+    assert(k0 == bp)
+    let v0: u64 = b112_pg_decrypt_v(0u64, k0, 0u64, 0u64)
+    assert(v0 == 0x000000000080FFFFu64)
+    assert(v0 + bp == 0xFFFF80000080FFFFu64)
+    let k1: u64 = b112_pg_next_key(k0, 0u64, 0u32, bp, 0x77d0u64)
+    assert(k1 == 0x43FF7E00000077D6u64)
+    assert(b112_rol64(0x042898a40898a417u64, 1u32) == 0x085131481131482eu64)
+    assert((0x6244935fad1b6ff5u64 ^ 0x6a15a217bc2a27dbu64) == 0x085131481131482eu64)
+    assert(b112_pg_next_key(0u64, 0u64, 201u32, 0u64, 0u64) == 0xB000000007FFFFF9u64)
+}
+
+test "b112_sl_numa_and_etw_helpers" {
+    assert(b112_sl_hdr_overflow(0x10u32, 0x20u32) == false)
+    assert(b112_sl_hdr_overflow(0xFFFFFFD0u32, 0u32))
+    assert(b112_sl_hdr_overflow(0xFFFFFFCCu32, 0u32))
+    assert(b112_sl_hdr_overflow(0xFFFFFFCBu32, 0u32) == false)
+    assert(b112_sl_hdr_overflow(0xFFFFFFCBu32, 1u32))
+    assert(b112_sl_tag_status(0i32) == 0x10000000u32)
+    assert(b112_numa_proc_class(1u8) == 1u32)
+    assert(b112_numa_proc_class(0u8) == 2u32)
+    assert(b112_numa_proc_class(2u8) == 2u32)
+    assert((b112_etw_hash(0u64, 0u32) & 3u32) == 3u32)
+    assert((b112_etw_hash(1u64, 4u32) & 3u32) == 3u32)
+    assert((b112_etw_hash(1u64, 0u32) & 3u32) == 0u32)
+    assert(b112_etw_round_down_cap(4u32) == 4u32)
+    assert(b112_etw_round_down_cap(6u32) == 4u32)
+    assert(b112_etw_round_down_cap(15u32) == 8u32)
+    assert(b112_etw_round_down_cap(0x04000000u32) == 0x04000000u32)
+    assert(b112_etw_round_down_cap(0x08000000u32) == 0x04000000u32)
+    assert(b112_etw_round_down_cap(0xFFFFFFFFu32) == 0x04000000u32)
+}
+
+
+// === batch113 tests ===
+test "b113_bgfx_scale_us" {
+    assert(b113_scale_us(250000i64, 10000000i64) == 0x61A8u32)
+    let max_bits: u64 = 0x7FFFFFFFFFFFFFFFu64
+    assert(b113_scale_us(max_bits.to_i64(), 0x100000000i64) == 0u32)
+    assert(b113_scale_us(max_bits.to_i64(), 1000i64) == 0xFFFFFC18u32)
+}
+
+test "b113_sl_sizes_and_hresult" {
+    assert(b113_sl_hresult_from_nt(0u32) == 0x10000000u32)
+    assert(b113_sl_hresult_from_nt(0xC00000BBu32) == 0xD00000BBu32)
+    let p0: u64 = b113_sl_validate_sizes_part1(0u32)
+    assert((p0 >> 32u64).to_u32() == 32u32)
+    assert(b113_sl_validate_sizes_part2(p0.to_u32(), 0u32, 0u32) == 1u32)
+    let p16: u64 = b113_sl_validate_sizes_part1(16u32)
+    assert((p16 >> 32u64).to_u32() == 48u32)
+    assert(b113_sl_validate_sizes_part2(p16.to_u32(), 0xFFFFFFE0u32, 0u32) == 0u32)
+    assert(b113_sl_validate_sizes_part1(0xFFFFFFF0u32) == 0xFFFFFFFFFFFFFFFFu64)
+}
+
+test "b113_numa_mtype_and_reserve" {
+    assert(b113_is_excluded_mtype(3u32) == 1u32)
+    assert(b113_is_excluded_mtype(6u32) == 1u32)
+    assert(b113_is_excluded_mtype(22u32) == 1u32)
+    assert(b113_is_excluded_mtype(23u32) == 1u32)
+    assert(b113_is_excluded_mtype(30u32) == 1u32)
+    assert(b113_is_excluded_mtype(31u32) == 1u32)
+    assert(b113_is_excluded_mtype(32u32) == 1u32)
+    assert(b113_is_excluded_mtype(34u32) == 1u32)
+    assert(b113_is_excluded_mtype(38u32) == 1u32)
+    assert(b113_is_excluded_mtype(39u32) == 1u32)
+    assert(b113_is_excluded_mtype(40u32) == 1u32)
+    assert(b113_is_excluded_mtype(42u32) == 1u32)
+    assert(b113_is_excluded_mtype(44u32) == 1u32)
+    assert(b113_is_excluded_mtype(2u32) == 0u32)
+    assert(b113_is_excluded_mtype(5u32) == 0u32)
+    assert(b113_is_excluded_mtype(24u32) == 0u32)
+    assert(b113_is_excluded_mtype(45u32) == 0u32)
+    assert(b113_numa_reserve(0x500000u64) == 0x100000u64)
+    assert(b113_numa_reserve(0x4000000u64) == 0x300000u64)
+}
+
+test "b113_iommu_range_and_chunks" {
+    assert(b113_iommu_validate_range(0x50u32, 0x40u32) == 0u32)
+    assert(b113_iommu_validate_range(0u32, 0x100000u32) == 0u32)
+    assert(b113_iommu_validate_range(0u32, 0xFFFFFu32) == 1u32)
+    assert(b113_iommu_num_chunks(0x100000u32) == 0u32)
+    assert(b113_iommu_obj_bytes(0x100000u32) == 0x40u32)
+    assert(b113_iommu_dir_bytes(0x100000u32) == 0u32)
+    assert(b113_iommu_num_chunks(0x80u32) == 2u32)
+    assert(b113_iommu_obj_bytes(0x80u32) == 0x50u32)
+    assert(b113_iommu_dir_bytes(0x80u32) == 0x1000u32)
+}
+
+test "b113_dif_cfg" {
+    assert(b113_dif_cfg_valid(0u32) == 0u32)
+    assert(b113_dif_cfg_valid(0xFFFFFFFFu32) == 0u32)
+    assert(b113_dif_cfg_valid(0x300u32) == 1u32)
+    assert(b113_dif_cfg_count(0x300u32) == 64u32)
+}
+
+test "b113_ob_directory_hash" {
+    let h1: u32 = b113_ob_scalar_mix(0u32, 0x0041u16)
+    let h2: u32 = b113_ob_scalar_mix(h1, 0x0042u16)
+    let h3: u32 = b113_ob_scalar_mix(h2, 0x0030u16)
+    assert(h3 == 0x00000431u32)
+    assert(b113_ob_bucket(h3) == 0u8)
+    let swar1: u64 = b113_ob_swar_ascii_step(0u64, 0x0021003000620041u64)
+    let fold1: u32 = b113_ob_fold_hash(swar1)
+    assert(fold1 == 0x00430051u32)
+    assert(b113_ob_bucket(fold1) == 18u8)
+    let mix2: u64 = b113_ob_mix_w4(0u64, 0x002100C900410030u64)
+    let fold2: u32 = b113_ob_fold_hash(mix2)
+    assert(fold2 == 0x006200F9u32)
+    assert(b113_ob_bucket(fold2) == 21u8)
+}
+
+
+// === batch114 tests ===
+test "b114_hive_helpers" {
+    assert(b114_hive_validate_args(0u32, 0u32, 0u32, 1u32, 0u32) == 1u32)
+    assert(b114_hive_validate_args(4u32, 1u32, 2u32, 8u32, 1u32) == 1u32)
+    assert(b114_hive_validate_args(2u32, 0u32, 0u32, 1u32, 1u32) == 0u32)
+    assert(b114_hive_validate_args(5u32, 0u32, 0u32, 1u32, 1u32) == 0u32)
+    assert(b114_hive_validate_args(0u32, 4u32, 0u32, 1u32, 0u32) == 0u32)
+    assert(b114_hive_validate_args(0u32, 0u32, 3u32, 1u32, 0u32) == 0u32)
+    assert(b114_hive_validate_args(0u32, 0u32, 0u32, 0u32, 0u32) == 0u32)
+    assert(b114_hive_validate_args(0u32, 0u32, 0u32, 9u32, 0u32) == 0u32)
+    assert(b114_hive_validate_args(1u32, 0u32, 0u32, 1u32, 0u32) == 0u32)
+    assert(b114_hive_map_file_type(0u32) == 0u32)
+    assert(b114_hive_map_file_type(1u32) == 1u32)
+    assert(b114_hive_map_file_type(2u32) == 4u32)
+    assert(b114_hive_align_mask(1u32) == 0x1FFu64)
+    assert(b114_hive_align_mask(2u32) == 0x3FFu64)
+    assert(b114_hive_align_mask(3u32) == 0x5FFu64)
+    assert(b114_hive_align_mask(8u32) == 0xFFFu64)
+    assert(b114_hive_pack_version(1u32, 5u32) == 5u32)
+    assert(b114_hive_pack_version(2u32, 3u32) == 0x1003u32)
+    assert(b114_hive_header_fields_valid(0x6667_6572u32, 0u32, 1u32, 1u32, 3u32, 0x1000u32) == 1u32)
+    assert(b114_hive_header_fields_valid(0x6667_6572u32, 0u32, 1u32, 1u32, 2u32, 0x1000u32) == 0u32)
+    assert(b114_hive_header_fields_valid(0x6667_6572u32, 0u32, 1u32, 1u32, 7u32, 0x1000u32) == 0u32)
+    assert(b114_hive_header_fields_valid(0x6667_6572u32, 0u32, 1u32, 1u32, 6u32, 0x7FFF_E001u32) == 0u32)
+}
+
+test "b114_etw_and_ab_helpers" {
+    assert(b114_etw_unpack_aac9(0x6Du8, 0u32) == 1u32)
+    assert(b114_etw_unpack_aac9(0x6Du8, 1u32) == 0u32)
+    assert(b114_etw_unpack_aac9(0x6Du8, 2u32) == 1u32)
+    assert(b114_etw_unpack_aac9(0x6Du8, 3u32) == 1u32)
+    assert(b114_etw_unpack_aac9(0x6Du8, 4u32) == 0u32)
+    assert(b114_etw_unpack_aac9(0x6Du8, 5u32) == 3u32)
+    assert(b114_ab_candidates(2u8, 0u16, 0u16) == 3u32)
+    assert(b114_ab_candidates(32u8, 0u16, 0u16) == 0xFFFF_FFFFu32)
+    assert(b114_ab_candidates(4u8, 1u16, 4u16) == 10u32)
+    assert(b114_bsr32(1u32) == 0u32)
+    assert(b114_bsr32(3u32) == 1u32)
+    assert(b114_bsr32(0x8000_0000u32) == 31u32)
+    assert(b114_ab_wait_breaks(0u8) == 0u32)
+    assert(b114_ab_wait_breaks(1u8) == 1u32)
+    assert(b114_ab_wait_breaks(2u8) == 0u32)
+    assert(b114_ab_wait_breaks(3u8) == 1u32)
+    assert(b114_ab_wait_breaks(6u8) == 1u32)
+    assert(b114_ab_wait_breaks(7u8) == 0u32)
+}
+
+test "b114_notify_claim_part_pnp_helpers" {
+    assert(b114_notify_cleanup_skip(0x0002_0001u32, 0u32) == 0u32)
+    assert(b114_notify_cleanup_skip(0x0002_0001u32, 1u32) == 1u32)
+    assert(b114_notify_cleanup_skip(1u32, 0u32) == 1u32)
+    assert(b114_max_u64(70u64, 0x208u64) == 0x208u64)
+    assert(b114_max_u64(0x400u64, 0x208u64) == 0x400u64)
+    assert(b114_claim_header_size(0u32) == 0x14u64)
+    assert(b114_claim_header_size(1u32) == 0x14u64)
+    assert(b114_claim_header_size(2u32) == 0x18u64)
+    assert(b114_claim_header_size(0x4000_0001u32) > 0xFFFF_FFFFu64)
+    assert(b114_claim_align4(46u32) == 48u64)
+    assert(b114_claim_align4(31u32) == 32u64)
+    assert(b114_claim_align4(0xFFFF_FFFEu32) > 0xFFFF_FFFFu64)
+    assert(b114_part_select_r14(0x00u32) == 0u64)
+    assert(b114_part_select_r14(0x05u32) == 0x40000u64)
+    assert(b114_part_select_r14(0x40u32) == 0x40000u64)
+    assert(b114_part_select_r14(0x60u32) == 0x200u64)
+    assert(b114_pnp_uses_bit5_clear(0x0004_0420u32, 0x02u8) == 1u32)
+    assert(b114_pnp_uses_bit5_clear(0x0004_0020u32, 0x02u8) == 0u32)
+    assert(b114_pnp_uses_bit5_clear(0x0004_0420u32, 0x00u8) == 0u32)
+}
+
+
+// === batch115 tests ===
+test "b115_seg_flags_and_lfh_decode" {
+    assert(b115_seg_flags(1u8, 0u32) == 0u32)
+    assert(b115_seg_flags(2u8, 0u32) == 0x10u32)
+    assert(b115_seg_flags(3u8, 0x06000000u32) == 0x14u32)
+    assert(b115_seg_flags(5u8, 0x04000000u32) == 0x4u32)
+    assert(b115_decode_lfh_fn(0x1000u64, (0x1000u64 ^ 0x5555u64) ^ 0x140123456u64, 0x5555u64) == 0x140123456u64)
+}
+
+test "b115_hiber_sizing" {
+    assert(b115_hiber_io_pages(0x20000u32, 0u32) == 0x20u32)
+    assert(b115_hiber_io_pages(0x2000u32, 0u32) == 0x10u32)
+    assert(b115_hiber_io_pages(0x2000u32, 1u32) == 2u32)
+    assert(b115_hiber_io_pages(0u32, 1u32) == 1u32)
+    assert(b115_hiber_io_pages(0x200000u32, 0u32) == 0x100u32)
+    assert(b115_hiber_io_buf_size(0x20000u32, 4u32) == 0x260000u32)
+    assert(b115_hiber_extra_bytes(0x3ffu64) == 2u64)
+    assert(b115_hiber_extra_bytes(0x5ffu64) == 4u64)
+}
+
+test "b115_xstate_helpers" {
+    assert(b115_xstate_merge_mask(0x1u64, 0x2u64, 0x2u64) == 0x3u64)
+    assert(b115_xstate_merge_mask(0x7u64, 0x6u64, 0x2u64) == 0x3u64)
+    assert(b115_xstate_align_off(0x340u32, true) == 0x340u32)
+    assert(b115_xstate_align_off(0x341u32, true) == 0x380u32)
+    assert(b115_xstate_align_off(0x341u32, false) == 0x341u32)
+    assert(b115_min_u32(17u32, 16u32) == 16u32)
+    assert(b115_max_u32(0x1001u32, 0x800u32) == 0x1001u32)
+    assert(b115_max_u8(3u8, 7u8) == 7u8)
+}
+
+
+// === batch116 tests ===
+test "b116_rsa_flags_and_scratch" {
+    assert(b116_rsa_validate_flags(0x00001200u32) == 0u32)
+    assert(b116_rsa_validate_flags(0x00000100u32) == 0u32)
+    assert(b116_rsa_validate_flags(0x00001001u32) == 0u32)
+    assert(b116_rsa_validate_flags(0x00001100u32) == 1u32)
+    assert(b116_rsa_validate_flags(0x00001000u32) == 1u32)
+    assert(b116_rsa_validate_flags(0x00002300u32) == 1u32)
+    assert(b116_rsa_pub_scratch_size(4u32) == 0x4c0u32)
+    assert(b116_rsa_priv_base_sel(4u32) == 0xec0u32)
+    assert(b116_rsa_priv_exp_blk(2048u32) == 0x400u32)
+    assert(b116_rsa_priv_exp_blk(2049u32) == 0x500u32)
+    assert(b116_rsa_priv_exp_m4(4u32) == 0x4640u64)
+    assert(b116_rsa_priv_exp_s(4u32) == 0x4640u32)
+}
+
+test "b116_btree_segmented_table" {
+    assert(b116_bsr_u32(1u32) == 0u32)
+    assert(b116_bsr_u32(2u32) == 1u32)
+    assert(b116_bsr_u32(5u32) == 2u32)
+    assert(b116_bsr_u32(0x10000u32) == 16u32)
+    assert(b116_bsr_u32(0x80000000u32) == 31u32)
+    assert(b116_seg_sub_idx(21u32, 2u32) == 2u64)
+    assert(b116_seg_slot_off(21u32, 3u32, 16u32, 32u32) == 48u64)
+    assert(b116_seg_slot_off(22u32, 3u32, 16u32, 32u32) == 64u64)
+}
+
+test "b116_lznt1_and_sdb" {
+    assert(b116_lznt1_pack_token(1u16, 0u16, 3u32, 12u8) == 0x0000u16)
+    assert(b116_lznt1_pack_token(10u16, 5u16, 6u32, 12u8) == 0x4003u16)
+    assert(b116_lznt1_chunk_header(7u32, 1u32) == 0xB004u16)
+    assert(b116_lznt1_chunk_header(8u32, 1u32) == 0xB005u16)
+    assert(b116_lznt1_chunk_header(6u32, 0u32) == 0x3003u16)
+    assert(b116_sdb_size_valid(0x29u64) == 0u32)
+    assert(b116_sdb_size_valid(0x2au64) == 1u32)
+    assert(b116_sdb_size_valid(0x1000u64) == 1u32)
+    assert(b116_sdb_size_valid(0x0FFFFFFFu64) == 1u32)
+    assert(b116_sdb_size_valid(0x10000000u64) == 0u32)
+    assert(b116_sdb_size_valid(0x10000001u64) == 0u32)
+}
+
+
+// === batch117 tests ===
+test "b117_ldr_and_vrf_helpers" {
+    assert(b117_calc_bitmap_bytes(0x10500u32) == 24u64)
+    assert(b117_calc_bitmap_bytes(0u32) == 16u64)
+    assert(b117_calc_bitmap_bytes(0x40000u32) == 24u64)
+    assert(b117_calc_bitmap_bytes(0x40001u32) == 32u64)
+    assert(b117_align_full_name_len(20u16) == 24u64)
+    assert(b117_align_full_name_len(0u16) == 8u64)
+    assert(b117_clamp_vrf_opt(2u32) == 0x100u32)
+    assert(b117_clamp_vrf_opt(3u32) == 3u32)
+    assert(b117_clamp_vrf_opt(0x201u32) == 0x200u32)
+    assert(b117_is_vrf_delim(0x0000u16) == 1u8)
+    assert(b117_is_vrf_delim(0x0009u16) == 1u8)
+    assert(b117_is_vrf_delim(0x000Au16) == 1u8)
+    assert(b117_is_vrf_delim(0x000Du16) == 1u8)
+    assert(b117_is_vrf_delim(0x0020u16) == 1u8)
+    assert(b117_is_vrf_delim(0x3000u16) == 1u8)
+    assert(b117_is_vrf_delim(0x002Au16) == 0u8)
+    assert(b117_is_vrf_delim(0x0041u16) == 0u8)
+}
+
+test "b117_timer_pf_and_huge_pfn_helpers" {
+    assert(b117_rotr64(0x0000_0000_0000_0008u64, 2u32) == 2u64)
+    assert(b117_ctz64(0x0000_0000_0000_0008u64) == 3u32)
+    assert(b117_ctz64(0x8000_0000_0000_0000u64) == 63u32)
+    assert(b117_select_proc_idx(0x8u64, 1u8, 2u8) == 67u32)
+    assert(b117_select_proc_idx(0x2u64, 0u8, 3u8) == 1u32)
+    assert(b117_timer_bucket_offset(0u16, 5u32) == 0x2A0u64)
+    assert(b117_pack_pf_iobuf_flags(5u32, 2u32) == 0x55u64)
+    assert(b117_huge_list_type(0x10u32) == 1u32)
+    assert(b117_huge_list_type(0x5u32) == 0u32)
+    assert(b117_huge_list_type(0x4u32) == 5u32)
+    assert(b117_pack_huge_key(2u32, 1u8, 5u8, 1u32) == 0x0014_0505u32)
+    assert(b117_pack_head_empty(0x8u64, 0x15u64) == 0x0000_02A0_000A_8008u64)
+    assert(b117_pack_head_nonempty(0x0000_02A0_000A_8008u64, 0x20u64) == 0x0000_02A0_0010_0008u64)
+    assert(b117_pack_entry_blink(0x32u64, 0x20u64) == 0x0000_0400_0000_0032u64)
+}
+
+
+// === batch118 tests ===
+test "batch118 pure helpers" {
+    assert(b118_sl_calc_frame9_pure(0u32, 0x10u32, 0x20u32) == 0x20u64)
+    assert(b118_sl_calc_frame9_pure(0x100u32, 0u32, 0u32) == 0x120u64)
+    assert(b118_sl_calc_frame9_pure(0u32, 0x10u32, 0xFFFF_FFC0u32) == 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert(b118_sl_calc_frame9_pure(0xFFFF_FFFCu32, 0u32, 0u32) == 0xFFFF_FFFF_FFFF_FFFFu64)
+    assert(b118_sl_check_frame1_pure(0x10u32, 0x20u32) == 1u8)
+    assert(b118_sl_check_frame1_pure(0xFFFF_F800u32, 0u32) == 0u8)
+    assert(b118_ap_kpcr_len_pure(0u32) == 0x15000u64)
+    assert(b118_upcase_ascii_pure(0x61u16) == 0x41u16)
+    assert(b118_upcase_ascii_pure(0x7au16) == 0x5au16)
+    assert(b118_upcase_ascii_pure(0x41u16) == 0x41u16)
+    assert(b118_bsr_u32_pure(1u32) == 0u32)
+    assert(b118_bsr_u32_pure(0x1FFFFu32) == 16u32)
+    assert(b118_bsr_u32_pure(0x8000_0000u32) == 31u32)
+    assert(b118_het_scale_shift_pure(2000u64) == 0u32)
+    assert(b118_het_scale_shift_pure(0x0001_0000_0000_0000u64) == 2u32)
+    assert(b118_het_rel_q16_pure(1000u64, 2000u64) == 0x8000u64)
+    assert(b118_het_rel_q16_pure(2000u64, 2000u64) == 0x10000u64)
+    assert(b118_het_rel_q16_pure(0u64, 2000u64) == 1u64)
+    assert(b118_het_ref_q16_pure(4000u32, 1000u64, 2000u32, 2000u64) == 0x10000u64)
+}
+
+
+// === batch119 tests ===
+test "b119_hash_and_record_packing" {
+    assert((b119_hash_key(1u64) & 0xFFu64) == 0x5Cu64)
+    assert((b119_hash_key(1u64) & 0xFu64) == 0xCu64)
+    assert((b119_hash_key(0x1000u64) & 0xFu64) == 0xFu64)
+    assert(b119_pack_case3a(0x0000000123456200u64, 0x23456200u32, 0u64, 0xAAAAAAAAAAAAA5A0u64) == 0x00000001234565A5u64)
+    assert(b119_pack_case3a(0x0000000000050000u64, 0x00050000u32, 2u64, 0u64) == 0x0000000000050011u64)
+    assert(b119_pack_case3b(0x123456789ABCD601u64, 0x9ABCD601u32) == 0x00000006789ABCDCu64)
+}
+
+test "b119_telemetry_mdl_and_limits" {
+    assert(b119_pack_telemetry_byte(3u8, 37u8) == 0x4Bu8)
+    assert(b119_pack_telemetry_byte(0u8, 0u8) == 0u8)
+    assert(b119_mdl_hiber_size(0u32) == 0x30u64)
+    assert(b119_mdl_hiber_size(0x1001u32) == 0x40u64)
+    assert(b119_mdl_hiber_size(0x2001u32) == 0x48u64)
+    assert(b119_check_limits_overflow(0x100u32, 0x200u32) == 0u32)
+    assert(b119_check_limits_overflow(0xFFFFF000u32, 0u32) == 1u32)
+    assert(b119_check_limits_overflow(0xFFFFEFBDu32, 0u32) == 1u32)
+    assert(b119_check_limits_overflow(0u32, 0xFFFFF000u32) == 1u32)
+}
+
+test "b119_scheduler_and_wmi_helpers" {
+    assert(b119_bsr_u32(4u32) == 2u32)
+    assert(b119_bsr_u32(9u32) == 3u32)
+    assert(b119_bsr_u32(0x80000000u32) == 31u32)
+    assert(b119_select_perf_bucket(50u32, 50u16, 100u16, 150u16) == 0u32)
+    assert(b119_select_perf_bucket(100u32, 50u16, 100u16, 150u16) == 1u32)
+    assert(b119_select_perf_bucket(150u32, 50u16, 100u16, 150u16) == 2u32)
+    assert(b119_select_perf_bucket(151u32, 50u16, 100u16, 150u16) == 3u32)
+    assert(b119_epoch_advance_pack(13u32, 10u32, 5u32) == (13u64 | (0x29u64 << 32u64)))
+    assert(b119_epoch_advance_pack(50u32, 10u32, 0xFFu32) == (50u64 | (1u64 << 32u64)))
+    assert(b119_qos_index(3u32, 100000000u32, 50000000u32, 100000000u32, 4u32, 2u32) == 30u32)
+    assert(b119_qos_index(3u32, 99999999u32, 50000000u32, 100000000u32, 4u32, 2u32) == 26u32)
+    assert(b119_wmi_guid_should_skip(0x10000u32) == 1u32)
+    assert(b119_wmi_guid_should_skip(0x80000u32) == 1u32)
+    assert(b119_wmi_guid_should_skip(0x81000u32) == 0u32)
+    assert(b119_wmi_guid_should_skip(0u32) == 0u32)
+}
+
+
+// === batch120 tests ===
+test "t_b120_align4" {
+    assert(b120_align4(0u32) == 0u32)
+    assert(b120_align4(1u32) == 4u32)
+    assert(b120_align4(4u32) == 4u32)
+    assert(b120_align4(10u32) == 12u32)
+}
+
+test "b120_h31_math_vectors" {
+    assert(b120_rol64(5u64, 4u32) == 0x50u64)
+    assert(b120_rol64(1u64, 61u32) == 0x2000000000000000u64)
+    assert(b120_rol64(0x80u64, 17u32) == 0x01000000u64)
+    assert(b120_mul64_hi(0x7010008004002001u64, 0x01000080u64) == 0x0000000000701038u64)
+    assert(b120_mul64_hi(0xffffffffffffffffu64, 0xffffffffffffffffu64) == 0xfffffffffffffffeu64)
+    assert(b120_h31_next_rot(5u32, 0x80u64, 0u64) == 0x3du32)
+    assert(b120_h31_next_rot(0u32, 0u64, 0u64) == 1u32)
+    assert(b120_h31_fold(0x50u64) == 0x50u32)
+    assert(b120_h31_fold(0xC000000080000001u64) == 3u32)
+    assert(b120_h31_fold(0x2000000000000000u64) == 0x40000000u32)
+}
+
+test "b120_dma_bounds_and_clamp" {
+    assert(b120_dma_clamp_len(0x10f00u64, 0x400u32, 0u8) == 0x100u32)
+    assert(b120_dma_clamp_len(0x10f00u64, 0x400u32, 1u8) == 0x400u32)
+    assert(b120_dma_clamp_len(0x10f00u64, 0x80u32, 0u8) == 0x80u32)
+    assert(b120_dma_first_overrun_crosses_page(0x200u32, 0x200u32, 0x100u64) == 0u32)
+    assert(b120_dma_first_overrun_crosses_page(0x1200u32, 0x1200u32, 0x100u64) == 1u32)
+    assert(b120_dma_chain_overrun_crosses_page(0x200u32, 0x180u32, 0x100u32) == 0u32)
+    assert(b120_dma_chain_overrun_crosses_page(0x1200u32, 0x1100u32, 0x100u32) == 1u32)
+}
+
+test "b120_kse_ring_and_mm_flush_helpers" {
+    assert(b120_kse_ring_slot(0u32) == 1u64)
+    assert(b120_kse_ring_slot(62u32) == 63u64)
+    assert(b120_kse_ring_slot(63u32) == 0u64)
+    assert(b120_kse_ring_slot(0xffffffffu32) == 0u64)
+    assert(b120_mm_map_flush_flags(0x12860000u32) == 0x9du32)
+    assert(b120_mm_map_flush_flags(0x1a860000u32) == 0x8du32)
+    assert(b120_mm_map_flush_flags(0u32) == 0u32)
+    assert(b120_mm_map_flush_flags(0xffffffffu32) == 0xcfu32)
+    assert(b120_sar64_16(0xffffffff00120000u64) == 0xffffffffffff0012u64)
+    assert(b120_sar64_16(0x0000123456780000u64) == 0x0000000012345678u64)
+}
+
+
+// === batch121 tests ===
+test "b121_sls_and_status_helpers" {
+    assert(!b121_nt_err(0u32))
+    assert(!b121_nt_err(0x7fffffffu32))
+    assert(b121_nt_err(0x80000005u32))
+    assert(b121_nt_err(0xc000000du32))
+    assert(b121_sls_signing_level(0u32) == 0u8)
+    assert(b121_sls_signing_level(1u32) == 0u8)
+    assert(b121_sls_signing_level(2u32) == 6u8)
+    assert(b121_sls_signing_level(3u32) == 6u8)
+    assert(b121_sls_signing_level(4u32) == 0u8)
+}
+
+test "b121_reg_and_pnp_helpers" {
+    assert(b121_reg_is_sentinel(0u64, 0u32))
+    assert(b121_reg_is_sentinel(0u64, 0x02u32))
+    assert(!b121_reg_is_sentinel(1u64, 0u32))
+    assert(!b121_reg_is_sentinel(0u64, 0x20u32))
+    assert(!b121_reg_is_sentinel(0u64, 0x01u32))
+    assert(b121_reg_direct_invalid(1u64, 0x20u32, 0x100u64))
+    assert(b121_reg_direct_invalid(0u64, 0x21u32, 0x100u64))
+    assert(b121_reg_direct_invalid(0u64, 0x20u32, 0u64))
+    assert(!b121_reg_direct_invalid(0u64, 0x20u32, 0x100u64))
+    assert(b121_pnp_out_bytes(18u16, 2u64, 4u64, false, 0u64) == 40u64)
+    assert(b121_pnp_out_bytes(18u16, 2u64, 4u64, true, 5u64) == 56u64)
+}
+
+test "b121_entropy_bitrev_and_codes" {
+    assert(b121_bsr_u32(0u32, 7u32) == 7u32)
+    assert(b121_bsr_u32(1u32, 0u32) == 0u32)
+    assert(b121_bsr_u32(3u32, 0u32) == 1u32)
+    assert(b121_bsr_u32(4u32, 0u32) == 2u32)
+    assert(b121_bsr_u32(5u32, 0u32) == 2u32)
+    assert(b121_bsr_u32(300u32, 0u32) == 8u32)
+    assert(b121_short_count(3u32, 1u32) == 1u32)
+    assert(b121_short_count(4u32, 2u32) == 4u32)
+    assert(b121_short_count(5u32, 2u32) == 3u32)
+    assert(b121_short_count(300u32, 8u32) == 212u32)
+    assert(b121_pack_flat_code(0u32, 1u32) == 0x01u32)
+    assert(b121_pack_flat_code(2u32, 2u32) == 0x22u32)
+    assert(b121_pack_flat_code(3u32, 2u32) == 0x62u32)
+    assert(b121_pack_flat_code(0u32, 2u32) == 0x02u32)
+    assert(b121_pack_flat_code(1u32, 2u32) == 0x42u32)
+    assert(b121_pack_flat_code(2u32, 2u32) == 0x22u32)
+    assert(b121_pack_flat_code(6u32, 3u32) == 0x63u32)
+    assert(b121_pack_flat_code(7u32, 3u32) == 0xe3u32)
+    assert(b121_pack_flat_code(424u32, 9u32) == 0x569u32)
+}
+
+test "b121_path_aumid_flush_and_hive" {
+    assert(b121_path_req_cap(0u32, 0u32, 14u32, 14u32) == 30u32)
+    assert(b121_aumid_total_bytes(3u64, 12u64) == 60u64)
+    assert(b121_is_ignored_flush_err(0xc0000020u32))
+    assert(b121_is_ignored_flush_err(0xc0000243u32))
+    assert(b121_is_ignored_flush_err(0xc0000088u32))
+    assert(b121_is_ignored_flush_err(0xc0000189u32))
+    assert(!b121_is_ignored_flush_err(0xc000009au32))
+    assert(b121_hive_storage_type(0x00000040u32) == 0u32)
+    assert(b121_hive_storage_type(0x80000040u32) == 1u32)
+}
+
+
+// === batch122 tests ===
+test "b122_ws_trim_and_mask" {
+    assert(b122_ws_should_skip_trim_pure(2u8, 0x50000u64, 0x20000u64) == 1u8)
+    assert(b122_ws_should_skip_trim_pure(2u8, 0x60000u64, 0x20000u64) == 0u8)
+    assert(b122_ws_should_skip_trim_pure(2u8, 0x10000u64, 0x20000u64) == 1u8)
+    assert(b122_ws_should_skip_trim_pure(6u8, 0x50000u64, 0x20000u64) == 0u8)
+    assert(b122_ws_update_handled_mask_pure(0u32, 0x0000_00FFu32) == 0x0000_009Cu32)
+    assert(b122_ws_update_handled_mask_pure(0x0000_009Cu32, 0x0000_0163u32) == 0x0000_019Cu32)
+}
+
+test "b122_kpp_tsc_hash" {
+    assert(b122_kpp_tsc_hash_pure(0u64) == 0u64)
+    let h1 = b122_kpp_tsc_hash_pure(1u64)
+    assert(h1 == 0x9E12_0090_0480_2401u64)
+    assert((h1 % 10u64) == 9u64)
+    assert((h1 % 13u64) == 4u64)
+    assert((h1 % 6u64) == 3u64)
+}
+
+test "b122_ttf_glyph_math" {
+    assert(b122_glyph_alloc_size_pure(4u16, 2i16, 3u16) == 125u32)
+    assert(b122_glyph_alloc_size_pure(0u16, 0i16, 0u16) == 0x52u32)
+    assert(b122_scale_f2dot14_pure(0i16 - 3i16, 0x2000i16) == (0i16 - 1i16))
+    assert(b122_scale_f2dot14_pure(7i16, 0x2000i16) == 3i16)
+    assert(b122_scale_f2dot14_pure(4i16, 0x2000i16) == 2i16)
+    assert(b122_scale_f2dot14_pure(0i16 - 6i16, 0x2000i16) == (0i16 - 3i16))
+    assert(b122_scale_f2dot14_pure(20i16, 0x4000i16) == 20i16)
+}
+
+test "b122_po_init_helpers" {
+    assert(b122_po_mode_from_bits_pure(0u32) == 0u32)
+    assert(b122_po_mode_from_bits_pure(4u32) == 3u32)
+    assert(b122_po_mode_from_bits_pure(6u32) == 2u32)
+    assert(b122_po_mode_from_bits_pure(7u32) == 1u32)
+    assert(b122_po_timeout_ms_pure(0u32) == 0u32)
+    assert(b122_po_timeout_ms_pure(1u32) == 121000u32)
+    assert(b122_po_timeout_ms_pure(600u32) == 720000u32)
+}
+
+test "b122_hv_encode_entry" {
+    assert(b122_hv_encode_entry_pure(0x0000_0000_1234_5007u64) == 0x0000_0000_1234_5007u64)
+    assert(b122_hv_encode_entry_pure(0x0000_0000_1234_5407u64) == 0x0000_0000_1220_0807u64)
+    assert(b122_hv_encode_entry_pure(0x0000_0000_1234_5807u64) == 0x0000_0000_1220_1807u64)
+    assert(b122_hv_encode_entry_pure(0x0000_0000_1234_5C07u64) == 0x0000_0000_1220_0807u64)
+}
+
+
+// === batch123 tests ===
+test "b123_acl_size_and_ace" {
+    assert(b123_acl_base_len(1u32, 1u32, 1u32, 1u32, 1u32) == 0x6Cu32)
+    assert(b123_acl_base_len(1u32, 1u32, 1u32, 1u32, 1u32) + b123_sid_ace_extra_len(2u32) == 0x84u32)
+    assert(b123_ace_size_from_sa(1u8) == 0x14u16)
+}
+
+test "b123_whea_mca_decode" {
+    let mci_ms: u64 = 0xE200000000000405u64
+    let br_ms: u32 = b123_mca_branch(0x0405u16)
+    assert(br_ms == 1u32)
+    assert(b123_mca_encode_check_info(br_ms, 0u64, mci_ms) == 0x009D0027u64)
+    let mci_bus: u64 = 0x0400000000000B56u64
+    let br_bus: u32 = b123_mca_branch(0x0B56u16)
+    assert(br_bus == 5u32)
+    assert(b123_mca_encode_check_info(br_bus, 0u64, mci_bus) == 0x000000034094079Eu64)
+    assert(b123_mca_branch(0x0000u16) == 0u32)
+    assert(b123_mca_branch(0x000Du16) == 2u32)
+    assert(b123_mca_branch(0x0015u16) == 3u32)
+    assert(b123_mca_branch(0x0134u16) == 4u32)
+}
+
+test "b123_sls_sdb_vtable_bitmap_latency" {
+    assert(b123_sls_norm_fn2_status(0xC0000272u32) == 0u32)
+    assert(b123_sls_hr_from_nt(0xC00000BBu32) == 0xD00000BBu32)
+    assert(b123_sdb_validate_params(0u64, 1u32, 0u64, 1u64) == 0xC00000F1u32)
+    assert(b123_sdb_validate_params(0u64, 1u32, 1u64, 1u64) == 0xC00000EFu32)
+    assert(b123_sdb_validate_params(1u64, 0u32, 1u64, 1u64) == 0xC00000F0u32)
+    assert(b123_sdb_validate_params(1u64, 1u32, 1u64, 0u64) == 0xC00000F2u32)
+    assert(b123_vtable_validate(0u32, 0u64, 1u64) == 0xC00000EFu32)
+    assert(b123_vtable_validate(4u32, 0u64, 1u64) == 0xC00000EFu32)
+    assert(b123_vtable_validate(1u32, 1u64, 0u64) == 0xC00000F0u32)
+    assert(b123_vtable_validate(1u32, 1u64, 1u64) == 0xC00000F1u32)
+    assert(b123_vtable_size(1u32) == 0x78u64)
+    assert(b123_vtable_size(2u32) == 0xC0u64)
+    assert(b123_vtable_size(3u32) == 0xE8u64)
+    assert(b123_bitmap_alloc_bytes(0u32) == 16u32)
+    assert(b123_bitmap_alloc_bytes(64u32) == 24u32)
+    assert(b123_bitmap_alloc_bytes(65u32) == 32u32)
+    assert(b123_latency_delta(500u64, 250u32, 0u32) == 250u64)
+}
+
+
+// === batch124 tests ===
+test "b124_acl_helpers" {
+    assert(b124_acl_update_max_extra(10u32, 4u32, 3u32) == 6u32)
+    assert(b124_acl_update_max_extra(4u32, 10u32, 7u32) == 7u32)
+    assert(b124_acl_update_max_extra(0u32, 5u32, 0u32) == 0u32)
+    assert(b124_acl_valid_parent_rev(1u8) == 0u8)
+    assert(b124_acl_valid_parent_rev(2u8) == 1u8)
+    assert(b124_acl_valid_parent_rev(4u8) == 1u8)
+    assert(b124_acl_valid_parent_rev(5u8) == 0u8)
+    assert(b124_acl_should_inherit_parent(0u8, 0u32, 0u8, 0u8) == 1u8)
+    assert(b124_acl_should_inherit_parent(0u8, 4u32, 0u8, 0u8) == 0u8)
+    assert(b124_acl_should_inherit_parent(0u8, 4u32, 1u8, 0u8) == 1u8)
+    assert(b124_acl_should_inherit_parent(1u8, 0x1004u32, 0u8, 1u8) == 0u8)
+    assert(b124_acl_should_inherit_parent(1u8, 0x1004u32, 1u8, 1u8) == 1u8)
+}
+
+test "b124_mm_spp_trace_drvdb_pe_numa_helpers" {
+    assert(b124_mm_alloc_size(1u32, 2u32) == 208u64)
+    assert(b124_mm_alloc_size(2u32, 3u32) == 576u64)
+    assert(b124_spp_ctx_overflows(0x10u32, 0x20u32) == 0u8)
+    assert(b124_spp_ctx_overflows(0xFFFFFFC4u32, 0u32) == 1u8)
+    assert(b124_spp_ctx_overflows(0xFFFFFFC3u32, 0u32) == 0u8)
+    assert(b124_spp_ctx_overflows(0xFFFFFFC3u32, 1u32) == 1u8)
+    assert(b124_trace_frame_count(24u16) == 2u32)
+    let h: u64 = b124_trace_hash_pair(0x0004u16, 0x0003u16) + b124_trace_hash_pair(0x0002u16, 0x0001u16) + b124_trace_hash_pair(0x4000u16, 0x3000u16) + b124_trace_hash_pair(0x2000u16, 0x1000u16)
+    assert(h == 0xA00Au64)
+    assert(b124_drvdb_path_alloc_bytes(6u32) == 80u32)
+    assert(b124_midpoint_i32(0i32, 2i32) == 1i32)
+    assert(b124_midpoint_i32(2i32, 2i32) == 2i32)
+    assert(b124_midpoint_i32(0i32 - 3i32, 0i32) == (0i32 - 2i32))
+    assert(b124_is_madt_proc(0u8, 8u8) == 1u8)
+    assert(b124_is_madt_proc(0u8, 10u8) == 0u8)
+    assert(b124_is_madt_proc(9u8, 16u8) == 1u8)
+    assert(b124_is_madt_proc(11u8, 40u8) == 1u8)
+    assert(b124_is_madt_proc(11u8, 80u8) == 1u8)
+    assert(b124_is_madt_proc(1u8, 12u8) == 0u8)
+    assert(b124_numa_node_count(70u32, 64u32) == 2u32)
+    assert(b124_numa_node_count(600u32, 8u32) == 75u32)
+}
+
+
+// === batch125 tests ===
+test "b125_ivhd_caps_and_flags" {
+    assert(b125_compute_cap_mask(0u64, 0u8) == 0u16)
+    assert(b125_compute_cap_mask(0x000162090000c09eu64, 0x10u8) == 0x7fu16)
+    assert(b125_compute_cap_mask(0x000162070000c09eu64, 0x10u8) == 0x5bu16)
+    assert(b125_compute_cap_adj(0x7fu16, 0u8) == 0x7fu16)
+    assert(b125_compute_cap_adj(0x7fu16, 1u8) == 0x5fu16)
+    assert(b125_compute_reg_flags(0x7fu16, 0u8) == 0x269eeu32)
+    assert(b125_compute_reg_flags(0x7fu16, 1u8) == 0x2686eu32)
+    assert(b125_compute_max_pasid(0x000162090000c09eu64) == 0x3ffu32)
+    assert(b125_compute_max_pasid(0x0000001f00000000u64) == 0u32)
+    assert(b125_compute_max_pasid(0x0000001400000000u64) == 0x40000u32)
+    assert(b125_pack_locator_a8(0xaabbcc00u32, 0x00abu16) == 0xaabbcc75u32)
+}
+
+test "b125_display_pnp_zlib_log_helpers" {
+    assert(b125_select_msg2_rva(0u32) == 0u64)
+    assert(b125_select_msg2_rva(1u32) == 0u64)
+    assert(b125_select_msg2_rva(2u32) == 0xe3eaf0u64)
+    assert(b125_select_msg2_rva(4u32) == 0xe3eb00u64)
+    assert(b125_select_msg2_rva(6u32) == 0xe3eb10u64)
+    assert(b125_select_msg2_rva(7u32) == 0u64)
+    assert(b125_pnp_table_rva(1u32) == 0x1b10u64)
+    assert(b125_pnp_table_count(1u32) == 10u32)
+    assert(b125_pnp_table_rva(3u32) == 0x1c00u64)
+    assert(b125_pnp_table_count(3u32) == 1u32)
+    assert(b125_pnp_table_rva(5u32) == 0x1c30u64)
+    assert(b125_pnp_table_count(5u32) == 3u32)
+    assert(b125_pnp_table_count(2u32) == 0u32)
+    assert(b125_update_bool_counter(3u32, 0i32, 0x11u32, 0u8, 0x11u32, 0xffu8) == 4u32)
+    assert(b125_update_bool_counter(3u32, 0i32, 0x11u32, 0u8, 0x11u32, 1u8) == 3u32)
+    assert(b125_update_bool_counter(3u32, 0i32, 0x11u32, 0xffu8, 0x11u32, 1u8) == 3u32)
+    assert(b125_update_bool_counter(3u32, 0i32, 0x11u32, 0xffu8, 0x11u32, 0u8) == 2u32)
+    assert(b125_update_bool_counter(3u32, 0xc000009au32.to_i32(), 0x11u32, 0u8, 0x11u32, 0xffu8) == 0x80000000u32)
+    assert(b125_zlib_header(15u32, 6i32, 0i32, 0u32) == 0x789cu32)
+    assert(b125_zlib_header(15u32, 1i32, 0i32, 0u32) == 0x7801u32)
+    assert(b125_zlib_header(15u32, 9i32, 0i32, 0u32) == 0x78dau32)
+    assert(b125_zlib_header(15u32, 6i32, 0i32, 1u32) == 0x78bbu32)
+    assert(b125_is_query_len_status(0x80000005u32.to_i32()) == 1u32)
+    assert(b125_is_query_len_status(0xc0000023u32.to_i32()) == 1u32)
+    assert(b125_is_query_len_status(0xc0000004u32.to_i32()) == 1u32)
+    assert(b125_is_query_len_status(0i32) == 0u32)
+}
+
+
+// === batch126 tests ===
+test "b126_nt_error_and_case8_wrap" {
+    assert(b126_is_nt_error(0u32) == 0u32)
+    assert(b126_is_nt_error(0x7FFF_FFFFu32) == 0u32)
+    assert(b126_is_nt_error(0x8000_001Au32) == 1u32)
+    assert(b126_is_nt_error(0xC000_000Du32) == 1u32)
+    assert(b126_fn01_case8_wrap_hdr(12u32) == 0u32)
+    assert(b126_fn01_case8_wrap_hdr(3u32) == 0x28u32)
+}
+
+test "b126_fn04_magic_div_and_expiry" {
+    assert(b126_ticks_to_ms(1000u64, 156250u32) == 15625i64)
+    assert(b126_ticks_to_ms(0u64, 156250u32) == 0i64)
+    assert(b126_ticks_to_ms(0xFFFF_FFFF_FFFF_D8F0u64, 1u32) == 0i64 - 1i64)
+    assert(b126_ticks_to_ms(0xFFFF_FFFF_FFFF_D8F1u64, 1u32) == 0i64)
+    assert(b126_elapsed_to_secs(108_000_000_000u64) == 0x2A30u64)
+    assert(b126_elapsed_to_secs(108_010_000_000u64) == 10801u64)
+    assert(b126_fn04_clamp_interval(60000u32) == 60000u32)
+    assert(b126_fn04_clamp_interval(0x0010_0000u32) == 0x000D_BBA0u32)
+    assert(b126_fn04_is_expired(100000i64, 60000u32, 15625i64) == 0u32)
+    assert(b126_fn04_is_expired(1000i64, 5000u32, 15625i64) == 1u32)
+    assert(b126_fn04_is_expired(0i64, 60000u32, 100i64) == 1u32)
+    assert(b126_fn04_is_expired(0x7FFF_FFFF_FFFF_F000i64, 60000u32, 100i64) == 1u32)
+    assert(b126_fn04_entry_bytes_overflow(0x0FFF_FFFFu32) == 0u32)
+    assert(b126_fn04_entry_bytes_overflow(0x1000_0000u32) == 1u32)
+}
+
+test "b126_fn05_and_fn07_bitfields" {
+    assert(b126_fn05_rule_tag(0x0001_0000u32) == 1u32)
+    assert(b126_fn05_rule_tag(0x0002_0000u32) == 2u32)
+    assert(b126_fn05_rule_skip_bytes(0x0001_0000u32) == 8u64)
+    assert(b126_fn05_rule_skip_bytes(0x0019_0000u32) == 11u64)
+    assert(b126_fn07_ats_depth(0x0001_5007u32) == 0x15u32)
+    assert(b126_fn07_enable_dev12(0u32, 0x0001_5007u32) == 1u8)
+    assert(b126_fn07_enable_dev12(1u32, 0x0001_5007u32) == 0u8)
+    assert(b126_fn07_enable_dev12(0u32, 0x0001_5003u32) == 0u8)
+}
+
+
+// === batch127 tests ===
+test "b127_cc_thresholds_and_scaling" {
+    assert(b127_div_u32_100(0u32) == 0u32)
+    assert(b127_div_u32_100(99u32) == 0u32)
+    assert(b127_div_u32_100(100u32) == 1u32)
+    assert(b127_div_u32_100(400u32) == 4u32)
+    assert(b127_div_u32_100(0xffffffffu32) == 42949672u32)
+    assert(b127_cc_thresh438(0x10000u64, 1u8) == 0x8000u64)
+    assert(b127_cc_thresh438(0x10000u64, 0u8) == 0x2000u64)
+    assert(b127_cc_thresh448(0x10000u64, 1u8, 2u32) == 0x2000u64)
+    assert(b127_cc_thresh448(7u64, 1u8, 1u32) == 3u64)
+    assert(b127_cc_top_clamped(3u64) == 1u32)
+    assert(b127_cc_top_clamped(0x8000u64) == 0x6000u32)
+    assert(b127_cc_top_clamped(0x200000000u64) == 0xffffffffu32)
+    assert(b127_cc_scale_threads(4u32, 16u32, 25u32) == 4u32)
+    assert(b127_cc_scale_threads(4u32, 16u32, 0u32) == 3u32)
+}
+
+test "b127_bcd_devinst_hbin_gpt_math" {
+    assert(b127_bcd_fmt(0x22000001u32) == 2u32)
+    assert(b127_bcd_fmt(0x26000001u32) == 6u32)
+    assert(b127_dev_flags_valid(0u32) == 0u32)
+    assert(b127_dev_flags_valid(0x08u32) == 0u32)
+    assert(b127_dev_flags_valid(0x10u32) == 1u32)
+    assert(b127_dev_flags_valid(0x210u32) == 1u32)
+    assert(b127_dev_flags_valid(0x317u32) == 1u32)
+    assert(b127_dev_char_valid(0x20u16) == 0u32)
+    assert(b127_dev_char_valid(0x21u16) == 1u32)
+    assert(b127_dev_char_valid(0x2cu16) == 0u32)
+    assert(b127_dev_char_valid(0x7fu16) == 1u32)
+    assert(b127_dev_char_valid(0x80u16) == 0u32)
+    assert(b127_sext32_to_u64(0x200u32) == 0x200u64)
+    assert(b127_sext32_to_u64(0x80000000u32) == 0xffffffff80000000u64)
+    assert(b127_hbin_total64(0x80u32, 0xf60u32) == 0x1000u64)
+    assert(b127_hbin_total64(0xffffffffu32, 1u32) == 0x20u64)
+    assert(b127_gpt_num_tables(0u32) == 2u32)
+    assert(b127_gpt_num_tables(1u32) == 1u32)
+    assert(b127_gpt_align_size(16384u32, 512u32) == 0x4000u32)
+    assert(b127_gpt_align_size(1u32, 512u32) == 512u32)
+}
+
+
+// === batch128 tests ===
+test "t_b128_fn01_accept_combo" {
+    assert(b128_fn01_accept_combo(0u8, 0u8, 0xFFFFFFFFu32, 0u32))
+    assert(b128_fn01_accept_combo(1u8, 1u8, 0u32, 0u32))
+    assert(!b128_fn01_accept_combo(1u8, 1u8, 1u32, 0u32))
+    assert(!b128_fn01_accept_combo(1u8, 0u8, 0u32, 0u32))
+}
+
+test "t_b128_fn02_has_188" {
+    assert(!b128_fn02_has_188(0u32))
+    assert(!b128_fn02_has_188(0x200u32))
+    assert(!b128_fn02_has_188(0x1u32))
+    assert(b128_fn02_has_188(0x201u32))
+}
+
+test "b128_fn04_partition" {
+    assert(b128_fn04_calc_n1(4u64) == 0u64)
+    assert(b128_fn04_calc_n1(5u64) == 1u64)
+    assert(b128_fn04_calc_n2(5u64) == 1u64)
+    assert(b128_fn04_calc_n3(5u64) == 1u64)
+    assert(b128_fn04_calc_n1(518u64) == 1u64)
+    assert(b128_fn04_calc_n2(518u64) == 2u64)
+    assert(b128_fn04_calc_n3(518u64) == 513u64)
+    assert(b128_fn04_calc_n1(262661u64) == 1u64)
+    assert(b128_fn04_calc_n2(262661u64) == 512u64)
+    assert(b128_fn04_calc_n3(262661u64) == 262144u64)
+    assert(b128_fn04_calc_n1(200000000u64) == 512u64)
+    assert(b128_fn04_calc_n2(200000000u64) == 262144u64)
+    assert(b128_fn04_calc_n3(200000000u64) == 134217728u64)
+}
+
+test "b128_fn05_helpers" {
+    assert(b128_fn05_drain_delta(0xC005u16) == 0xFFFFFFFBu32)
+    assert(b128_fn05_drain_delta(0x2000u16) == 0u32)
+    assert(!b128_fn05_should_skip_slot(1u32, 0u32, 0x3FFFu16))
+    assert(b128_fn05_should_skip_slot(1u32, 1u32, 0x4000u16))
+    assert(!b128_fn05_should_skip_slot(1u32, 0xFFFFFFFFu32, 0xFFFFu16))
+    assert(!b128_fn05_should_skip_slot(0u32, 1u32, 0x4000u16))
+}
+
+test "b128_fn08_helpers" {
+    assert(b128_fn08_alloc_type(1u32, 0u64, 0u8) == 1u32)
+    assert(b128_fn08_alloc_type(2u32, 0xFFFFFFFFFFFFFFFEu64, 1u8) == 1u32)
+    assert(b128_fn08_alloc_type(4u32, 0xFFFFFFFFFFFFFFFDu64, 0u8) == 4u32)
+    assert(b128_fn08_alloc_type(4u32, 0xFFFFFFFFFFFFFFFCu64, 0u8) == 2u32)
+    assert(b128_fn08_alloc_type(4u32, 0xFFFFFFFFFFFFFFFCu64, 1u8) == 3u32)
+    assert(b128_fn08_reason_code(0xFFFFFFFFFFFFFFFFu64, 4u32) == 0u32)
+    assert(b128_fn08_reason_code(0xFFFFFFFFFFFFFFFEu64, 4u32) == 1u32)
+    assert(b128_fn08_reason_code(0xFFFFFFFFFFFFFFFDu64, 4u32) == 2u32)
+    assert(b128_fn08_reason_code(0x1234u64, 4u32) == 4u32)
+}
+
+
+// === batch129 tests ===
+test "b129_pure_helpers" {
+    assert(b129_reg_sz_len_valid(2u32) == 0u8)
+    assert(b129_reg_sz_len_valid(3u32) == 1u8)
+    assert(b129_reg_sz_len_valid(0xFFFEu32) == 1u8)
+    assert(b129_reg_sz_len_valid(0xFFFFu32) == 0u8)
+    assert(b129_reg_multi_sz_len_valid(3u32) == 0u8)
+    assert(b129_reg_multi_sz_len_valid(4u32) == 1u8)
+    assert(b129_reg_multi_sz_len_valid(0xFFFEu32) == 1u8)
+    assert(b129_reg_multi_sz_len_valid(0xFFFFu32) == 0u8)
+    assert(b129_reloc_run_encoded_len(0u32) == 0u64)
+    assert(b129_reloc_run_encoded_len(4u32) == 1u64)
+    assert(b129_reloc_run_encoded_len(5u32) == 2u64)
+    assert(b129_reloc_delta_encoded_len(0xEAu16) == 1u64)
+    assert(b129_reloc_delta_encoded_len(0xEBu16) == 2u64)
+    assert(b129_reloc_block_aligned_size(3u64) == 6u64)
+    assert(b129_reloc_block_aligned_size(4u64) == 6u64)
+    assert(b129_clamp_line_height(15u32, 20u32) == 0u32)
+    assert(b129_clamp_line_height(20u32, 20u32) == 0u32)
+    assert(b129_clamp_line_height(30u32, 20u32) == 10u32)
+    assert(b129_is_bg_wrap_delim(0x00u16) == 1u8)
+    assert(b129_is_bg_wrap_delim(0x0Au16) == 1u8)
+    assert(b129_is_bg_wrap_delim(0x0Du16) == 1u8)
+    assert(b129_is_bg_wrap_delim(0x20u16) == 1u8)
+    assert(b129_is_bg_wrap_delim(0x09u16) == 0u8)
+    assert(b129_is_bg_wrap_delim(0x41u16) == 0u8)
+    assert(b129_coalesce_tick(100u64, 50u64, 200u64, 60u32, 11u32, 10u32) == 160u64)
+    assert(b129_coalesce_tick(300u64, 50u64, 200u64, 60u32, 11u32, 10u32) == 300u64)
+    assert(b129_coalesce_tick(245u64, 235u64, 200u64, 60u32, 11u32, 10u32) == 255u64)
+    assert(b129_coalesce_tick(100u64, 50u64, 200u64, 60u32, 11u32, 60u32) == 100u64)
+    assert(b129_detail_reason_code(0u32) == 11u32)
+    assert(b129_detail_reason_code(7u32) == 7u32)
+    assert(b129_is_hdls_trim_ws(0x00u8) == 1u8)
+    assert(b129_is_hdls_trim_ws(0x09u8) == 1u8)
+    assert(b129_is_hdls_trim_ws(0x20u8) == 1u8)
+    assert(b129_is_hdls_trim_ws(0x0Au8) == 0u8)
+    assert(b129_is_hdls_trim_ws(0x61u8) == 0u8)
+}
+
+
+// === batch130 tests ===
+test "b130_crc32c_vectors" {
+    assert(b130_crc32c_u32(0u32) == 0u32)
+    assert(b130_crc32c_u32(0x00800000u32) == 0xFBC3FAF9u32)
+    assert(b130_crc32c_u32(0x80000000u32) == 0x82F63B78u32)
+}
+
+test "b130_cmp_hash_and_upcase" {
+    let h: u32 = b130_cmp_hash_step(0u32, b130_ascii_upcase(0x61u16))
+    h = b130_cmp_hash_step(h, b130_ascii_upcase(0x62u16))
+    assert(h == 0x000009A7u32)
+    assert(b130_ascii_upcase(0x7au16) == 0x5au16)
+    assert(b130_ascii_upcase(0x30u16) == 0x30u16)
+}
+
+test "b130_whea_flags_and_sign_ext" {
+    assert(b130_whea_map_header_flags(0x20u32, 0x49u32) == 0x06u32)
+    assert(b130_whea_map_header_flags(0x00u32, 0x00u32) == 0x20u32)
+    assert(b130_sign_extend_u16_to_u32(0xC000u16) == 0xFFFFC000u32)
+    assert(b130_sign_extend_u16_to_u32(0x7FFFu16) == 0x00007FFFu32)
+    assert(b130_sign_extend_u16_to_u32(0x8000u16) == 0xFFFF8000u32)
+    assert(b130_acpi_adjust_legacy_caps(0x7u32, 0x00300000u32, 0x0020u16) == 0x8u32)
+}
+
+test "b130_timer_math_vectors" {
+    assert(b130_sat_sub_due(100000u64, 500000u64) == 0u64)
+    assert(b130_sat_sub_due(0xFFFFFFFFFFFFF000u64, 0xFFFFFFFFFFFFE000u64) == 0xFFFFFFFFFFFFFFFFu64)
+    assert(b130_sat_sub_due(1000u64, 300u64) == 700u64)
+    assert(b130_decode_tol_100ns(0x4Cu8) == 0x35B60u64)
+    assert(b130_decode_tol_100ns(0x00u8) == 0u64)
+    let obf: u64 = b130_bswap64(0x1122334455667788u64) ^ 0x10000u64
+    assert(b130_decode_dpc(obf, 0x10000u64, 0u64, 0u64) == 0x1122334455667788u64)
+    assert(b130_rol64(0x8000000000000001u64, 1u64) == 0x0000000000000003u64)
+    assert(b130_rol64(0x123456789ABCDEF0u64, 0u64) == 0x123456789ABCDEF0u64)
+}
+
+
+// === batch131 tests ===
+test "b131_sdb_pure_helpers" {
+    assert(b131_is_uncacheable_prefix(0x0025u16) == 1u8)
+    assert(b131_is_uncacheable_prefix(0x002Eu16) == 1u8)
+    assert(b131_is_uncacheable_prefix(0x005Cu16) == 1u8)
+    assert(b131_is_uncacheable_prefix(0x0024u16) == 0u8)
+    assert(b131_is_uncacheable_prefix(0x0041u16) == 0u8)
+    assert(b131_is_uncacheable_prefix(0x005Du16) == 0u8)
+    assert(b131_compute_scan_limit(64u32, 16u64) == 16u32)
+    assert(b131_compute_scan_limit(8u32, 10u64) == 8u32)
+    assert(b131_adjust_scan_offset(0u32, 4u32, 1u32) == 0u32)
+    assert(b131_adjust_scan_offset(4096u32, 4u32, 1u32) == 4093u32)
+    assert(b131_adjust_scan_offset(4096u32, 4u32, 2u32) == 4094u32)
+}
+
+test "b131_reg_pure_helpers" {
+    assert(b131_compute_obj_attrs(0x8u32, 1u8) == 0x3C2u32)
+    assert(b131_compute_obj_attrs(0x0u32, 0u8) == 0x2C0u32)
+    assert(b131_compute_obj_attrs(0x3u32, 1u8) == 0x2C2u32)
+    assert(b131_remap_tx_status(0xC000007Au32) == 0xC0190004u32)
+    assert(b131_remap_tx_status(0xC0000034u32) == 0xC0000034u32)
+    assert(b131_remap_tx_status(0u32) == 0u32)
+}
+
+test "b131_pnp_pure_helpers" {
+    assert(b131_prop_type_valid(0x12u32, 0x12u32) == 1u8)
+    assert(b131_prop_type_valid(0x19u32, 0x12u32) == 1u8)
+    assert(b131_prop_type_valid(0u32, 0x12u32) == 1u8)
+    assert(b131_prop_type_valid(1u32, 0x12u32) == 1u8)
+    assert(b131_prop_type_valid(7u32, 0x12u32) == 0u8)
+    assert(b131_is_group_a_key(7u32, 0x47ce50a7259abffcu64, 0x6633d7a7c96808afu64) == 1u8)
+    assert(b131_is_group_a_key(15u32, 0x47ce50a7259abffcu64, 0x6633d7a7c96808afu64) == 1u8)
+    assert(b131_is_group_a_key(3u32, 0x47ce50a7259abffcu64, 0x6633d7a7c96808afu64) == 0u8)
+    assert(b131_is_group_b_key(2u32, 0x4ba266cfd14d3ef3u64, 0x0147ab37db0d389du64) == 1u8)
+    assert(b131_is_group_c_key(3u32, 0x47ce50a7259abffcu64, 0x6633d7a7c96808afu64) == 1u8)
+    assert(b131_prop_branch_ab_status(0u32, 0xC000017Cu32) == 0xC0000034u32)
+    assert(b131_prop_branch_ab_status(0u32, 0xC000000Du32) == 0xC000000Du32)
+    assert(b131_prop_branch_ab_status(0x103u32, 0u32) == 0x103u32)
+    assert(b131_compute_rem_cap(0u32, 5u32) == 5u32)
+    assert(b131_compute_rem_cap(2u32, 5u32) == 3u32)
+    assert(b131_compute_rem_cap(6u32, 5u32) == 0u32)
+    assert(b131_is_special_enum_key(7u32, 0x4f7a142c8163eb01u64, 0xbadb47cc74a2e194u64) == 1u8)
+    assert(b131_is_special_enum_key(8u32, 0x4f7a142c8163eb01u64, 0xbadb47cc74a2e194u64) == 0u8)
+}
+
+
+// === batch132 tests ===
+test "b132_pure_helpers" {
+    assert(b132_mi_already_loaded_status(0u32).to_u32() == 0xc000010eu32)
+    assert(b132_mi_already_loaded_status(0x04000000u32).to_u32() == 0xc000019du32)
+    assert(b132_mi_pe_header_valid(0x8664u16, 0x020bu16) == 1u32)
+    assert(b132_mi_pe_header_valid(0x014cu16, 0x020bu16) == 0u32)
+    assert(b132_mi_pe_header_valid(0x8664u16, 0x010bu16) == 0u32)
+    assert(b132_cmp_bucket_idx(0x00000001u32) == 0x266u32)
+    assert(b132_cmp_bucket_idx(0x00000200u32) == 0x3cbu32)
+    assert(b132_pushlock_release_next(1u64) == 0u64)
+    assert(b132_pushlock_release_next(0x11u64) == 0u64)
+    assert(b132_pushlock_release_next(0x21u64) == 0x11u64)
+    assert(b132_ncb_ref_saturated(0xffffffffu32) == 1u32)
+    assert(b132_ncb_ref_saturated(0xfffffffeu32) == 1u32)
+    assert(b132_ncb_ref_saturated(3u32) == 0u32)
+    assert(b132_ppm_table_size(4u32, 1u32) == 0x28u64)
+    assert(b132_ppm_table_size(2u32, 3u32) == 0x30u64)
+    assert(b132_ppm_multi_enabled(0xffffffffu32, 2u8) == 1u32)
+    assert(b132_ppm_multi_enabled(0xffffffffu32, 1u8) == 0u32)
+    assert(b132_ppm_multi_enabled(0u32, 2u8) == 0u32)
+    assert(b132_etw_alloc_bytes(4u32) == 0x208u32)
+    assert(b132_etw_alloc_bytes(0u32) == 0x200u32)
+    assert(b132_authz_type_valid(1u16) == 1u32)
+    assert(b132_authz_type_valid(4u16) == 1u32)
+    assert(b132_authz_type_valid(16u16) == 1u32)
+    assert(b132_authz_type_valid(7u16) == 0u32)
+    assert(b132_authz_type_valid(0u16) == 0u32)
+}
+
+
+// === batch133 tests ===
+test "b133_nt_status_checks" {
+    assert(b133_nt_error(0u32) == 0u8)
+    assert(b133_nt_error(0x80000005u32) == 0u8)
+    assert(b133_nt_error(0xC000000Du32) == 1u8)
+    assert(b133_nt_failed(0u32) == 0u8)
+    assert(b133_nt_failed(0x80000005u32) == 1u8)
+    assert(b133_nt_failed(0xC000000Du32) == 1u8)
+}
+
+test "b133_pfmc_acl_and_masks" {
+    assert(b133_pfmc_acl_size(13u32) == 0xA0u32)
+    assert(b133_pfmc_mask_all(0u8, 0u32) == 0x10000000u32)
+    assert(b133_pfmc_mask_all(1u8, 0xF01F000Fu32) == 0x001F000Fu32)
+    assert(b133_pfmc_mask_read(0u8, 0u32, 0u32, 0u32, 0u32) == 0x80000000u32)
+    assert(b133_pfmc_mask_read(1u8, 0x40020001u32, 0x20000002u32, 0x00000004u32, 0xF01F000Fu32) == 0x00020007u32)
+    assert(b133_pfmc_mask_read(1u8, 0x10000001u32, 0u32, 0u32, 0x00000010u32) == 0x00000011u32)
+}
+
+test "b133_mm_and_avl_helpers" {
+    assert(b133_avl_parent_ptr(0xFFFF80001234567Bu64) == 0xFFFF800012345678u64)
+    assert(b133_mm_node_payload(0xC000000012345678u64) == 0x0000000012345678u64)
+    assert(b133_mm_subsec_end_pte(0xA000u64, 10u32, 0xC0000002u32) == 0xA040u64)
+    assert(b133_mm_part_index(0x0402u16) == 2u64)
+}
+
+test "b133_hal_se_io_helpers" {
+    assert(b133_hal_is_neg_vec(0xFFF00000u32) == 1u8)
+    assert(b133_hal_is_neg_vec(0xFFFFFFFEu32) == 1u8)
+    assert(b133_hal_is_neg_vec(0xFFFFFFFFu32) == 0u8)
+    assert(b133_hal_is_neg_vec(5u32) == 0u8)
+    assert(b133_hal_alloc_bytes(1u32, 4u32) == 192u64)
+    assert(b133_se_attr_array_overflows(0x0666666666666666u64) == 0u8)
+    assert(b133_se_attr_array_overflows(0x0666666666666667u64) == 1u8)
+    assert(b133_align2_up(0x38u64) == 0x38u64)
+    assert(b133_align2_up(0x39u64) == 0x3Au64)
+    assert(b133_io_trim_trailing_slash(8u16, 0x005Cu16) == 6u16)
+    assert(b133_io_trim_trailing_slash(8u16, 0x0041u16) == 8u16)
+}
+
+
+// === batch134 tests ===
+test "b134_eckey_flags" {
+    assert(b134_eckey_validate_flags(0x0001u32) == 0x800Eu32)
+    assert(b134_eckey_validate_flags(0x0100u32) == 0x800Eu32)
+    assert(b134_eckey_validate_flags(0x1200u32) == 0x800Eu32)
+    assert(b134_eckey_validate_flags(0x1000u32) == 0u32)
+    assert(b134_eckey_validate_flags(0x3300u32) == 0u32)
+    assert(b134_eckey_full_val_flag(0x3000u32) == 1u32)
+    assert(b134_eckey_full_val_flag(0x3100u32) == 0u32)
+}
+
+test "b134_hp_math" {
+    assert(b134_ctz_u64(0x100000u64) == 20u64)
+    assert(b134_ctz_u64(1u64) == 0u64)
+    assert(b134_ctz_u64(0x8000000000000000u64) == 63u64)
+    assert(b134_hp_large_page_eligible(0x200000u64) == 1u32)
+    assert(b134_hp_large_page_eligible(0x81000u64) == 0u32)
+    assert(b134_hp_round_1m(0x82000u64) == 0x100000u64)
+    assert(b134_hp_round_1m(0x100000u64) == 0x100000u64)
+    assert(b134_hp_pack_node_meta(0u64, 1u32, 0x81u64, 20u64) == 0x81052u64)
+}
+
+test "b134_bi_ki_dma_mui_math" {
+    let os_lp: u32 = b134_bi_os_load_path_off(6u64)
+    assert(os_lp == 0x38u32)
+    let fn_off: u32 = b134_bi_friendly_name_off(os_lp + 0x10u32)
+    assert(fn_off == 0x64u32)
+    assert(b134_bi_boot_fp_off(8u32, fn_off) == 0x6Cu32)
+    assert(b134_ki_19c_p1_valid(0x30u64) == 1u32)
+    assert(b134_ki_19c_p1_valid(0x31u64) == 0u32)
+    assert(b134_ki_19c_p1_valid(0x60u64) == 0u32)
+    assert(b134_ki_whea_dump_len(200u32, 2u16) == 272u32)
+    assert(b134_ki_whea_dump_len(400u32, 2u16) == 400u32)
+    assert(b134_dma_bitmap_bytes(33u32) == 0x18u64)
+    assert(b134_dma_crossing_extra(0xF000u64, 4u32) == 1u32)
+    assert(b134_mui_lcid_arg(0i16 - 1i16) == 0xFFFFFFFFu64)
+    assert(b134_mui_lcid_arg(0x0409i16) == 0x0409u64)
+}
+
+
+// === batch135 tests ===
+test "b135_alpc_slot_offsets_64_and_wow64" {
+    assert(b135_alpc_slot_offset(0xA0000000u32, 0x80000000u32, false) == 0x08u64)
+    assert(b135_alpc_slot_offset(0xA0000000u32, 0x20000000u32, false) == 0x20u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x40000000u32, false) == 0x20u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x20000000u32, false) == 0x40u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x10000000u32, false) == 0x60u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x08000000u32, false) == 0x78u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x02000000u32, false) == 0x90u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x80000000u32, true) == 0x08u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x40000000u32, true) == 0x14u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x20000000u32, true) == 0x24u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x10000000u32, true) == 0x38u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x08000000u32, true) == 0x48u64)
+    assert(b135_alpc_slot_offset(0xFA000000u32, 0x02000000u32, true) == 0x60u64)
+    assert(b135_alpc_slot_offset(0x60000000u32, 0x20000000u32, true) == 0x18u64)
+}
+
+test "b135_gpt_geometry_helpers" {
+    assert(b135_gpt_clamp_max_entries(0u32) == 128u32)
+    assert(b135_gpt_clamp_max_entries(64u32) == 128u32)
+    assert(b135_gpt_clamp_max_entries(128u32) == 128u32)
+    assert(b135_gpt_clamp_max_entries(256u32) == 256u32)
+    assert(b135_gpt_clamp_max_entries(1024u32) == 1024u32)
+    assert(b135_gpt_clamp_max_entries(1025u32) == 0u32)
+    assert(b135_gpt_align_up_u32(128u32 << 7u32, 512u32) == 16384u32)
+    assert(b135_gpt_align_up_u32(129u32 << 7u32, 512u32) == 16896u32)
+    assert(b135_gpt_align_up_u32(128u32 << 7u32, 4096u32) == 16384u32)
+    assert(b135_gpt_last_usable_lba(1000u64, 32u32, false) == 966u64)
+    assert(b135_gpt_last_usable_lba(1000u64, 32u32, true) == 999u64)
+    assert(b135_gpt_div_offset(17408i64, 512u32) == 34u64)
+    assert(b135_gpt_div_offset(68607i64, 512u32) == 133u64)
+    assert(b135_gpt_div_offset(503807i64, 512u32) == 983u64)
+    assert(b135_gpt_div_offset(42i64, 0u32) == 42u64)
+}
+
+test "b135_cc_ppm_dacl_helpers" {
+    assert(b135_cc_count_from_max(0u32) == 1u64)
+    assert(b135_cc_count_from_max(1u32) == 2u64)
+    assert(b135_cc_node_flags(3u32) == 0x80000003u32)
+    assert(b135_qpc_to_100ns(1000000i64, 10000000i64) == 1000000u64)
+    assert(b135_qpc_to_100ns(20000000i64, 20000000i64) == 10000000u64)
+    assert(b135_qpc_to_100ns(5000000i64, 10000000i64) == 5000000u64)
+    assert(b135_dacl_len_compact(12u32, 16u32) == 84u32)
+    assert(b135_dacl_len_extended(12u32, 16u32, 20u32, 24u32) == 180u32)
+}
+
+
+// === batch136 tests ===
+test "b136_numa_pfn_and_rank" {
+    assert(b136_compose_pfn(0x00100000u32, 0u32) == 0x100u64)
+    assert(b136_compose_pfn(0x00200000u32, 0u32) == 0x200u64)
+    assert(b136_compose_pfn(0x00001000u32, 0x00000001u32) == 0x00100001u64)
+    assert(b136_compose_pfn(0xffffffffu32, 0xffffffffu32) == 0x000fffffffffffffu64)
+    assert(b136_next_numa_rank(0u16, 0u16, 0u16, 20u16, 10u16) == 1u16)
+    assert(b136_next_numa_rank(1u16, 0u16, 0u16, 20u16, 20u16) == 1u16)
+    assert(b136_next_numa_rank(3u16, 1u16, 0u16, 20u16, 20u16) == 0u16)
+}
+
+test "b136_audit_policy_and_ob_decode" {
+    assert(b136_audit_policy_mask(0u8, 0u8) == 0x00u32)
+    assert(b136_audit_policy_mask(1u8, 0u8) == 0x03u32)
+    assert(b136_audit_policy_mask(0u8, 1u8) == 0x30u32)
+    assert(b136_audit_policy_mask(1u8, 1u8) == 0x33u32)
+    assert(b136_audit_policy_mask(5u8, 2u8) == 0x33u32)
+    assert((b136_extract_audit_nibble(0x41u8, 0x12u32) & 0x01u8) == 1u8)
+    assert(b136_extract_audit_nibble(0x41u8, 0x11u32) == 0x04u8)
+    assert(b136_decode_ob_type_index(0xffff800000012330u64, 0x45u8, 0x61u8) == 0x07u64)
+    assert(b136_min_u64(2u64, 4u64) == 2u64)
+    assert(b136_min_u64(5u64, 3u64) == 3u64)
+}
+
+test "b136_gpt_layout_math" {
+    assert(b136_nt_failed(0u32) == 0u32)
+    assert(b136_nt_failed(0x7fffffffu32) == 0u32)
+    assert(b136_nt_failed(0xc0000032u32) == 1u32)
+    assert(b136_nt_failed(0xc000009au32) == 1u32)
+    assert(b136_gpt_expected_last_usable_lba(128u32, 3u32, 512u32, 9u32, 0u32, 1000u64) == 997u64)
+    assert(b136_gpt_expected_last_usable_lba(128u32, 128u32, 512u32, 9u32, 0u32, 1000u64) == 966u64)
+    assert(b136_gpt_expected_last_usable_lba(128u32, 3u32, 512u32, 9u32, 1u32, 1000u64) == 999u64)
+    assert(b136_gpt_expected_last_usable_lba(128u32, 128u32, 4096u32, 12u32, 0u32, 1000u64) == 994u64)
+    assert(b136_gpt_layout_alloc_size(0u32) == 0x30u32)
+    assert(b136_gpt_layout_alloc_size(3u32) == 0x1e0u32)
+    assert(b136_gpt_lba_range_valid(34u64, 100u64, 34u64, 997u64) == 1u32)
+    assert(b136_gpt_lba_range_valid(500u64, 999u64, 34u64, 997u64) == 0u32)
+    assert(b136_gpt_lba_range_valid(200u64, 150u64, 34u64, 997u64) == 0u32)
+    assert(b136_gpt_lba_range_valid(33u64, 100u64, 34u64, 997u64) == 0u32)
+}
+
+
+// === batch137 tests ===
+test "b137_ppm_partition_offsets" {
+    let off_dl = b137_ppm_off_dep_lists(1u32)
+    let off_de = b137_ppm_off_dep_entries(off_dl, 1u32)
+    let off_pu = b137_ppm_off_proc_u32(off_de, 3u32)
+    let off_ss = b137_ppm_off_substruct(off_pu, 1u32)
+    let pp_sz = b137_ppm_per_proc_buf_size(1u32)
+    let off_pp = b137_ppm_off_per_proc_bufs(off_ss, 1u32)
+    let tot = b137_ppm_total_alloc_size(off_pp, pp_sz, 1u32)
+    assert(off_dl == 0x200u32)
+    assert(off_de == 0x218u32)
+    assert(off_pu == 0x260u32)
+    assert(off_ss == 0x268u32)
+    assert(pp_sz == 0x10u32)
+    assert(off_pp == 0x690u32)
+    assert(tot == 0x6A0u32)
+}
+
+test "b137_mi_rel_and_alloc" {
+    assert(b137_mi_calc_pm_contrib(8u16, 4u16, 6u16) == 7u32)
+    assert(b137_mi_calc_pm_copy_len(8u16, 4u16, 6u16) == 30u32)
+    assert(b137_mi_calc_alloc_size(2u32, 7u32) == 0x84u32)
+    assert(b137_mi_compute_rel_slot(0x140002000u64, 0x140000000u64, 0x10000u32) == 0x2000u32)
+    assert(b137_mi_compute_rel_slot(0x1C0000001u64, 0x140000000u64, 0x10000u32) == 0u32)
+    assert(b137_mi_compute_rel_slot(0x13FFF0000u64, 0x140000000u64, 0x10000u32) == 0x20000u32)
+    assert(b137_mi_bitmap_bit_index(0xFFFF800000010000u64) == 1u64)
+}
+
+test "b137_hp_threshold_clamp" {
+    assert(b137_hp_threshold(1024u64, 4u8) == 64u64)
+    assert(b137_hp_threshold(16u64, 4u8) == 8u64)
+    assert(b137_hp_threshold(0u64, 0u8) == 8u64)
+}
+
+test "b137_ttmp_hash_and_pow2" {
+    assert(b137_ttmp_hash_key(0u64, 0u32) == 0xCBB8E24Fu32)
+    assert(b137_ttmp_hash_key(3u64, 2u32) == 0xCBB8E24Fu32)
+    assert(b137_ttmp_hash_key(0x0100000000000000u64, 0u32) == 0xCBB8E250u32)
+    assert(b137_ttmp_hash_key(1u64, 0u32) == 0xE61A5F5Cu32)
+    assert(b137_ttmp_round_pow2_clamped(4u32) == 4u32)
+    assert(b137_ttmp_round_pow2_clamped(6u32) == 4u32)
+    assert(b137_ttmp_round_pow2_clamped(7u32) == 4u32)
+    assert(b137_ttmp_round_pow2_clamped(0x08000000u32) == 0x04000000u32)
+}
+
+test "b137_devprop_classify_matrix" {
+    assert(b137_devprop_classify(0x03u32, 0x4u32, 4u32) == 2u32)
+    assert(b137_devprop_classify(0x05u32, 0x4u32, 4u32) == 3u32)
+    assert(b137_devprop_classify(0x07u32, 0x4u32, 4u32) == 1u32)
+    assert(b137_devprop_classify(0x08u32, 0x4u32, 4u32) == 4u32)
+    assert(b137_devprop_classify(0x08u32, 0xBu32, 8u32) == 1u32)
+    assert(b137_devprop_classify(0x0Du32, 0x1u32, 0x4Eu32) == 5u32)
+    assert(b137_devprop_classify(0x0Du32, 0x1u32, 0x4Cu32) == 0u32)
+    assert(b137_devprop_classify(0x0Du32, 0x3u32, 0x10u32) == 1u32)
+    assert(b137_devprop_classify(0x10u32, 0xBu32, 0x8u32) == 1u32)
+    assert(b137_devprop_classify(0x11u32, 0x4u32, 4u32) == 6u32)
+    assert(b137_devprop_classify(0x12u32, 0x2u32, 10u32) == 1u32)
+    assert(b137_devprop_classify(0x13u32, 0x3u32, 20u32) == 1u32)
+    assert(b137_devprop_classify(0x18u32, 0x4u32, 4u32) == 1u32)
+    assert(b137_devprop_classify(0x1003u32, 0x99u32, 12u32) == 1u32)
+    assert(b137_devprop_classify(0x2012u32, 0x7u32, 8u32) == 1u32)
+    assert(b137_devprop_classify(0x15u32, 0x4u32, 4u32) == 0u32)
+}
+
+
+// === batch138 tests ===
+test "b138_ctz_helpers" {
+    assert(b138_ctz32(0u32) == 32u32)
+    assert(b138_ctz32(1u32) == 0u32)
+    assert(b138_ctz32(2u32) == 1u32)
+    assert(b138_ctz32(0x00010000u32) == 16u32)
+    assert(b138_ctz32(0x80000000u32) == 31u32)
+    assert(b138_ctz64(0u64) == 64u64)
+    assert(b138_ctz64(1u64) == 0u64)
+    assert(b138_ctz64(0x0000000100000000u64) == 32u64)
+    assert(b138_ctz64(0x8000000000000000u64) == 63u64)
+}
+
+test "b138_graph_propagation_rules" {
+    assert(b138_graph_decide_propagation(1u32, 3u32, 0u32, 0u32, 1u16, 0u32) == 1u32)
+    assert(b138_graph_decide_propagation(2u32, 5u32, 0u32, 1u32, 1u16, 0x100u32) == 0u32)
+    assert(b138_graph_decide_propagation(1u32, 1u32, 0x40u32, 5u32, 2u16, 0u32) == 2u32)
+    assert(b138_graph_decide_propagation(1u32, 1u32, 0x20u32, 5u32, 2u16, 0u32) == 0u32)
+    assert(b138_graph_decide_propagation(2u32, 0u32, 0x20u32, 0u32, 1u16, 0u32) == 1u32)
+    assert(b138_graph_decide_propagation(2u32, 0u32, 0x20u32, 0u32, 1u16, 0x100u32) == 0u32)
+    assert(b138_graph_decide_propagation(1u32, 2u32, 0x40u32, 2u32, 1u16, 0x21u32) == 1u32)
+    assert(b138_graph_decide_propagation(1u32, 2u32, 0x20u32, 2u32, 1u16, 0x21u32) == 0u32)
+    assert(b138_graph_pack_dst_state(0xAB000000u32, 0x0080001Au32, 0u16, 3u32, 1u32) == 0xAB80001Bu32)
+    assert(b138_graph_pack_dst_state(0xCD000000u32, 0u32, 5u16, 2u32, 2u32) == 0xCD000295u32)
+}
+
+test "b138_cm_and_harvest_and_purge_helpers" {
+    assert(b138_cm_decode_data_len(0x80000004u32) == 4u32)
+    assert(b138_cm_decode_data_len(0x80000000u32) == 0u32)
+    assert(b138_cm_decode_data_len(64u32) == 64u32)
+    assert(b138_cm_leaf_elem_size(0x666Cu16) == 8u32)
+    assert(b138_cm_leaf_elem_size(0x686Cu16) == 8u32)
+    assert(b138_cm_leaf_elem_size(0x696Cu16) == 4u32)
+    assert(b138_cm_root_avail_bytes(2u32, 0xFFFFFFE8u32) == 8u32)
+    assert(b138_cm_root_avail_bytes(2u32, 0xFFFFFFF0u32) == 0u32)
+    assert(b138_pack_harvest_desc(0x10u64, 2u32) == 0x101u64)
+    assert(b138_pack_harvest_desc(2u64, 3u32) == 0x22u64)
+    assert(b138_mdl_size_bytes(2u32) == 0x40u16)
+    assert(b138_mdl_size_bytes(4u32) == 0x50u16)
+    assert(b138_calc_desc_unlock_idx(0x1038u64, 0x1000u64) == 7u32)
+    assert(b138_calc_desc_unlock_idx(0x0FF8u64, 0x1000u64) == 0x3FFFFFu32)
+}
+
+
+// === batch139 tests ===
+test "b139_pofx_layout_helpers" {
+    assert(b139_nt_failed(0u32) == false)
+    assert(b139_nt_failed(0x7fffffffu32) == false)
+    assert(b139_nt_failed(0x80000000u32) == true)
+    assert(b139_nt_failed(0xc000000du32) == true)
+    assert(b139_align_up8(0xe0u64) == 0xe0u64)
+    assert(b139_align_up8(0xe1u64) == 0xe8u64)
+    assert(b139_align_up8(0x16eu64) == 0x170u64)
+    assert(b139_align_up2(0x168u64) == 0x168u64)
+    assert(b139_align_up2(0x169u64) == 0x16au64)
+    assert(b139_name_advance_bytes(0u32) == 2u64)
+    assert(b139_name_advance_bytes(4u32) == 6u64)
+    assert(b139_name_advance_bytes(5u32) == 6u64)
+    let hdr: u64 = b139_align_up8(0x40u64 + 0xa0u64)
+    let comp: u64 = hdr + 8u64
+    let idle: u64 = b139_align_up8(comp + 0x60u64)
+    let names: u64 = b139_align_up2(idle + 0x20u64)
+    let tail: u64 = b139_align_up8(names + 6u64)
+    assert(hdr == 0xe0u64)
+    assert(comp == 0xe8u64)
+    assert(idle == 0x148u64)
+    assert(names == 0x168u64)
+    assert(tail == 0x170u64)
+    assert(tail + 0x20u64 == 0x190u64)
+}
+
+test "b139_hash_bucket_index_vectors" {
+    assert(b139_hash_mask(0u32) == 0xffffffffffffffffu64)
+    assert(b139_hash_mask(0x108u32) == 0xffffffffffffff00u64)
+    assert(b139_hash_mask(0x10cu32) == 0xfffffffffffff000u64)
+    assert(b139_hash_bucket_index(0x100u64, 8u32) == 0u64)
+    assert(b139_hash_bucket_index(0x1000u64, 8u32) == 7u64)
+    assert(b139_hash_bucket_index(0u64, 8u32) == 7u64)
+    assert(b139_hash_bucket_index(0x1abu64 & b139_hash_mask(0x108u32), 0x108u32 >> 5u32) == 0u64)
+}
+
+test "b139_format_indirect_string_sizing" {
+    assert(b139_fmt_total_bytes(14u32, 10u32, true, 10u32) == 40u32)
+    assert(b139_fmt_too_long(40u32) == false)
+    assert(b139_fmt_total_bytes(14u32, 10u32, false, 0u32) == 28u32)
+    assert(b139_fmt_too_long(28u32) == false)
+    assert(b139_fmt_total_bytes(0xfff8u32, 10u32, false, 0u32) == 0x10006u32)
+    assert(b139_fmt_too_long(0x10006u32) == true)
+    assert(b139_fmt_too_long(0xfffcu32) == false)
+    assert(b139_fmt_too_long(0xfffdu32) == true)
+}
+
+test "b139_mem_descriptor_predicates" {
+    assert(b139_mem_type_excluded(0x03u32) == true)
+    assert(b139_mem_type_excluded(0x06u32) == true)
+    assert(b139_mem_type_excluded(0x16u32) == true)
+    assert(b139_mem_type_excluded(0x17u32) == true)
+    assert(b139_mem_type_excluded(0x1eu32) == true)
+    assert(b139_mem_type_excluded(0x1fu32) == true)
+    assert(b139_mem_type_excluded(0x20u32) == true)
+    assert(b139_mem_type_excluded(0x22u32) == true)
+    assert(b139_mem_type_excluded(0x26u32) == true)
+    assert(b139_mem_type_excluded(0x27u32) == true)
+    assert(b139_mem_type_excluded(0x28u32) == true)
+    assert(b139_mem_type_excluded(0x2au32) == true)
+    assert(b139_mem_type_excluded(0x2cu32) == true)
+    assert(b139_mem_type_excluded(0x00u32) == false)
+    assert(b139_mem_type_excluded(0x01u32) == false)
+    assert(b139_mem_type_excluded(0x02u32) == false)
+    assert(b139_mem_type_excluded(0x18u32) == false)
+    assert(b139_mem_type_excluded(0x21u32) == false)
+    assert(b139_mem_type_excluded(0x2du32) == false)
+    assert(b139_mem_run_flag(0x20000002u32) == 0u32)
+    assert(b139_mem_run_flag(0x20000018u32) == 0u32)
+    assert(b139_mem_run_flag(0x00000001u32) == 0u32)
+    assert(b139_mem_run_flag(0x20000001u32) == 1u32)
+    assert(b139_rb_decode_min(0x1160u64, 1u64) == 0u64)
+    assert(b139_rb_decode_min(0x1160u64, 0x3161u64) == 0x2000u64)
+    assert(b139_rb_decode_min(0x1160u64, 0x2000u64) == 0x2000u64)
+}
+
+test "b139_dual_list_kind_selector" {
+    assert(b139_is_supported_dual_list_kind(1u16) == true)
+    assert(b139_is_supported_dual_list_kind(2u16) == true)
+    assert(b139_is_supported_dual_list_kind(3u16) == true)
+    assert(b139_is_supported_dual_list_kind(4u16) == true)
+    assert(b139_is_supported_dual_list_kind(5u16) == true)
+    assert(b139_is_supported_dual_list_kind(6u16) == true)
+    assert(b139_is_supported_dual_list_kind(16u16) == true)
+    assert(b139_is_supported_dual_list_kind(0u16) == false)
+    assert(b139_is_supported_dual_list_kind(7u16) == false)
+    assert(b139_is_supported_dual_list_kind(15u16) == false)
+    assert(b139_is_supported_dual_list_kind(17u16) == false)
 }

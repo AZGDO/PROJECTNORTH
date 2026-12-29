@@ -1,0 +1,967 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Clean-room pure-Blood implementation of NT-BATCH139-0001 (5 READY functions).
+// Derived exclusively from behavioral specification analysis/specs/NT-BATCH139-0001.md.
+
+namespace north_ntos_fast
+
+// ---------------------------------------------------------------------------
+// NT RVA & Domain Constants (NT-BATCH139-0001)
+// ---------------------------------------------------------------------------
+
+// NT-BATCH139-0001-03 (nb_fast_b139_pofx_create_device_context)
+const NT_RVA_B139_POFX_CALLBACK: u64 = 0x5d1380u64
+const NT_RVA_B139_POFX_FETCH_DESC: u64 = 0x758d64u64
+const NT_RVA_B139_POFX_IS_SUPPORTED: u64 = 0x5d2e28u64
+const NT_RVA_B139_ULONG_MULT: u64 = 0x4415f0u64
+const NT_RVA_B139_EX_ALLOC_POOL2: u64 = 0xb800f0u64
+const NT_RVA_B139_POFX_INIT_CTX: u64 = 0xadd920u64
+const NT_RVA_B139_POFX_REGISTER_DEV: u64 = 0x5dc0c0u64
+const NT_RVA_B139_POFX_RELEASE_DESC: u64 = 0x758ce4u64
+
+// NT-BATCH139-0001-04 (nb_fast_b139_hash_lru_lookup_or_insert)
+const NT_RVA_B139_MEMSET: u64 = 0x6c3a40u64
+const NT_RVA_B139_HASH_LAZY_INIT: u64 = 0xacc8a0u64
+
+// NT-BATCH139-0001-05 (nb_fast_b139_format_indirect_string_token)
+const NT_RVA_B139_WSTR_STRINGS: u64 = 0xaf5910u64
+const NT_RVA_B139_WSTR_FMT_AT: u64 = 0xaf5920u64
+const NT_RVA_B139_WSTR_FMT_SEMI: u64 = 0xaf5a20u64
+const NT_RVA_B139_ZW_OPEN_KEY: u64 = 0x6aa050u64
+const NT_RVA_B139_QUERY_REG_VAL: u64 = 0x94d69cu64
+const NT_RVA_B139_EX_FREE_POOL: u64 = 0xb80850u64
+const NT_RVA_B139_IS_VALID_REG_STR: u64 = 0x4b9fbcu64
+const NT_RVA_B139_EX_FREE_POOL_WITH_TAG: u64 = 0xb80870u64
+const NT_RVA_B139_RTL_USTRING_PRINTF_EX: u64 = 0x4abfa0u64
+const NT_RVA_B139_RTL_USTRING_PRINTF: u64 = 0x48bc44u64
+const NT_RVA_B139_DUP_UNICODE_STR: u64 = 0x4ce204u64
+const NT_RVA_B139_ZW_CLOSE: u64 = 0x6a9ff0u64
+
+// NT-BATCH139-0001-07 (nb_fast_b139_register_memory_descriptor_runs)
+const NT_RVA_B139_REG_MEM_RUN: u64 = 0xc614a8u64
+const NT_RVA_B139_HIGHEST_PHYS_PAGE: u64 = 0xe2dd20u64
+const NT_RVA_B139_ALT_PAGE_BASE: u64 = 0xe35c40u64
+
+// NT-BATCH139-0001-08 (nb_fast_b139_lookup_dual_list_entry)
+const NT_RVA_B139_COMPARE_US_PAIR: u64 = 0x3a2700u64
+
+// Status codes, pool tags, bitmasks, and sentinels
+const B139_STATUS_NOT_IMPLEMENTED: u32 = 0xc0000002u32
+const B139_STATUS_INVALID_PARAMETER: u32 = 0xc000000du32
+const B139_STATUS_INTEGER_OVERFLOW: u32 = 0xc0000095u32
+const B139_STATUS_INSUFFICIENT_RESOURCES: u32 = 0xc000009au32
+const B139_STATUS_NAME_TOO_LONG: u32 = 0xc0000106u32
+
+const B139_POOL_FLAG_NON_PAGED: u64 = 0x40u64
+const B139_POOL_FLAG_PAGED: u64 = 0x100u64
+const B139_TAG_PFXM: u64 = 0x4d584650u64
+const B139_TAG_STRG: u64 = 0x67727453u64
+
+const B139_HASH_INIT: u64 = 0xb15dcbu64
+const B139_HASH_MUL: u64 = 0x25u64
+const B139_HASH_POISON: u64 = 0x8000000000000002u64
+const B139_FAST_FAIL_CORRUPT_LIST_ENTRY: u32 = 3u32
+
+const B139_EXCLUDED_MEM_MASK: u64 = 0x15c5c0c00048u64
+const B139_NO_ACTIVE_RUN: u64 = 0xffffffffffffffffu64
+
+// ---------------------------------------------------------------------------
+// Pure Helpers (unit-testable without Hal)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+pub fn b139_nt_failed(status: u32) -> bool {
+    return (status & 0x80000000u32) != 0u32
+}
+
+@overflow(wrap)
+pub fn b139_align_up8(x: u64) -> u64 {
+    return (x + 7u64) & 0xfffffffffffffff8u64
+}
+
+@overflow(wrap)
+pub fn b139_align_up2(x: u64) -> u64 {
+    return (x + 1u64) & 0xfffffffffffffffeu64
+}
+
+@overflow(wrap)
+pub fn b139_name_advance_bytes(nlen: u32) -> u64 {
+    return (((nlen >> 1u32) + 1u32).to_u64()) << 1u64
+}
+
+@overflow(wrap)
+pub fn b139_hash_mask(cfg: u32) -> u64 {
+    return 0xffffffffffffffffu64 << (cfg & 0x1fu32).to_u64()
+}
+
+@overflow(wrap)
+pub fn b139_hash_bucket_index(val: u64, bucket_count: u32) -> u64 {
+    let h: u64 = (val & 0xffu64) + B139_HASH_INIT
+    let shift: u64 = 8u64
+    while shift < 64u64 {
+        let bk: u64 = (val >> shift) & 0xffu64
+        h = h * B139_HASH_MUL + bk
+        shift = shift + 8u64
+    }
+    let h32: u64 = h & 0xffffffffu64
+    let bmask: u32 = bucket_count - 1u32
+    return h32 & bmask.to_u64()
+}
+
+@overflow(wrap)
+pub fn b139_fmt_total_bytes(mod_len: u32, arg_len: u32, has_resolved: bool, res_len: u32) -> u32 {
+    let total: u32 = mod_len + arg_len + 4u32
+    if has_resolved {
+        total = total + res_len + 2u32
+    }
+    return total
+}
+
+@overflow(wrap)
+pub fn b139_fmt_too_long(total_bytes: u32) -> bool {
+    return (total_bytes.to_u64() + 2u64) > 0xfffeu64
+}
+
+@overflow(wrap)
+pub fn b139_mem_type_excluded(mem_type: u32) -> bool {
+    if mem_type > 0x2cu32 {
+        return false
+    }
+    return ((B139_EXCLUDED_MEM_MASK >> mem_type.to_u64()) & 1u64) != 0u64
+}
+
+@overflow(wrap)
+pub fn b139_mem_run_flag(type_flags: u32) -> u32 {
+    let mtype: u32 = type_flags & 0x1fffffffu32
+    if (type_flags & 0x20000000u32) != 0u32 && mtype != 2u32 && mtype != 0x18u32 {
+        return 1u32
+    }
+    return 0u32
+}
+
+@overflow(wrap)
+pub fn b139_rb_decode_min(tree: u64, raw_min: u64) -> u64 {
+    if (raw_min & 1u64) != 0u64 {
+        if raw_min == 1u64 {
+            return 0u64
+        }
+        return (tree | 1u64) ^ raw_min
+    }
+    return raw_min
+}
+
+@overflow(wrap)
+pub fn b139_is_supported_dual_list_kind(kind: u16) -> bool {
+    if kind >= 1u16 && kind <= 6u16 {
+        return true
+    }
+    return kind == 16u16
+}
+
+// ---------------------------------------------------------------------------
+// Internal HAL Memory & WDK Leaf Helpers
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn b139_copy_16b(dst: u64, src: u64) needs { Hal } {
+    let lo: u64 = Hal.raw_load_u64(src)
+    let hi: u64 = Hal.raw_load_u64(src + 8u64)
+    Hal.raw_store_u64(dst, lo)
+    Hal.raw_store_u64(dst + 8u64, hi)
+}
+
+@overflow(wrap)
+fn b139_zero_16b(dst: u64) needs { Hal } {
+    Hal.raw_store_u64(dst, 0u64)
+    Hal.raw_store_u64(dst + 8u64, 0u64)
+}
+
+@overflow(wrap)
+fn b139_copy_64b(dst: u64, src: u64) needs { Hal } {
+    b139_copy_16b(dst + 0x00u64, src + 0x00u64)
+    b139_copy_16b(dst + 0x10u64, src + 0x10u64)
+    b139_copy_16b(dst + 0x20u64, src + 0x20u64)
+    b139_copy_16b(dst + 0x30u64, src + 0x30u64)
+}
+
+@overflow(wrap)
+fn b139_mem_equal(a: u64, b: u64, len: u64) -> bool needs { Hal } {
+    let off: u64 = 0u64
+    while (len - off) >= 8u64 {
+        if Hal.raw_load_u64(a + off) != Hal.raw_load_u64(b + off) {
+            return false
+        }
+        off = off + 8u64
+    }
+    while off < len {
+        if Hal.raw_load_u8(a + off) != Hal.raw_load_u8(b + off) {
+            return false
+        }
+        off = off + 1u64
+    }
+    return true
+}
+
+@overflow(wrap)
+fn b139_ke_initialize_event(event: u64, event_type: u32, initial_state: u8) needs { Hal } {
+    Hal.raw_store_u32(event, 0x00060000u32 | (event_type & 0xffu32))
+    let sig: u32 = 0u32
+    if initial_state != 0u8 {
+        sig = 1u32
+    }
+    Hal.raw_store_u32(event + 0x04u64, sig)
+    let wait_head: u64 = event + 0x08u64
+    Hal.raw_store_u64(wait_head, wait_head)
+    Hal.raw_store_u64(wait_head + 0x08u64, wait_head)
+}
+
+@overflow(wrap)
+fn b139_rtl_copy_unicode_string(dst_us: u64, src_us: u64) needs { Hal } {
+    if src_us == 0u64 {
+        Hal.raw_store_u16(dst_us, 0u16)
+    } else {
+        let src_len: u16 = Hal.raw_load_u16(src_us)
+        let dst_max: u16 = Hal.raw_load_u16(dst_us + 2u64)
+        let copy_len: u16 = src_len
+        if copy_len > dst_max {
+            copy_len = dst_max
+        }
+        Hal.raw_store_u16(dst_us, copy_len)
+        let dst_buf: u64 = Hal.raw_load_u64(dst_us + 8u64)
+        if copy_len != 0u16 {
+            let src_buf: u64 = Hal.raw_load_u64(src_us + 8u64)
+            let _ = rtl_copy_memory_impl(dst_buf, src_buf, copy_len.to_u64())
+        }
+        if copy_len.to_u32() + 2u32 <= dst_max.to_u32() {
+            let nul_off: u64 = (copy_len & 0xfffeu16).to_u64()
+            Hal.raw_store_u16(dst_buf + nul_off, 0u16)
+        }
+    }
+}
+
+@overflow(wrap)
+fn b139_rtl_init_unicode_string(dest_us: u64, src_wstr: u64) needs { Hal } {
+    Hal.raw_store_u64(dest_us + 8u64, src_wstr)
+    if src_wstr == 0u64 {
+        Hal.raw_store_u32(dest_us, 0u32)
+    } else {
+        let byte_len: u64 = 0u64
+        while byte_len < 0xfffeu64 && Hal.raw_load_u16(src_wstr + byte_len) != 0u16 {
+            byte_len = byte_len + 2u64
+        }
+        if byte_len >= 0xfffeu64 {
+            byte_len = 0xfffcu64
+        }
+        Hal.raw_store_u16(dest_us, byte_len.to_u16())
+        Hal.raw_store_u16(dest_us + 2u64, (byte_len + 2u64).to_u16())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH139-0001-03: nb_fast_b139_pofx_create_device_context (0x758f64, 1043B)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn b139_pofx_cleanup(base: u64, a5: u64, desc: u64, status: u32) -> u32 needs { Hal } {
+    if a5 == 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B139_POFX_RELEASE_DESC, desc)
+    }
+    return status
+}
+
+@export("nb_fast_b139_pofx_create_device_context")
+@overflow(wrap)
+pub fn nb_fast_b139_pofx_create_device_context(a1: u64, a2: u64, a3: u64, a4: u64, a5: u64, a6: u64) -> u32 needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let local_buf: [u64; 2] = [0u64; 2]
+    let p_mul: u64 = Hal.buf_ptr(mut local_buf)
+    let p_desc: u64 = p_mul + 8u64
+
+    let desc: u64 = 0u64
+    if a5 == 0u64 {
+        if a6 == 0u64 {
+            return B139_STATUS_INVALID_PARAMETER
+        }
+        let dev_id0: u32 = Hal.raw_load_u32(a2 + 0x10u64)
+        let st0: u32 = Hal.call_va3(base + NT_RVA_B139_POFX_FETCH_DESC, a1, dev_id0.to_u64(), p_desc).to_u32()
+        desc = Hal.raw_load_u64(p_desc)
+        if b139_nt_failed(st0) {
+            let _ = Hal.call_va1(base + NT_RVA_B139_POFX_RELEASE_DESC, desc)
+            return st0
+        }
+    } else {
+        if a6 != 0u64 {
+            return B139_STATUS_INVALID_PARAMETER
+        }
+        desc = a5
+        Hal.raw_store_u64(p_desc, a5)
+    }
+
+    if Hal.raw_load_u32(desc) == 0u32 {
+        return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INVALID_PARAMETER)
+    }
+
+    let dev_id1: u32 = Hal.raw_load_u32(a2 + 0x10u64)
+    let supported_flag: u8 = Hal.call_va3(base + NT_RVA_B139_POFX_IS_SUPPORTED, a1, dev_id1.to_u64(), desc).to_u8()
+    if supported_flag == 0u8 && (a3 & 1u64) == 0u64 {
+        return b139_pofx_cleanup(base, a5, desc, B139_STATUS_NOT_IMPLEMENTED)
+    }
+
+    let st1: u32 = Hal.call_va3(base + NT_RVA_B139_ULONG_MULT, Hal.raw_load_u32(desc).to_u64(), 0x20u64, p_mul).to_u32()
+    if b139_nt_failed(st1) {
+        return b139_pofx_cleanup(base, a5, desc, st1)
+    }
+    let t1: u64 = Hal.raw_load_u64(p_mul) + 0xa0u64
+    if t1 < 0xa0u64 {
+        return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INTEGER_OVERFLOW)
+    }
+    let hdr_offset: u64 = b139_align_up8(t1)
+    let comp_desc_offset: u64 = hdr_offset + 8u64
+    if comp_desc_offset < hdr_offset {
+        return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INTEGER_OVERFLOW)
+    }
+
+    let st2: u32 = Hal.call_va3(base + NT_RVA_B139_ULONG_MULT, Hal.raw_load_u32(desc).to_u64(), 0x30u64, p_mul).to_u32()
+    if b139_nt_failed(st2) {
+        return b139_pofx_cleanup(base, a5, desc, st2)
+    }
+    let cur0: u64 = Hal.raw_load_u64(p_mul) + comp_desc_offset
+    if cur0 < comp_desc_offset {
+        return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INTEGER_OVERFLOW)
+    }
+    let cur: u64 = b139_align_up8(cur0)
+    let idle_states_offset: u64 = cur
+
+    let idx_i: u32 = 0u32
+    let cnt_cached: u32 = Hal.raw_load_u32(desc)
+    while idx_i < cnt_cached {
+        let src_i: u64 = desc + idx_i.to_u64() * 0x30u64
+        if Hal.raw_load_u32(src_i + 0x24u64) == 0u32 {
+            let n_states: u32 = Hal.raw_load_u32(src_i + 0x28u64)
+            let st_i: u32 = Hal.call_va3(base + NT_RVA_B139_ULONG_MULT, n_states.to_u64(), 0x10u64, p_mul).to_u32()
+            if b139_nt_failed(st_i) {
+                return b139_pofx_cleanup(base, a5, desc, st_i)
+            }
+            let next_cur_i: u64 = Hal.raw_load_u64(p_mul) + cur
+            if next_cur_i < cur {
+                return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INTEGER_OVERFLOW)
+            }
+            cur = next_cur_i
+        }
+        idx_i = idx_i + 1u32
+        cnt_cached = Hal.raw_load_u32(desc)
+    }
+
+    cur = b139_align_up2(cur)
+    let names_offset: u64 = cur
+
+    let idx_j: u32 = 0u32
+    while idx_j < cnt_cached {
+        let name_len: u64 = Hal.raw_load_u16(desc + idx_j.to_u64() * 0x30u64 + 0x08u64).to_u64()
+        if name_len != 0u64 {
+            let next_cur_j: u64 = (name_len + 2u64) + cur
+            if next_cur_j < cur {
+                return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INTEGER_OVERFLOW)
+            }
+            cur = next_cur_j
+        }
+        idx_j = idx_j + 1u32
+    }
+
+    cur = b139_align_up8(cur)
+    let tail_offset: u64 = cur
+
+    let st3: u32 = Hal.call_va3(base + NT_RVA_B139_ULONG_MULT, Hal.raw_load_u32(desc).to_u64(), 0x10u64, p_mul).to_u32()
+    if b139_nt_failed(st3) {
+        return b139_pofx_cleanup(base, a5, desc, st3)
+    }
+    let total_size: u64 = Hal.raw_load_u64(p_mul) + cur
+    if total_size < cur {
+        return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INTEGER_OVERFLOW)
+    }
+
+    let alloc: u64 = Hal.call_va3(base + NT_RVA_B139_EX_ALLOC_POOL2, B139_POOL_FLAG_NON_PAGED, total_size, B139_TAG_PFXM)
+    if alloc == 0u64 {
+        return b139_pofx_cleanup(base, a5, desc, B139_STATUS_INSUFFICIENT_RESOURCES)
+    }
+
+    Hal.raw_store_u64(alloc + 0x20u64, a4)
+    let hdr_ptr: u64 = alloc + hdr_offset
+    Hal.raw_store_u32(alloc + 0x90u64, Hal.raw_load_u32(desc))
+    Hal.raw_store_u64(alloc + 0x98u64, alloc + 0xa0u64)
+    Hal.raw_store_u32(hdr_ptr, Hal.raw_load_u32(desc))
+
+    let cnt: u32 = Hal.raw_load_u32(desc)
+    if cnt != 0u32 {
+        let slot: u64 = alloc + 0xa0u64
+        let cdesc1: u64 = alloc + comp_desc_offset
+        let k1: u32 = 0u32
+        while k1 < cnt {
+            Hal.raw_store_u64(slot, cdesc1)
+            k1 = k1 + 1u32
+            slot = slot + 0x20u64
+            cdesc1 = cdesc1 + 0x30u64
+            cnt = Hal.raw_load_u32(desc)
+        }
+    }
+
+    let cur_idle: u64 = alloc + idle_states_offset
+    if cnt != 0u32 {
+        let cdesc2: u64 = alloc + comp_desc_offset
+        let k2: u32 = 0u32
+        while k2 < cnt {
+            let src2: u64 = desc + k2.to_u64() * 0x30u64
+            Hal.raw_store_u64(cdesc2 + 0x10u64, Hal.raw_load_u64(src2 + 0x18u64))
+            Hal.raw_store_u32(cdesc2 + 0x18u64, Hal.raw_load_u32(src2 + 0x20u64))
+            Hal.raw_store_u32(cdesc2 + 0x1cu64, Hal.raw_load_u32(src2 + 0x24u64))
+            if Hal.raw_load_u32(src2 + 0x24u64) == 0u32 {
+                let n_st: u32 = Hal.raw_load_u32(src2 + 0x28u64)
+                Hal.raw_store_u32(cdesc2 + 0x20u64, n_st)
+                Hal.raw_store_u64(cdesc2 + 0x28u64, cur_idle)
+                let _ = rtl_copy_memory_impl(cur_idle, Hal.raw_load_u64(src2 + 0x30u64), n_st.to_u64() << 4u64)
+                let n_re: u32 = Hal.raw_load_u32(cdesc2 + 0x20u64)
+                cur_idle = cur_idle + (n_re.to_u64() << 4u64)
+            } else {
+                Hal.raw_store_u64(cdesc2 + 0x20u64, Hal.raw_load_u64(src2 + 0x28u64))
+                Hal.raw_store_u64(cdesc2 + 0x28u64, Hal.raw_load_u64(src2 + 0x30u64))
+            }
+            cdesc2 = cdesc2 + 0x30u64
+            k2 = k2 + 1u32
+            cnt = Hal.raw_load_u32(desc)
+        }
+    }
+
+    let cur_name: u64 = alloc + names_offset
+    if cnt != 0u32 {
+        let cdesc3: u64 = alloc + comp_desc_offset
+        let k3: u32 = 0u32
+        let keep_names: bool = true
+        while keep_names {
+            let src3: u64 = desc + k3.to_u64() * 0x30u64
+            let nlen: u16 = Hal.raw_load_u16(src3 + 0x08u64)
+            if nlen != 0u16 {
+                Hal.raw_store_u64(cdesc3 + 0x08u64, cur_name)
+                Hal.raw_store_u16(cdesc3 + 0x00u64, nlen)
+                Hal.raw_store_u16(cdesc3 + 0x02u64, nlen + 2u16)
+                b139_rtl_copy_unicode_string(cdesc3, src3 + 0x08u64)
+            }
+            let nlen2: u32 = Hal.raw_load_u16(src3 + 0x08u64).to_u32()
+            cur_name = cur_name + b139_name_advance_bytes(nlen2)
+            cdesc3 = cdesc3 + 0x30u64
+            k3 = k3 + 1u32
+            keep_names = k3 < Hal.raw_load_u32(desc)
+        }
+    }
+
+    Hal.raw_store_u64(alloc + 0x30u64, alloc + tail_offset)
+    Hal.raw_store_u64(alloc + 0x00u64, a2)
+    b139_ke_initialize_event(alloc + 0x08u64, 0u32, 1u8)
+    if (a3 & 0x6u64) != 0u64 {
+        Hal.raw_store_u8(alloc + 0x4au64, 1u8)
+    }
+    Hal.raw_store_u8(alloc + 0x49u64, supported_flag)
+    Hal.raw_store_u64(alloc + 0x58u64, 0u64)
+    Hal.raw_store_u64(alloc + 0x68u64, base + NT_RVA_B139_POFX_CALLBACK)
+    Hal.raw_store_u64(alloc + 0x70u64, alloc)
+
+    let _ = Hal.call_va2(base + NT_RVA_B139_POFX_INIT_CTX, alloc, 0u64)
+    let sub_ctx: u64 = Hal.raw_load_u64(a1 + 0x38u64)
+    let dev_id2: u32 = Hal.raw_load_u32(a2 + 0x10u64)
+    let _ = Hal.call_va3(base + NT_RVA_B139_POFX_REGISTER_DEV, sub_ctx, dev_id2.to_u64(), a3)
+
+    Hal.raw_store_u64(a2 + 0x1a8u64, alloc)
+    if a6 != 0u64 {
+        Hal.raw_store_u64(a6, hdr_ptr)
+    }
+    return b139_pofx_cleanup(base, a5, desc, 0u32)
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH139-0001-04: nb_fast_b139_hash_lru_lookup_or_insert (0x945200, 931B)
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b139_hash_lru_lookup_or_insert")
+@overflow(wrap)
+pub fn nb_fast_b139_hash_lru_lookup_or_insert(a1: u64, a2: u64, a3: u64, a4: u64) -> u64 needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let cfg: u32 = Hal.raw_load_u32(a1 + 0x04u64)
+    let mask: u64 = b139_hash_mask(cfg)
+    let masked_key: u64 = a3 & mask
+    let cursor: u64 = 0u64
+    let hit: bool = false
+    let lookup_done: bool = false
+
+    while lookup_done == false {
+        if cursor == 0u64 {
+            let bucket_count: u32 = cfg >> 5u32
+            if bucket_count == 0u32 {
+                lookup_done = true
+            } else {
+                let bidx: u64 = b139_hash_bucket_index(masked_key, bucket_count)
+                cursor = Hal.raw_load_u64(a1 + 0x08u64) + bidx * 8u64
+            }
+        }
+        if lookup_done == false {
+            let walk_done: bool = false
+            let missed: bool = false
+            while walk_done == false {
+                cursor = Hal.raw_load_u64(cursor)
+                if (cursor & 1u64) != 0u64 {
+                    missed = true
+                    walk_done = true
+                } else {
+                    if (Hal.raw_load_u64(cursor + 0x08u64) & mask) == masked_key {
+                        walk_done = true
+                    }
+                }
+            }
+            if missed || cursor == 0u64 {
+                lookup_done = true
+            } else {
+                if b139_mem_equal(cursor + 0x20u64, a2, 0x40u64) {
+                    hit = true
+                    lookup_done = true
+                }
+            }
+        }
+    }
+
+    if hit {
+        let hit_node: u64 = cursor + 0x10u64
+        let hit_flink: u64 = Hal.raw_load_u64(hit_node)
+        if Hal.raw_load_u64(hit_flink + 0x08u64) != hit_node {
+            Hal.fastfail(B139_FAST_FAIL_CORRUPT_LIST_ENTRY)
+        }
+        let hit_blink: u64 = Hal.raw_load_u64(hit_node + 0x08u64)
+        if Hal.raw_load_u64(hit_blink) != hit_node {
+            Hal.fastfail(B139_FAST_FAIL_CORRUPT_LIST_ENTRY)
+        }
+        Hal.raw_store_u64(hit_blink, hit_flink)
+        Hal.raw_store_u64(hit_flink + 0x08u64, hit_blink)
+
+        let hit_head: u64 = a1 + 0x10u64
+        let hit_tail: u64 = Hal.raw_load_u64(hit_head + 0x08u64)
+        if Hal.raw_load_u64(hit_tail) != hit_head {
+            Hal.fastfail(B139_FAST_FAIL_CORRUPT_LIST_ENTRY)
+        }
+        Hal.raw_store_u64(hit_node, hit_head)
+        Hal.raw_store_u64(hit_node + 0x08u64, hit_tail)
+        Hal.raw_store_u64(hit_tail, hit_node)
+        Hal.raw_store_u64(hit_head + 0x08u64, hit_node)
+
+        if a4 != 0u64 {
+            Hal.raw_store_u32(a4, 0u32)
+        }
+        return cursor
+    }
+
+    if a4 == 0u64 {
+        return 0u64
+    }
+
+    if Hal.raw_load_u64(a1 + 0x08u64) == 0u64 {
+        let init_st: u32 = Hal.call_va1(base + NT_RVA_B139_HASH_LAZY_INIT, a1).to_u32()
+        if b139_nt_failed(init_st) {
+            Hal.raw_store_u32(a4, 1u32)
+            return 0u64
+        }
+    }
+
+    let entry: u64 = Hal.raw_load_u64(a1 + 0x20u64)
+    if entry != 0u64 {
+        Hal.raw_store_u64(a1 + 0x20u64, Hal.raw_load_u64(entry))
+    } else {
+        let ev_head: u64 = a1 + 0x10u64
+        let lru: u64 = Hal.raw_load_u64(ev_head)
+        if Hal.raw_load_u64(lru + 0x08u64) != ev_head {
+            Hal.fastfail(B139_FAST_FAIL_CORRUPT_LIST_ENTRY)
+        }
+        let nxt: u64 = Hal.raw_load_u64(lru)
+        if Hal.raw_load_u64(nxt + 0x08u64) != lru {
+            Hal.fastfail(B139_FAST_FAIL_CORRUPT_LIST_ENTRY)
+        }
+        Hal.raw_store_u64(ev_head, nxt)
+        Hal.raw_store_u64(nxt + 0x08u64, ev_head)
+        entry = lru - 0x10u64
+
+        let cfg2: u32 = Hal.raw_load_u32(a1 + 0x04u64)
+        let evict_mask: u64 = b139_hash_mask(cfg2)
+        let evict_key: u64 = Hal.raw_load_u64(entry + 0x08u64) & evict_mask
+        let evict_bidx: u64 = b139_hash_bucket_index(evict_key, cfg2 >> 5u32)
+        let prev_ptr: u64 = Hal.raw_load_u64(a1 + 0x08u64) + evict_bidx * 8u64
+
+        if (Hal.raw_load_u64(entry) & B139_HASH_POISON) == B139_HASH_POISON {
+            let _ = Hal.raw_load_u64(0u64)
+        }
+        let unlinked: bool = false
+        while unlinked == false {
+            let cur_e: u64 = Hal.raw_load_u64(prev_ptr)
+            if (cur_e & 1u64) != 0u64 {
+                let _ = Hal.raw_load_u64(0u64)
+                unlinked = true
+            } else {
+                if cur_e == entry {
+                    Hal.raw_store_u64(prev_ptr, Hal.raw_load_u64(entry))
+                    let ec_dec: u32 = Hal.raw_load_u32(a1)
+                    Hal.raw_store_u32(a1, ec_dec - 1u32)
+                    Hal.raw_store_u64(entry, Hal.raw_load_u64(entry) | B139_HASH_POISON)
+                    unlinked = true
+                } else {
+                    prev_ptr = cur_e
+                }
+            }
+        }
+    }
+
+    let _ = Hal.call_va3(base + NT_RVA_B139_MEMSET, entry, 0u64, 0x78u64)
+    b139_copy_64b(entry + 0x20u64, a2)
+    Hal.raw_store_u64(entry + 0x08u64, a3)
+
+    let cfg3: u32 = Hal.raw_load_u32(a1 + 0x04u64)
+    let ins_mask: u64 = b139_hash_mask(cfg3)
+    let ins_bidx: u64 = b139_hash_bucket_index(a3 & ins_mask, cfg3 >> 5u32)
+    let buckets: u64 = Hal.raw_load_u64(a1 + 0x08u64)
+    let bucket_slot: u64 = buckets + ins_bidx * 8u64
+    Hal.raw_store_u64(entry, Hal.raw_load_u64(bucket_slot))
+    Hal.raw_store_u64(bucket_slot, entry)
+    let ec_inc: u32 = Hal.raw_load_u32(a1)
+    Hal.raw_store_u32(a1, ec_inc + 1u32)
+
+    let ins_head: u64 = a1 + 0x10u64
+    let ins_node: u64 = entry + 0x10u64
+    let ins_tail: u64 = Hal.raw_load_u64(ins_head + 0x08u64)
+    if Hal.raw_load_u64(ins_tail) != ins_head {
+        Hal.fastfail(B139_FAST_FAIL_CORRUPT_LIST_ENTRY)
+    }
+    Hal.raw_store_u64(ins_node, ins_head)
+    Hal.raw_store_u64(ins_node + 0x08u64, ins_tail)
+    Hal.raw_store_u64(ins_tail, ins_node)
+    Hal.raw_store_u64(ins_head + 0x08u64, ins_node)
+
+    Hal.raw_store_u32(a4, 1u32)
+    return entry
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH139-0001-05: nb_fast_b139_format_indirect_string_token (0x981090, 851B)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn b139_fmt_cleanup(base: u64, p_out_str: u64, val_ptr: u64, p_key_handle: u64, status: u32) -> u32 needs { Hal } {
+    let out_buf: u64 = Hal.raw_load_u64(p_out_str + 0x08u64)
+    if out_buf != 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B139_EX_FREE_POOL, out_buf)
+    }
+    if val_ptr != 0u64 {
+        let _ = Hal.call_va2(base + NT_RVA_B139_EX_FREE_POOL_WITH_TAG, val_ptr, 0u64)
+    }
+    let kh: u64 = Hal.raw_load_u64(p_key_handle)
+    if kh != 0u64 {
+        let _ = Hal.call_va1(base + NT_RVA_B139_ZW_CLOSE, kh)
+    }
+    return status
+}
+
+@export("nb_fast_b139_format_indirect_string_token")
+@overflow(wrap)
+pub fn nb_fast_b139_format_indirect_string_token(a1: u64, a2: u64, a3: u64, a4: u64) -> u32 needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let stk: [u64; 14] = [0u64; 14]
+    let p_key_handle: u64 = Hal.buf_ptr(mut stk)
+    let p_value_info: u64 = p_key_handle + 0x08u64
+    let p_out_str: u64 = p_key_handle + 0x10u64
+    let p_resolved_str: u64 = p_key_handle + 0x20u64
+    let p_temp_str: u64 = p_key_handle + 0x30u64
+    let p_obj_attr: u64 = p_key_handle + 0x40u64
+
+    let status: u32 = 0u32
+    let val_ptr: u64 = 0u64
+
+    let in_len: u32 = Hal.raw_load_u16(a2).to_u32()
+    let is_token: bool = false
+    if in_len > 4u32 {
+        let in_buf: u64 = Hal.raw_load_u64(a2 + 0x08u64)
+        if Hal.raw_load_u16(in_buf) == 0x25u16 {
+            let last_off: u64 = ((in_len >> 1u32).to_u64() * 2u64) - 2u64
+            if Hal.raw_load_u16(in_buf + last_off) == 0x25u16 {
+                is_token = true
+            }
+        }
+    }
+
+    if is_token == false {
+        let dup_ok: u8 = Hal.call_va2(base + NT_RVA_B139_DUP_UNICODE_STR, a3, a2).to_u8()
+        if dup_ok == 0u8 {
+            return B139_STATUS_INSUFFICIENT_RESOURCES
+        }
+        if a4 != 0u64 {
+            b139_copy_16b(a4, a3)
+        }
+        return 0u32
+    }
+
+    Hal.raw_store_u32(p_temp_str, 0x0010000eu32)
+    Hal.raw_store_u64(p_temp_str + 0x08u64, base + NT_RVA_B139_WSTR_STRINGS)
+    Hal.raw_store_u64(p_obj_attr + 0x00u64, 0x30u64)
+    Hal.raw_store_u64(p_obj_attr + 0x08u64, Hal.raw_load_u64(a1 + 0x10u64))
+    Hal.raw_store_u64(p_obj_attr + 0x10u64, p_temp_str)
+    Hal.raw_store_u64(p_obj_attr + 0x18u64, 0x240u64)
+    Hal.raw_store_u64(p_obj_attr + 0x20u64, 0u64)
+    Hal.raw_store_u64(p_obj_attr + 0x28u64, 0u64)
+
+    let open_st: u32 = Hal.call_va3(base + NT_RVA_B139_ZW_OPEN_KEY, p_key_handle, 0x20019u64, p_obj_attr).to_u32()
+    if b139_nt_failed(open_st) == false {
+        let cur_len: u16 = Hal.raw_load_u16(a2)
+        let inner_len: u16 = cur_len - 4u16
+        let tok_alloc: u16 = inner_len + 2u16
+        let tok_buf: u64 = Hal.call_va3(base + NT_RVA_B139_EX_ALLOC_POOL2, B139_POOL_FLAG_PAGED, tok_alloc.to_u64(), B139_TAG_STRG)
+        if tok_buf == 0u64 {
+            return b139_fmt_cleanup(base, p_out_str, val_ptr, p_key_handle, B139_STATUS_INSUFFICIENT_RESOURCES)
+        }
+        let _ = rtl_copy_memory_impl(tok_buf, Hal.raw_load_u64(a2 + 0x08u64) + 2u64, inner_len.to_u64())
+        let nul_off: u64 = (inner_len >> 1u16).to_u64() * 2u64
+        Hal.raw_store_u16(tok_buf + nul_off, 0u16)
+
+        let kh_now: u64 = Hal.raw_load_u64(p_key_handle)
+        let q_st: u32 = Hal.call_va4(base + NT_RVA_B139_QUERY_REG_VAL, kh_now, tok_buf, 0u64, p_value_info).to_u32()
+        let _ = Hal.call_va1(base + NT_RVA_B139_EX_FREE_POOL, tok_buf)
+        if b139_nt_failed(q_st) == false {
+            val_ptr = Hal.raw_load_u64(p_value_info)
+            let valid_str: u8 = Hal.call_va1(base + NT_RVA_B139_IS_VALID_REG_STR, val_ptr).to_u8()
+            if valid_str == 0u8 {
+                let _ = Hal.call_va2(base + NT_RVA_B139_EX_FREE_POOL_WITH_TAG, val_ptr, 0u64)
+                val_ptr = 0u64
+            } else {
+                let data_off: u64 = Hal.raw_load_u32(val_ptr + 0x08u64).to_u64()
+                let data_len: u64 = Hal.raw_load_u32(val_ptr + 0x0cu64).to_u64()
+                let start_p: u64 = val_ptr + data_off
+                let end_p: u64 = start_p + ((data_len >> 1u64) * 2u64)
+                let scan_p: u64 = start_p
+                let scan_done: bool = false
+                while scan_p < end_p && scan_done == false {
+                    if Hal.raw_load_u16(scan_p) == 0u16 {
+                        scan_done = true
+                    } else {
+                        scan_p = scan_p + 2u64
+                    }
+                }
+                Hal.raw_store_u16(p_resolved_str + 0x00u64, ((scan_p - start_p) & 0xffffu64).to_u16())
+                Hal.raw_store_u16(p_resolved_str + 0x02u64, Hal.raw_load_u16(val_ptr + 0x0cu64))
+                Hal.raw_store_u64(p_resolved_str + 0x08u64, val_ptr + Hal.raw_load_u32(val_ptr + 0x08u64).to_u64())
+            }
+        }
+    }
+
+    let mod_len: u32 = Hal.raw_load_u16(a1 + 0x28u64).to_u32()
+    let arg_len: u32 = Hal.raw_load_u16(a2).to_u32()
+    let has_resolved: bool = Hal.raw_load_u64(p_resolved_str + 0x08u64) != 0u64
+    let res_len: u32 = Hal.raw_load_u16(p_resolved_str).to_u32()
+    let total_bytes: u32 = b139_fmt_total_bytes(mod_len, arg_len, has_resolved, res_len)
+    if b139_fmt_too_long(total_bytes) {
+        return b139_fmt_cleanup(base, p_out_str, val_ptr, p_key_handle, B139_STATUS_NAME_TOO_LONG)
+    }
+
+    let out_len16: u16 = total_bytes.to_u16()
+    let alloc_len: u16 = out_len16 + 2u16
+    Hal.raw_store_u16(p_out_str + 0x00u64, out_len16)
+    Hal.raw_store_u16(p_out_str + 0x02u64, alloc_len)
+    let out_buf: u64 = Hal.call_va3(base + NT_RVA_B139_EX_ALLOC_POOL2, B139_POOL_FLAG_PAGED, alloc_len.to_u64(), B139_TAG_STRG)
+    Hal.raw_store_u64(p_out_str + 0x08u64, out_buf)
+    if out_buf == 0u64 {
+        return b139_fmt_cleanup(base, p_out_str, val_ptr, p_key_handle, B139_STATUS_INSUFFICIENT_RESOURCES)
+    }
+
+    status = Hal.call_va6(base + NT_RVA_B139_RTL_USTRING_PRINTF_EX, p_out_str, p_temp_str, 0x800u64, base + NT_RVA_B139_WSTR_FMT_AT, a1 + 0x28u64, a2).to_u32()
+    if b139_nt_failed(status) {
+        return b139_fmt_cleanup(base, p_out_str, val_ptr, p_key_handle, status)
+    }
+
+    let base_len: u32 = Hal.raw_load_u16(p_out_str).to_u32()
+    let char_idx: u32 = base_len >> 1u32
+    if Hal.raw_load_u64(p_resolved_str + 0x08u64) != 0u64 {
+        status = Hal.call_va3(base + NT_RVA_B139_RTL_USTRING_PRINTF, p_temp_str, base + NT_RVA_B139_WSTR_FMT_SEMI, p_resolved_str).to_u32()
+        if b139_nt_failed(status) {
+            return b139_fmt_cleanup(base, p_out_str, val_ptr, p_key_handle, status)
+        }
+        let rem_len: u16 = Hal.raw_load_u16(p_temp_str)
+        Hal.raw_store_u16(p_out_str, base_len.to_u16() + rem_len)
+        char_idx = char_idx + 1u32
+    } else {
+        char_idx = char_idx - (Hal.raw_load_u16(a2).to_u32() >> 1u32)
+    }
+
+    b139_copy_16b(a3, p_out_str)
+    b139_zero_16b(p_out_str)
+
+    if a4 != 0u64 {
+        let sub_wstr: u64 = Hal.raw_load_u64(a3 + 0x08u64) + (char_idx.to_u64() * 2u64)
+        b139_rtl_init_unicode_string(a4, sub_wstr)
+    }
+    return b139_fmt_cleanup(base, p_out_str, val_ptr, p_key_handle, status)
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH139-0001-07: nb_fast_b139_register_memory_descriptor_runs (0xc5f868, 737B)
+// ---------------------------------------------------------------------------
+
+@export("nb_fast_b139_register_memory_descriptor_runs")
+@overflow(wrap)
+pub fn nb_fast_b139_register_memory_descriptor_runs(a1: u64) needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let run_base: u64 = B139_NO_ACTIVE_RUN
+    let run_count: u64 = 0u64
+    let run_flags: u32 = 3u32
+
+    let tree: u64 = a1 + 0x160u64
+    let raw_min: u64 = Hal.raw_load_u64(tree + 0x08u64)
+    let node: u64 = b139_rb_decode_min(tree, raw_min)
+
+    while node != 0u64 {
+        let tf: u32 = Hal.raw_load_u32(node + 0x18u64)
+        let mtype: u32 = tf & 0x1fffffffu32
+        if b139_mem_type_excluded(mtype) {
+            if run_base != B139_NO_ACTIVE_RUN {
+                let _ = Hal.call_va3(base + NT_RVA_B139_REG_MEM_RUN, run_base, run_count, b139_mem_run_flag(run_flags).to_u64())
+                run_base = B139_NO_ACTIVE_RUN
+            }
+        } else {
+            let pbase: u64 = Hal.raw_load_u64(node + 0x20u64)
+            if run_base == B139_NO_ACTIVE_RUN {
+                run_base = pbase
+                run_count = Hal.raw_load_u64(node + 0x28u64)
+                run_flags = tf
+            } else {
+                if (run_base + run_count) == pbase && b139_mem_run_flag(run_flags) == b139_mem_run_flag(tf) {
+                    run_count = run_count + Hal.raw_load_u64(node + 0x28u64)
+                } else {
+                    let _ = Hal.call_va3(base + NT_RVA_B139_REG_MEM_RUN, run_base, run_count, b139_mem_run_flag(run_flags).to_u64())
+                    run_base = Hal.raw_load_u64(node + 0x20u64)
+                    run_count = Hal.raw_load_u64(node + 0x28u64)
+                    run_flags = tf
+                }
+            }
+        }
+
+        let right: u64 = Hal.raw_load_u64(node + 0x08u64)
+        if right != 0u64 {
+            let cur_n: u64 = right
+            let left_n: u64 = Hal.raw_load_u64(cur_n)
+            while left_n != 0u64 {
+                cur_n = left_n
+                left_n = Hal.raw_load_u64(cur_n)
+            }
+            node = cur_n
+        } else {
+            let child: u64 = node
+            let asc_done: bool = false
+            while asc_done == false {
+                let parent: u64 = Hal.raw_load_u64(child + 0x10u64) & 0xfffffffffffffffcu64
+                if parent == 0u64 {
+                    node = 0u64
+                    asc_done = true
+                } else {
+                    if Hal.raw_load_u64(parent) == child {
+                        node = parent
+                        asc_done = true
+                    } else {
+                        child = parent
+                    }
+                }
+            }
+        }
+    }
+
+    if run_base != B139_NO_ACTIVE_RUN {
+        let _ = Hal.call_va3(base + NT_RVA_B139_REG_MEM_RUN, run_base, run_count, b139_mem_run_flag(run_flags).to_u64())
+    }
+
+    let hi1: u64 = Hal.raw_load_u64(base + NT_RVA_B139_HIGHEST_PHYS_PAGE)
+    let _ = Hal.call_va3(base + NT_RVA_B139_REG_MEM_RUN, hi1 + 1u64, 0xffffffffffffffffu64, 1u64)
+    let hi2: u64 = Hal.raw_load_u64(base + NT_RVA_B139_HIGHEST_PHYS_PAGE)
+    let alt: u64 = Hal.raw_load_u64(base + NT_RVA_B139_ALT_PAGE_BASE)
+    if alt != (hi2 + 1u64) {
+        let _ = Hal.call_va3(base + NT_RVA_B139_REG_MEM_RUN, alt, 0x800u64, 1u64)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// NT-BATCH139-0001-08: nb_fast_b139_lookup_dual_list_entry (0x2c553c, 706B)
+// ---------------------------------------------------------------------------
+
+@overflow(wrap)
+fn b139_match_dual_list_entry(base: u64, us1: u64, us2: u64, entry: u64, a2: u64, kind: u16) -> bool needs { Hal } {
+    if kind == 1u16 || kind == 2u16 || kind == 6u16 {
+        return a2 == Hal.raw_load_u64(entry + 0x28u64)
+    }
+    if kind == 3u16 {
+        let klen3: u16 = Hal.raw_load_u16(a2)
+        let kbuf3: u64 = Hal.raw_load_u64(a2 + 0x08u64)
+        Hal.raw_store_u16(us1 + 0x00u64, klen3)
+        Hal.raw_store_u16(us1 + 0x02u64, klen3)
+        Hal.raw_store_u32(us1 + 0x04u64, 0u32)
+        Hal.raw_store_u64(us1 + 0x08u64, kbuf3)
+        let irql: u8 = (Hal.read_cr8() & 0xffu64).to_u8()
+        if irql < 2u8 {
+            return Hal.call_va3(base + 0x9195e0u64, us1, entry + 0x28u64, 1u64).to_u8() != 0u8
+        }
+        if klen3 != Hal.raw_load_u16(entry + 0x28u64) {
+            return false
+        }
+        return b139_mem_equal(kbuf3, Hal.raw_load_u64(entry + 0x30u64), klen3.to_u64())
+    }
+    if kind == 4u16 {
+        let klen4: u16 = Hal.raw_load_u16(a2 + 0x08u64)
+        Hal.raw_store_u16(us1 + 0x00u64, klen4)
+        Hal.raw_store_u16(us1 + 0x02u64, klen4)
+        Hal.raw_store_u32(us1 + 0x04u64, 0u32)
+        Hal.raw_store_u64(us1 + 0x08u64, Hal.raw_load_u64(a2 + 0x10u64))
+        let elen4: u16 = Hal.raw_load_u16(entry + 0x30u64)
+        Hal.raw_store_u16(us2 + 0x00u64, elen4)
+        Hal.raw_store_u16(us2 + 0x02u64, elen4)
+        Hal.raw_store_u32(us2 + 0x04u64, 0u32)
+        Hal.raw_store_u64(us2 + 0x08u64, Hal.raw_load_u64(entry + 0x38u64))
+        if Hal.raw_load_u64(a2) != Hal.raw_load_u64(entry + 0x28u64) {
+            return false
+        }
+        return Hal.call_va2(base + NT_RVA_B139_COMPARE_US_PAIR, us1, us2).to_u8() != 0u8
+    }
+    if kind == 5u16 || kind == 16u16 {
+        let klen5: u32 = Hal.raw_load_u32(a2 + 0x08u64)
+        if klen5 != Hal.raw_load_u32(entry + 0x30u64) {
+            return false
+        }
+        return b139_mem_equal(Hal.raw_load_u64(a2), Hal.raw_load_u64(entry + 0x28u64), klen5.to_u64())
+    }
+    return false
+}
+
+@export("nb_fast_b139_lookup_dual_list_entry")
+@overflow(wrap)
+pub fn nb_fast_b139_lookup_dual_list_entry(a1: u64, a2: u64, a3: u16) -> u64 needs { Hal } {
+    let base: u64 = Hal.image_base()
+    let local_us: [u64; 4] = [0u64; 4]
+    let us1: u64 = Hal.buf_ptr(mut local_us)
+    let us2: u64 = us1 + 0x10u64
+
+    let head1: u64 = a1 + 0x48u64
+    let node1: u64 = Hal.raw_load_u64(head1)
+    while node1 != head1 {
+        if b139_match_dual_list_entry(base, us1, us2, node1, a2, a3) {
+            return node1
+        }
+        node1 = Hal.raw_load_u64(node1)
+    }
+
+    let head2: u64 = a1 + 0x60u64
+    let node2: u64 = Hal.raw_load_u64(head2)
+    while node2 != head2 {
+        let entry2: u64 = node2 - 0x10u64
+        if (Hal.raw_load_u32(entry2 + 0x20u64) & 1u32) == 0u32 {
+            if b139_match_dual_list_entry(base, us1, us2, entry2, a2, a3) {
+                return entry2
+            }
+        }
+        node2 = Hal.raw_load_u64(node2)
+    }
+
+    return 0u64
+}
